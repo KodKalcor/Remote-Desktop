@@ -7,12 +7,10 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-I'm building a remote desktop app in plain C, inspired by [RustDesk](https://github.com/rustdesk/rustdesk). I'm starting with Windows and plan to support Linux later.
-
-I'd like to be able to hand off a task to an AI assistant during a session, like opening an editor and typing some text. The person at the remote computer will decide what to allow.
+**Remote Desktop** is an app for controlling a Windows PC remotely.
 
 > [!NOTE]
-> The project is still in early development. The host can recognize commands locally. Remote connections, screen sharing and mouse control aren't available yet.
+> In the current version, the host accepts JSON commands and prints the recognized action and its parameters to the console. Remote connections and command execution aren't available yet.
 
 ## Building on Windows
 
