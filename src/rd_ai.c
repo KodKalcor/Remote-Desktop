@@ -16,7 +16,7 @@ int rd_ai_parse(const char *json, rd_ai_command *c) {
     sscanf(json, "%*[^x]x%*[: ]%d", &c->x);
     sscanf(json, "%*[^y]y%*[: ]%d", &c->y);
     const char *a = strstr(json, "argument");
-    if (a) sscanf(a, "%*[^:]:%*[ \""]%511[^\""]", c->argument);
+    if (a) sscanf(a, "%*[^:]:%*[ \"]%511[^\"]", c->argument);
     return 0;
 }
 
