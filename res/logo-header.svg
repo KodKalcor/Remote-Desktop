@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="276" viewBox="0 0 1000 276" role="img" aria-labelledby="name">
+  <title id="name">Remote Desktop — rd-host ↔ rd-client</title>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#1553df"/>
+      <stop offset="1" stop-color="#079cfa"/>
+    </linearGradient>
+    <linearGradient id="sky">
+      <stop stop-color="#e0efff"/>
+      <stop offset=".38" stop-color="#f6faff"/>
+      <stop offset=".62" stop-color="#f6faff"/>
+      <stop offset="1" stop-color="#e0efff"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.25" fill="#9dc7fa"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="#fff" stop-opacity=".7"/>
+      <stop offset=".32" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".68" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".7"/>
+    </linearGradient>
+    <mask id="edges">
+      <rect width="1000" height="276" fill="url(#fade)"/>
+    </mask>
+    <g id="link" fill="none" stroke="#adcefa" stroke-width="2">
+      <path d="M0 50h90l60 60h100M0 130h70l60 60h60M0 230h50l60-60"/>
+      <g fill="#eaf4ff">
+        <circle cx="90" cy="50" r="5"/>
+        <circle cx="190" cy="190" r="5"/>
+        <circle cx="250" cy="110" r="5"/>
+      </g>
+    </g>
+  </defs>
+  <rect width="1000" height="276" rx="18" fill="url(#sky)"/>
+  <rect width="1000" height="276" rx="18" fill="url(#grid)" mask="url(#edges)"/>
+  <use href="#link"/>
+  <use href="#link" transform="translate(1000 280) rotate(180)"/>
+
+  <rect x="486" y="46" width="66" height="52" rx="11" fill="none" stroke="#12bcd8" stroke-width="9"/>
+  <rect x="444" y="65" width="83" height="65" rx="14" fill="url(#blue)" stroke="#f6faff" stroke-width="6"/>
+  <path d="M473 82l11 31 5-11 11 11 5-5-11-11 11-5z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+
+  <text x="500" y="185" text-anchor="middle" fill="#113162" font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.5">Remote Desktop</text>
+  <g transform="translate(-10)" fill="#2666bf" font-family="Consolas, monospace" font-size="18">
+    <text x="463" y="222" text-anchor="end">rd-host</text>
+    <text x="537" y="222">rd-client</text>
+    <path d="M477 216h46" stroke="#5599eb" stroke-width="2"/>
+    <circle cx="477" cy="216" r="3.5"/>
+    <circle cx="523" cy="216" r="3.5"/>
+  </g>
+</svg>
