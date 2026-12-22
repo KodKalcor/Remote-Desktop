@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Message router with default handlers
 
 ### Bug Fixes
-- Fixed move_mouse coordinate parsing in rd_ai.c (sscanf pattern)
+- Fixed move_mouse coordinate parsing in rd_ai.c (sscanf → proper JSON key lookup)
 - Fixed memory leaks in rd_ai_tools.c (tool result cleanup)
 - Fixed double-free in rd_router connection management
 - Fixed TLS handshake state tracking in rd_transport.c
