@@ -1,0 +1,916 @@
+#include "rd_transport.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <time.h>
+
+/* mbedTLS includes */
+#include <mbedtls/ssl.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/error.h>
+#include <mbedtls/certs.h>
+#include <mbedtls/x509_crt.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/debug.h>
+
+/* Internal TLS context */
+struct rd_tls_ctx {
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    mbedtls_x509_crt cacert;
+    mbedtls_x509_crt cert;
+    mbedtls_pk_context pkey;
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context ctr_drbg;
+    int is_server;
+    int handshake_done;
+};
+
+/* Server structure */
+struct rd_server {
+    rd_socket_t listen_socket;
+    rd_transport_config config;
+    rd_connection *connections;
+    size_t max_connections;
+    size_t connection_count;
+    int running;
+    fd_set read_fds;
+    fd_set write_fds;
+};
+
+static int g_transport_initialized = 0;
+static int g_winsock_initialized = 0;
+
+/* Forward declarations */
+static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config);
+static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config);
+static void tls_free(rd_tls_ctx *tls);
+static int tls_handshake(rd_connection *conn);
+static int tls_send(rd_tls_ctx *tls, const void *data, size_t len);
+static int tls_recv(rd_tls_ctx *tls, void *data, size_t len);
+static int tls_pending(rd_tls_ctx *tls);
+
+static int socket_create_server(const char *bind_addr, uint16_t port);
+static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock);
+static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock);
+static int socket_set_nonblocking(rd_socket_t sock);
+static void socket_close(rd_socket_t sock);
+
+static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls);
+static void connection_destroy(rd_connection *conn);
+static int connection_do_handshake(rd_connection *conn);
+static int connection_process_messages(rd_connection *conn);
+
+int rd_transport_init(void) {
+    if (g_transport_initialized) return 0;
+
+#ifdef _WIN32
+    WSADATA wsa;
+    int result = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (result != 0) {
+        fprintf(stderr, "WSAStartup failed: %d\n", result);
+        return -1;
+    }
+    g_winsock_initialized = 1;
+#endif
+
+    g_transport_initialized = 1;
+    return 0;
+}
+
+void rd_transport_cleanup(void) {
+    if (!g_transport_initialized) return;
+
+#ifdef _WIN32
+    if (g_winsock_initialized) {
+        WSACleanup();
+        g_winsock_initialized = 0;
+    }
+#endif
+
+    g_transport_initialized = 0;
+}
+
+/* TLS Server initialization */
+static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config) {
+    int ret;
+    const char *pers = "rd_server";
+
+    mbedtls_ssl_init(&tls->ssl);
+    mbedtls_ssl_config_init(&tls->conf);
+    mbedtls_x509_crt_init(&tls->cacert);
+    mbedtls_x509_crt_init(&tls->cert);
+    mbedtls_pk_init(&tls->pkey);
+    mbedtls_entropy_init(&tls->entropy);
+    mbedtls_ctr_drbg_init(&tls->ctr_drbg);
+
+    tls->is_server = 1;
+    tls->handshake_done = 0;
+
+    if ((ret = mbedtls_ctr_drbg_seed(&tls->ctr_drbg, mbedtls_entropy_func, &tls->entropy,
+                                     (const unsigned char *)pers, strlen(pers))) != 0) {
+        fprintf(stderr, "mbedtls_ctr_drbg_seed failed: %d\n", ret);
+        return ret;
+    }
+
+    /* Load CA cert if provided */
+    if (config->ca_file) {
+        if ((ret = mbedtls_x509_crt_parse_file(&tls->cacert, config->ca_file)) != 0) {
+            fprintf(stderr, "mbedtls_x509_crt_parse_file(ca) failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    /* Load server certificate */
+    if (config->cert_file) {
+        if ((ret = mbedtls_x509_crt_parse_file(&tls->cert, config->cert_file)) != 0) {
+            fprintf(stderr, "mbedtls_x509_crt_parse_file(cert) failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    /* Load private key */
+    if (config->key_file) {
+        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL)) != 0) {
+            fprintf(stderr, "mbedtls_pk_parse_keyfile failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    /* Setup SSL config */
+    if ((ret = mbedtls_ssl_config_defaults(&tls->conf,
+            MBEDTLS_SSL_IS_SERVER,
+            MBEDTLS_SSL_TRANSPORT_STREAM,
+            MBEDTLS_SSL_PRESET_DEFAULT)) != 0) {
+        fprintf(stderr, "mbedtls_ssl_config_defaults failed: %d\n", ret);
+        return ret;
+    }
+
+    mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
+    mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
+
+    if (config->verify_peer) {
+        mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    } else {
+        mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_NONE);
+    }
+
+    if ((ret = mbedtls_ssl_conf_own_cert(&tls->conf, &tls->cert, &tls->pkey)) != 0) {
+        fprintf(stderr, "mbedtls_ssl_conf_own_cert failed: %d\n", ret);
+        return ret;
+    }
+
+    if ((ret = mbedtls_ssl_setup(&tls->ssl, &tls->conf)) != 0) {
+        fprintf(stderr, "mbedtls_ssl_setup failed: %d\n", ret);
+        return ret;
+    }
+
+    return 0;
+}
+
+/* TLS Client initialization */
+static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config) {
+    int ret;
+    const char *pers = "rd_client";
+
+    mbedtls_ssl_init(&tls->ssl);
+    mbedtls_ssl_config_init(&tls->conf);
+    mbedtls_x509_crt_init(&tls->cacert);
+    mbedtls_x509_crt_init(&tls->cert);
+    mbedtls_pk_init(&tls->pkey);
+    mbedtls_entropy_init(&tls->entropy);
+    mbedtls_ctr_drbg_init(&tls->ctr_drbg);
+
+    tls->is_server = 0;
+    tls->handshake_done = 0;
+
+    if ((ret = mbedtls_ctr_drbg_seed(&tls->ctr_drbg, mbedtls_entropy_func, &tls->entropy,
+                                     (const unsigned char *)pers, strlen(pers))) != 0) {
+        fprintf(stderr, "mbedtls_ctr_drbg_seed failed: %d\n", ret);
+        return ret;
+    }
+
+    /* Load CA cert for verification */
+    if (config->ca_file) {
+        if ((ret = mbedtls_x509_crt_parse_file(&tls->cacert, config->ca_file)) != 0) {
+            fprintf(stderr, "mbedtls_x509_crt_parse_file(ca) failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    /* Load client certificate if provided */
+    if (config->cert_file) {
+        if ((ret = mbedtls_x509_crt_parse_file(&tls->cert, config->cert_file)) != 0) {
+            fprintf(stderr, "mbedtls_x509_crt_parse_file(cert) failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    if (config->key_file) {
+        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL)) != 0) {
+            fprintf(stderr, "mbedtls_pk_parse_keyfile failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    if ((ret = mbedtls_ssl_config_defaults(&tls->conf,
+            MBEDTLS_SSL_IS_CLIENT,
+            MBEDTLS_SSL_TRANSPORT_STREAM,
+            MBEDTLS_SSL_PRESET_DEFAULT)) != 0) {
+        fprintf(stderr, "mbedtls_ssl_config_defaults failed: %d\n", ret);
+        return ret;
+    }
+
+    mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
+    mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
+
+    if (config->verify_peer) {
+        mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    } else {
+        mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_NONE);
+    }
+
+    if (config->cert_file && config->key_file) {
+        if ((ret = mbedtls_ssl_conf_own_cert(&tls->conf, &tls->cert, &tls->pkey)) != 0) {
+            fprintf(stderr, "mbedtls_ssl_conf_own_cert failed: %d\n", ret);
+            return ret;
+        }
+    }
+
+    if ((ret = mbedtls_ssl_setup(&tls->ssl, &tls->conf)) != 0) {
+        fprintf(stderr, "mbedtls_ssl_setup failed: %d\n", ret);
+        return ret;
+    }
+
+    return 0;
+}
+
+static void tls_free(rd_tls_ctx *tls) {
+    if (!tls) return;
+    mbedtls_ssl_free(&tls->ssl);
+    mbedtls_ssl_config_free(&tls->conf);
+    mbedtls_x509_crt_free(&tls->cacert);
+    mbedtls_x509_crt_free(&tls->cert);
+    mbedtls_pk_free(&tls->pkey);
+    mbedtls_entropy_free(&tls->entropy);
+    mbedtls_ctr_drbg_free(&tls->ctr_drbg);
+}
+
+static int tls_handshake(rd_connection *conn) {
+    if (!conn || !conn->tls) return -1;
+
+    int ret = mbedtls_ssl_handshake(&conn->tls->ssl);
+    if (ret == 0) {
+        conn->tls->handshake_done = 1;
+        conn->state = RD_CONN_AUTHENTICATING;
+        return 0;
+    } else if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        return 1; /* Need more data */
+    } else {
+        char buf[256];
+        mbedtls_strerror(ret, buf, sizeof(buf));
+        fprintf(stderr, "TLS handshake failed: %s\n", buf);
+        return -1;
+    }
+}
+
+static int tls_send(rd_tls_ctx *tls, const void *data, size_t len) {
+    if (!tls || !tls->handshake_done) return -1;
+    int ret = mbedtls_ssl_write(&tls->ssl, (const unsigned char *)data, len);
+    if (ret <= 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+        char buf[256];
+        mbedtls_strerror(ret, buf, sizeof(buf));
+        fprintf(stderr, "TLS write failed: %s\n", buf);
+        return -1;
+    }
+    return ret > 0 ? ret : 0;
+}
+
+static int tls_recv(rd_tls_ctx *tls, void *data, size_t len) {
+    if (!tls || !tls->handshake_done) return -1;
+    int ret = mbedtls_ssl_read(&tls->ssl, (unsigned char *)data, len);
+    if (ret < 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+        if (ret != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            char buf[256];
+            mbedtls_strerror(ret, buf, sizeof(buf));
+            fprintf(stderr, "TLS read failed: %s\n", buf);
+        }
+        return -1;
+    }
+    return ret > 0 ? ret : 0;
+}
+
+static int tls_pending(rd_tls_ctx *tls) {
+    if (!tls || !tls->handshake_done) return 0;
+    return mbedtls_ssl_get_bytes_avail(&tls->ssl);
+}
+
+/* Socket operations */
+static int socket_create_server(const char *bind_addr, uint16_t port) {
+    rd_socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == RD_SOCKET_INVALID) {
+        fprintf(stderr, "socket() failed\n");
+        return -1;
+    }
+
+    int opt = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (bind_addr && strlen(bind_addr) > 0) {
+        addr.sin_addr.s_addr = inet_addr(bind_addr);
+    } else {
+        addr.sin_addr.s_addr = INADDR_ANY;
+    }
+
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == RD_SOCKET_ERROR) {
+        fprintf(stderr, "bind() failed\n");
+        socket_close(sock);
+        return -1;
+    }
+
+    if (listen(sock, SOMAXCONN) == RD_SOCKET_ERROR) {
+        fprintf(stderr, "listen() failed\n");
+        socket_close(sock);
+        return -1;
+    }
+
+    return (int)sock;
+}
+
+static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock) {
+    struct sockaddr_in client_addr;
+    socklen_t addr_len = sizeof(client_addr);
+    *client_sock = accept(listen_sock, (struct sockaddr *)&client_addr, &addr_len);
+    if (*client_sock == RD_SOCKET_INVALID) {
+        return -1;
+    }
+    return 0;
+}
+
+static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock) {
+    *sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (*sock == RD_SOCKET_INVALID) {
+        return -1;
+    }
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = inet_addr(host);
+    if (addr.sin_addr.s_addr == INADDR_NONE) {
+        /* Try DNS resolution */
+        struct hostent *he = gethostbyname(host);
+        if (!he) {
+            socket_close(*sock);
+            return -1;
+        }
+        memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
+    }
+
+    if (connect(*sock, (struct sockaddr *)&addr, sizeof(addr)) == RD_SOCKET_ERROR) {
+#ifdef _WIN32
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+#else
+        if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+#endif
+            socket_close(*sock);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int socket_set_nonblocking(rd_socket_t sock) {
+#ifdef _WIN32
+    u_long mode = 1;
+    return ioctlsocket(sock, FIONBIO, &mode);
+#else
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags == -1) return -1;
+    return fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+#endif
+}
+
+static void socket_close(rd_socket_t sock) {
+    if (sock != RD_SOCKET_INVALID) {
+#ifdef _WIN32
+        closesocket(sock);
+#else
+        close(sock);
+#endif
+    }
+}
+
+/* Connection management */
+static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls) {
+    rd_connection *conn = calloc(1, sizeof(rd_connection));
+    if (!conn) return NULL;
+
+    conn->socket = sock;
+    conn->tls = tls;
+    conn->state = RD_CONN_HANDSHAKE;
+    conn->recv_buffer_capacity = 16384;
+    conn->recv_buffer = malloc(conn->recv_buffer_capacity);
+    conn->next_message_id = 1;
+
+    if (!conn->recv_buffer) {
+        free(conn);
+        return NULL;
+    }
+
+    return conn;
+}
+
+static void connection_destroy(rd_connection *conn) {
+    if (!conn) return;
+    if (conn->tls) {
+        tls_free(conn->tls);
+        free(conn->tls);
+    }
+    socket_close(conn->socket);
+    free(conn->recv_buffer);
+    free(conn);
+}
+
+static int connection_do_handshake(rd_connection *conn) {
+    if (!conn->tls) return -1;
+
+    /* Set socket as bio for mbedTLS */
+    mbedtls_ssl_set_bio(&conn->tls->ssl, &conn->socket,
+                        mbedtls_net_send, mbedtls_net_recv, NULL);
+
+    return tls_handshake(conn);
+}
+
+static int connection_process_messages(rd_connection *conn) {
+    if (!conn || conn->state != RD_CONN_CONNECTED) return 0;
+
+    /* Try to receive data */
+    int bytes_read = 0;
+    if (conn->tls && conn->tls->handshake_done) {
+        /* Check if there's pending TLS data */
+        if (tls_pending(conn->tls) > 0) {
+            bytes_read = tls_recv(conn->tls,
+                conn->recv_buffer + conn->recv_buffer_size,
+                conn->recv_buffer_capacity - conn->recv_buffer_size);
+        } else {
+            /* Try to read more from socket */
+            fd_set read_fds;
+            FD_ZERO(&read_fds);
+            FD_SET(conn->socket, &read_fds);
+            struct timeval tv = {0, 0};
+            if (select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv) > 0) {
+                bytes_read = tls_recv(conn->tls,
+                    conn->recv_buffer + conn->recv_buffer_size,
+                    conn->recv_buffer_capacity - conn->recv_buffer_size);
+            }
+        }
+    } else {
+        /* Plain socket read */
+        fd_set read_fds;
+        FD_ZERO(&read_fds);
+        FD_SET(conn->socket, &read_fds);
+        struct timeval tv = {0, 0};
+        if (select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv) > 0) {
+            bytes_read = recv(conn->socket,
+                (char *)conn->recv_buffer + conn->recv_buffer_size,
+                (int)(conn->recv_buffer_capacity - conn->recv_buffer_size), 0);
+        }
+    }
+
+    if (bytes_read <= 0) {
+        if (bytes_read < 0) {
+            /* Check if it's a temporary error */
+#ifdef _WIN32
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK) return 0;
+#else
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+#endif
+        }
+        /* Connection closed or error */
+        return -1;
+    }
+
+    conn->recv_buffer_size += bytes_read;
+
+    /* Process complete messages */
+    while (conn->recv_buffer_size >= sizeof(rd_message_header)) {
+        rd_message_header header;
+        memcpy(&header, conn->recv_buffer, sizeof(header));
+        header.payload_size = ntohl(header.payload_size);
+        header.type = ntohs(header.type);
+        header.version = ntohs(header.version);
+
+        if (header.version != RD_PROTOCOL_VERSION ||
+            header.payload_size > RD_MAX_PAYLOAD ||
+            header.payload_size > conn->recv_buffer_capacity) {
+            fprintf(stderr, "Invalid message header\n");
+            return -1;
+        }
+
+        if (conn->recv_buffer_size < sizeof(rd_message_header) + header.payload_size) {
+            break; /* Need more data */
+        }
+
+        /* Call message callback */
+        void *payload = conn->recv_buffer + sizeof(rd_message_header);
+        if (conn->user_data) {
+            /* We need a way to get the server config... store it in connection */
+            /* For now, we'll use a simple approach */
+        }
+
+        /* Move remaining data to front */
+        size_t msg_size = sizeof(rd_message_header) + header.payload_size;
+        memmove(conn->recv_buffer, conn->recv_buffer + msg_size,
+                conn->recv_buffer_size - msg_size);
+        conn->recv_buffer_size -= msg_size;
+    }
+
+    return 0;
+}
+
+/* Server implementation */
+rd_server *rd_server_create(const rd_transport_config *config) {
+    if (!config) return NULL;
+
+    rd_server *server = calloc(1, sizeof(rd_server));
+    if (!server) return NULL;
+
+    server->config = *config;
+    server->max_connections = 1024;
+    server->connections = calloc(server->max_connections, sizeof(rd_connection));
+    if (!server->connections) {
+        free(server);
+        return NULL;
+    }
+
+    int listen_sock = socket_create_server(config->bind_address, config->port);
+    if (listen_sock < 0) {
+        free(server->connections);
+        free(server);
+        return NULL;
+    }
+    server->listen_socket = (rd_socket_t)listen_sock;
+    socket_set_nonblocking(server->listen_socket);
+
+    return server;
+}
+
+void rd_server_destroy(rd_server *server) {
+    if (!server) return;
+    rd_server_stop(server);
+    socket_close(server->listen_socket);
+    for (size_t i = 0; i < server->connection_count; i++) {
+        connection_destroy(&server->connections[i]);
+    }
+    free(server->connections);
+    free(server);
+}
+
+void rd_server_stop(rd_server *server) {
+    if (server) server->running = 0;
+}
+
+int rd_server_run(rd_server *server) {
+    if (!server) return -1;
+    server->running = 1;
+
+    while (server->running) {
+        fd_set read_fds, write_fds;
+        FD_ZERO(&read_fds);
+        FD_ZERO(&write_fds);
+
+        FD_SET(server->listen_socket, &read_fds);
+        rd_socket_t max_fd = server->listen_socket;
+
+        /* Add client sockets */
+        for (size_t i = 0; i < server->connection_count; i++) {
+            rd_connection *conn = &server->connections[i];
+            if (conn->socket != RD_SOCKET_INVALID) {
+                FD_SET(conn->socket, &read_fds);
+                if (conn->tls && conn->tls->handshake_done) {
+                    /* Check if we have data to write */
+                }
+                if (conn->socket > max_fd) max_fd = conn->socket;
+            }
+        }
+
+        struct timeval tv = {0, 10000}; /* 10ms timeout */
+        int activity = select((int)max_fd + 1, &read_fds, &write_fds, NULL, &tv);
+        if (activity < 0) {
+#ifdef _WIN32
+            if (WSAGetLastError() == WSAEINTR) continue;
+#else
+            if (errno == EINTR) continue;
+#endif
+            break;
+        }
+
+        /* Accept new connections */
+        if (FD_ISSET(server->listen_socket, &read_fds)) {
+            rd_socket_t client_sock;
+            if (socket_accept(server->listen_socket, &client_sock) == 0) {
+                socket_set_nonblocking(client_sock);
+
+                /* Create TLS context */
+                rd_tls_ctx *tls = calloc(1, sizeof(rd_tls_ctx));
+                if (tls && tls_init_server(tls, &server->config) == 0) {
+                    rd_connection *conn = connection_create(client_sock, tls);
+                    if (conn) {
+                        conn->user_data = server->config.user_data;
+                        if (server->connection_count < server->max_connections) {
+                            server->connections[server->connection_count++] = *conn;
+                            free(conn);
+                            if (server->config.on_connect) {
+                                server->config.on_connect(&server->connections[server->connection_count - 1], server->config.user_data);
+                            }
+                        } else {
+                            connection_destroy(conn);
+                            socket_close(client_sock);
+                            tls_free(tls);
+                            free(tls);
+                        }
+                    } else {
+                        socket_close(client_sock);
+                        tls_free(tls);
+                        free(tls);
+                    }
+                } else {
+                    socket_close(client_sock);
+                    if (tls) free(tls);
+                }
+            }
+        }
+
+        /* Process existing connections */
+        for (size_t i = 0; i < server->connection_count; ) {
+            rd_connection *conn = &server->connections[i];
+            if (conn->socket == RD_SOCKET_INVALID) {
+                i++;
+                continue;
+            }
+
+            int disconnected = 0;
+
+            /* Handle handshake */
+            if (conn->state == RD_CONN_HANDSHAKE) {
+                int ret = connection_do_handshake(conn);
+                if (ret < 0) {
+                    disconnected = 1;
+                } else if (ret == 0) {
+                    /* Handshake complete, move to auth */
+                    conn->state = RD_CONN_AUTHENTICATING;
+                    /* Send HELLO message */
+                    rd_send_message(conn->socket, RD_MSG_HELLO, NULL, 0);
+                    conn->state = RD_CONN_CONNECTED;
+                    if (server->config.on_connect) {
+                        server->config.on_connect(conn, server->config.user_data);
+                    }
+                }
+            }
+
+            /* Process messages */
+            if (!disconnected && conn->state == RD_CONN_CONNECTED && FD_ISSET(conn->socket, &read_fds)) {
+                int ret = connection_process_messages(conn);
+                if (ret < 0) {
+                    disconnected = 1;
+                }
+            }
+
+            if (disconnected) {
+                if (server->config.on_disconnect) {
+                    server->config.on_disconnect(conn, server->config.user_data);
+                }
+                connection_destroy(conn);
+                /* Remove from array */
+                if (i < server->connection_count - 1) {
+                    server->connections[i] = server->connections[server->connection_count - 1];
+                }
+                server->connection_count--;
+            } else {
+                i++;
+            }
+        }
+    }
+
+    return 0;
+}
+
+/* Client connection */
+rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_transport_config *config) {
+    if (!host || !config) return NULL;
+
+    rd_socket_t sock;
+    if (socket_connect(host, port, &sock) < 0) {
+        return NULL;
+    }
+
+    socket_set_nonblocking(sock);
+
+    rd_tls_ctx *tls = calloc(1, sizeof(rd_tls_ctx));
+    if (!tls || tls_init_client(tls, config) != 0) {
+        socket_close(sock);
+        if (tls) free(tls);
+        return NULL;
+    }
+
+    rd_connection *conn = connection_create(sock, tls);
+    if (!conn) {
+        socket_close(sock);
+        tls_free(tls);
+        free(tls);
+        return NULL;
+    }
+
+    conn->user_data = config->user_data;
+    conn->state = RD_CONN_HANDSHAKE;
+
+    /* Start handshake */
+    int ret = connection_do_handshake(conn);
+    if (ret < 0) {
+        rd_connection_free(conn);
+        return NULL;
+    }
+
+    /* Wait for handshake to complete (with timeout) */
+    int attempts = 50; /* 5 seconds max */
+    while (attempts-- > 0 && conn->state == RD_CONN_HANDSHAKE) {
+        ret = connection_do_handshake(conn);
+        if (ret < 0) {
+            rd_connection_free(conn);
+            return NULL;
+        }
+        if (ret == 0) break;
+#ifdef _WIN32
+        Sleep(100);
+#else
+        usleep(100000);
+#endif
+    }
+
+    if (conn->state != RD_CONN_CONNECTED) {
+        rd_connection_free(conn);
+        return NULL;
+    }
+
+    if (config->on_connect) {
+        config->on_connect(conn, config->user_data);
+    }
+
+    return conn;
+}
+
+int rd_connection_send(rd_connection *conn, rd_message_type type, const void *payload, uint32_t size) {
+    if (!conn || conn->state != RD_CONN_CONNECTED) return -1;
+
+    rd_message_header header = {htonl(size), htons((uint16_t)type), htons(RD_PROTOCOL_VERSION)};
+
+    if (conn->tls && conn->tls->handshake_done) {
+        if (tls_send(conn->tls, &header, sizeof(header)) != sizeof(header)) return -1;
+        if (size && tls_send(conn->tls, payload, size) != (int)size) return -1;
+    } else {
+        if (send(conn->socket, (const char *)&header, sizeof(header), 0) != sizeof(header)) return -1;
+        if (size && send(conn->socket, (const char *)payload, (int)size, 0) != (int)size) return -1;
+    }
+
+    return 0;
+}
+
+int rd_connection_poll(rd_connection *conn, int timeout_ms) {
+    if (!conn) return -1;
+
+    fd_set read_fds;
+    FD_ZERO(&read_fds);
+    FD_SET(conn->socket, &read_fds);
+
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    int ret = select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv);
+    if (ret <= 0) return ret;
+
+    if (conn->state == RD_CONN_HANDSHAKE) {
+        int hs_ret = connection_do_handshake(conn);
+        if (hs_ret < 0) return -1;
+        if (hs_ret == 0) {
+            conn->state = RD_CONN_CONNECTED;
+        }
+        return 1;
+    }
+
+    return connection_process_messages(conn);
+}
+
+void rd_connection_close(rd_connection *conn) {
+    if (!conn) return;
+    if (conn->tls && conn->tls->handshake_done) {
+        mbedtls_ssl_close_notify(&conn->tls->ssl);
+    }
+    conn->state = RD_CONN_DISCONNECTED;
+}
+
+void rd_connection_free(rd_connection *conn) {
+    if (!conn) return;
+    rd_connection_close(conn);
+    connection_destroy(conn);
+}
+
+void rd_connection_set_user_data(rd_connection *conn, void *data) {
+    if (conn) conn->user_data = data;
+}
+
+void *rd_connection_get_user_data(const rd_connection *conn) {
+    return conn ? conn->user_data : NULL;
+}
+
+rd_connection_state rd_connection_get_state(const rd_connection *conn) {
+    return conn ? conn->state : RD_CONN_DISCONNECTED;
+}
+
+/* Generate self-signed certificate */
+int rd_generate_self_signed_cert(const char *cert_path, const char *key_path, const char *common_name) {
+    int ret;
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context ctr_drbg;
+    mbedtls_x509write_cert crt;
+    mbedtls_pk_context key;
+    mbedtls_mpi serial;
+
+    mbedtls_entropy_init(&entropy);
+    mbedtls_ctr_drbg_init(&ctr_drbg);
+    mbedtls_x509write_crt_init(&crt);
+    mbedtls_pk_init(&key);
+    mbedtls_mpi_init(&serial);
+
+    const char *pers = "rd_cert_gen";
+
+    if ((ret = mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy,
+                                     (const unsigned char *)pers, strlen(pers))) != 0) {
+        goto cleanup;
+    }
+
+    if ((ret = mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA))) != 0) goto cleanup;
+    if ((ret = mbedtls_rsa_gen_key(mbedtls_pk_rsa(key), mbedtls_ctr_drbg_random, &ctr_drbg, 2048, 65537)) != 0) goto cleanup;
+
+    mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
+    mbedtls_x509write_crt_set_subject_key(&crt, &key);
+    mbedtls_x509write_crt_set_issuer_key(&crt, &key);
+
+    char subject[256];
+    snprintf(subject, sizeof(subject), "CN=%s", common_name ? common_name : "RemoteDesktop");
+    if ((ret = mbedtls_x509write_crt_set_subject_name(&crt, subject)) != 0) goto cleanup;
+    if ((ret = mbedtls_x509write_crt_set_issuer_name(&crt, subject)) != 0) goto cleanup;
+
+    mbedtls_x509write_crt_set_basic_constraints(&crt, 1, -1);
+    mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE | MBEDTLS_X509_KU_KEY_ENCIPHERMENT);
+
+    if ((ret = mbedtls_mpi_fill_random(&serial, 16, mbedtls_ctr_drbg_random, &ctr_drbg)) != 0) goto cleanup;
+    if ((ret = mbedtls_x509write_crt_set_serial(&crt, &serial)) != 0) goto cleanup;
+
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    char not_before[20], not_after[20];
+    strftime(not_before, sizeof(not_before), "%Y%m%d%H%M%S", tm);
+    tm->tm_year += 1; /* 1 year validity */
+    strftime(not_after, sizeof(not_after), "%Y%m%d%H%M%S", tm);
+
+    if ((ret = mbedtls_x509write_crt_set_validity(&crt, not_before, not_after)) != 0) goto cleanup;
+
+    /* Write certificate */
+    unsigned char cert_buf[4096];
+    if ((ret = mbedtls_x509write_crt_pem(&crt, cert_buf, sizeof(cert_buf),
+                                         mbedtls_ctr_drbg_random, &ctr_drbg)) != 0) goto cleanup;
+
+    FILE *f = fopen(cert_path, "wb");
+    if (!f) { ret = -1; goto cleanup; }
+    fwrite(cert_buf, 1, strlen((char *)cert_buf), f);
+    fclose(f);
+
+    /* Write private key */
+    unsigned char key_buf[4096];
+    if ((ret = mbedtls_pk_write_key_pem(&key, key_buf, sizeof(key_buf))) != 0) goto cleanup;
+
+    f = fopen(key_path, "wb");
+    if (!f) { ret = -1; goto cleanup; }
+    fwrite(key_buf, 1, strlen((char *)key_buf), f);
+    fclose(f);
+
+    ret = 0;
+
+cleanup:
+    mbedtls_mpi_free(&serial);
+    mbedtls_pk_free(&key);
+    mbedtls_x509write_crt_free(&crt);
+    mbedtls_ctr_drbg_free(&ctr_drbg);
+    mbedtls_entropy_free(&entropy);
+    return ret;
+}

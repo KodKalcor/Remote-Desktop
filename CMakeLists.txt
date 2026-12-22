@@ -4,14 +4,45 @@ project(remote_desktop C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# Find mbedTLS
+find_package(mbedTLS REQUIRED)
+
+# Find x264 (optional)
+find_package(x264 QUIET)
+
+# Find FFmpeg (optional)
+find_package(FFmpeg QUIET)
+
 add_library(rd_core
     src/rd_protocol.c
     src/rd_ai.c
+    src/rd_transport.c
+    src/rd_auth.c
+    src/rd_router.c
+    src/rd_screen.c
+    src/rd_input.c
+    src/rd_encode.c
+    src/rd_ui.c
+    src/rd_ai_tools.c
+    src/rd_nl_parser.c
+    src/rd_service.c
+    src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
+target_link_libraries(rd_core PRIVATE mbedTLS::mbedtls mbedTLS::mbedx509 mbedTLS::mbedcrypto)
+
+if (x264_FOUND)
+    target_link_libraries(rd_core PRIVATE x264::x264)
+    target_compile_definitions(rd_core PRIVATE HAVE_X264)
+endif()
+
+if (FFmpeg_FOUND)
+    target_link_libraries(rd_core PRIVATE FFmpeg::avcodec FFmpeg::avutil FFmpeg::swscale)
+    target_compile_definitions(rd_core PRIVATE HAVE_FFMPEG)
+endif()
 
 if (WIN32)
-    target_link_libraries(rd_core PRIVATE ws2_32 user32)
+    target_link_libraries(rd_core PRIVATE ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
 endif()
 
 add_executable(rd-host src/host_main.c)
