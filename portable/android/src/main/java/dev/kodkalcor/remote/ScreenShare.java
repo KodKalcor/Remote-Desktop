@@ -32,7 +32,7 @@ public final class ScreenShare extends Service {
             new Intent(this, ScreenShare.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         startForeground(23, new Notification.Builder(this,"sharing")
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Remote Desktop is sharing your screen")
+            .setContentTitle(DesktopActivity.selected==null?"Remote Desktop is sharing your screen":"Remote Desktop screen and touch assistance")
             .setOngoing(true).addAction(android.R.drawable.ic_delete, "Stop", stop).build());
         if (token != DesktopActivity.pending || DesktopActivity.stopped || projection != null) {
             stopSelf();return START_NOT_STICKY;
@@ -44,7 +44,8 @@ public final class ScreenShare extends Service {
             projection.registerCallback(new MediaProjection.Callback(){
                 @Override public void onStop(){stopSelf();}
             }, new Handler(Looper.getMainLooper()));
-            DisplayMetrics m = getResources().getDisplayMetrics();
+            DisplayMetrics m = new DisplayMetrics();
+            getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(m);
             float ratio = Math.min(1f, 1280f/Math.max(m.widthPixels,m.heightPixels));
             int w = (int)(m.widthPixels*ratio), h = (int)(m.heightPixels*ratio);
             capture = new HandlerThread("Approved screen sharing");
@@ -54,6 +55,10 @@ public final class ScreenShare extends Service {
             display = projection.createVirtualDisplay("Remote Desktop", w,h,m.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(),null,null);
             if (display == null) stopSelf();
+            else if (DesktopActivity.selected!=null) {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(DesktopActivity.selected);
+                if(launch!=null)startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
         } catch (RuntimeException error) { stopSelf(); }
         return START_NOT_STICKY;
     }
@@ -72,13 +77,16 @@ public final class ScreenShare extends Service {
                 int offset=y*dy+x*dx;
                 out[pos++]=b.get(offset);out[pos++]=b.get(offset+1);out[pos++]=b.get(offset+2);
             }
-            if (!DesktopActivity.stopped && token == DesktopActivity.pending)
+            if (!DesktopActivity.stopped && token == DesktopActivity.pending) {
                 DesktopActivity.frame.compareAndSet(null,out);
+                DesktopActivity.ready=true;
+            }
         } catch (IllegalStateException closed) { stopSelf(); }
     }
     @Override public void onDestroy() {
         if (token == DesktopActivity.pending) {
-            DesktopActivity.stopped=true;DesktopActivity.frame.set(null);
+            DesktopActivity.stopped=true;DesktopActivity.ready=false;
+            DesktopActivity.selected=null;DesktopActivity.frame.set(null);
         }
         if(display!=null)display.release();
         if(reader!=null)reader.close();

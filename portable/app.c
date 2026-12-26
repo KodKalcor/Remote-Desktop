@@ -153,12 +153,22 @@ static void screen(int w,int h) {
     } else if(app.state==APPROVE) {
         text((SDL_Rect){10,122,380,42},"Incoming request. Allow sharing?",navy,1.6f);
         if(button(20,182,360,"Share screen only",blue))approve(0);
+#ifdef __ANDROID__
+        if(touch_available()) {
+            if(button(20,240,360,"Share screen + taps in one app",navy))approve(1);
+        } else text((SDL_Rect){10,240,380,42},"Touch assistance disabled in Android",navy,1.3);
+#else
         if(allowed_control && button(20,240,360,"Allow mouse and keyboard",navy))approve(1);
+#endif
     } else if(app.state==ACTIVE && app.hosting) {
         text((SDL_Rect){15,155,370,60},"SHARING SCREEN",red,2.35f);
         text((SDL_Rect){15,215,370,60},app.access&2?"Remote input enabled":"View only",navy,1.7);
         if((app.access&2)&&button(20,295,360,"Revoke control",navy)) {
-            system_release();app.access=1;unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
+            system_release();
+#ifdef __ANDROID__
+            stop("Control revoked. Sharing stopped.");SDL_RenderSetViewport(app.render,NULL);return;
+#endif
+            app.access=1;unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
         }
     } else if(app.hosting && app.state==DIAL) {
         char label[32];
@@ -267,6 +277,16 @@ static int vk(SDL_Keycode k) {
 }
 static void events(SDL_Event e) {
     if(e.type==SDL_QUIT)running=0;
+#if defined(__IPHONEOS__)
+    if(e.type==SDL_APP_WILLENTERBACKGROUND&&app.link)stop("Sharing stopped in the background");
+#endif
+    if(e.type==SDL_MOUSEWHEEL&&app.state==ACTIVE&&!app.hosting&&(app.access&2)&&app.frame.w) {
+        int x,y;SDL_GetMouseState(&x,&y);
+        x=SDL_clamp((x-app.frame.x)*65535/app.frame.w,0,65535);
+        y=SDL_clamp((y-app.frame.y)*65535/app.frame.h,0,65535);
+        uint32_t v[5]={htonl(3),htonl(x),htonl(y),0,htonl(SDL_clamp(e.wheel.y,-10,10)*120)};
+        rd_send(&app,RD_MSG_INPUT,v,20);
+    }
     if(e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_LOST&&app.state==ACTIVE&&!app.hosting)
         rd_send(&app,RD_MSG_RELEASE,NULL,0);
     if(e.type==SDL_TEXTINPUT && app.focus)typed(e.text.text);
@@ -323,13 +343,14 @@ int main(int argc,char **argv) {
 #endif
     strcpy(app.status,"Connections require owner approval");
     while(running) {
-        int w,h;
+        int w=0,h=0;
         SDL_GetRendererOutputSize(app.render,&w,&h);
-        if(w<=0||h<=0){SDL_Delay(50);continue;}
+        int drawable=w>0&&h>0;
+        if(!drawable){w=400;h=520;}
         float ratio=SDL_min(w/400.f,h/520.f);
         if(ratio>1.5f&&w>=700)ratio=1.5f;
         w=(int)(w/ratio);h=(int)(h/ratio);
-        SDL_RenderSetLogicalSize(app.render,w,h);
+        if(drawable)SDL_RenderSetLogicalSize(app.render,w,h);
         click=0;
         SDL_Event e;
         while(SDL_PollEvent(&e))events(e);
@@ -340,7 +361,10 @@ int main(int argc,char **argv) {
         } else if(app.state==ACTIVE && !app.hosting && now-app.ping>=1800) {
             app.ping=now;uint64_t stamp=now;rd_send(&app,RD_MSG_PING,&stamp,8);
         }
-        screen(w,h);SDL_RenderPresent(app.render);SDL_Delay(12);
+        if(drawable&&!(SDL_GetWindowFlags(app.window)&SDL_WINDOW_MINIMIZED)){
+            screen(w,h);SDL_RenderPresent(app.render);
+        }
+        SDL_Delay(12);
     }
     stop("");SDL_DestroyRenderer(app.render);SDL_DestroyWindow(app.window);SDL_Quit();return 0;
 }

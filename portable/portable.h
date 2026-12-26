@@ -31,3 +31,6 @@ void system_input(const uint32_t v[5]);
 void system_release(void);
 void system_stop(void);
 void system_init(void);
+#if defined(__ANDROID__)
+int touch_available(void);
+#endif

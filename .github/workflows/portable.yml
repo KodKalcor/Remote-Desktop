@@ -67,6 +67,13 @@ jobs:
           mkdir dist
           if [[ '${{ matrix.system }}' == linux ]]; then
             xvfb-run -a ./build/RemoteDesktop --self-test
+            cc -Iinclude src/relay_main.c -o build/test-relay
+            cmake --build build --parallel 4 --target pair_test
+            build/test-relay --loopback &
+            relay=$!
+            trap 'kill "$relay" || true' EXIT
+            timeout 30 build/pair_test
+            ldd build/RemoteDesktop
             strip build/RemoteDesktop
             tar -C build -czf dist/Remote-Desktop-0.3.0-${{ matrix.target }}.tar.gz RemoteDesktop
           else
@@ -99,6 +106,9 @@ jobs:
           gradle -p portable/android assembleDebug --no-daemon
           cp portable/android/build/outputs/apk/debug/*.apk dist/Remote-Desktop-0.3.0-android-arm64-debug.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/*.apk
+          unzip -p dist/*.apk lib/arm64-v8a/libmain.so > main.so
+          readelf --dyn-syms -W main.so | grep SDL_main
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}

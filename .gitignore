@@ -1,6 +1,13 @@
 /.vs/
 /build/
 /out/
+/sdl/
+/portable/android/.gradle/
+/portable/android/.cxx/
+/portable/android/build/
+/portable/android/local.properties
+*.keystore
+*.jks
 *.exe
 *.dll
 *.pdb
