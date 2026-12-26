@@ -81,7 +81,9 @@ static int pull(void *ctx,unsigned char *buf,size_t len) {
     return r<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:r;
 }
 static int rendezvous(Link *l) {
-    char list[]=RD_SERVERS;
+    static const char *volatile configured=RD_SERVERS;
+    char list[64];
+    snprintf(list,sizeof(list),"%s",configured);
     char *b=strchr(list,',');
     if(!b)return -1;
     *b++=0;
@@ -138,6 +140,8 @@ static int start(Link *l) {
     mbedtls_ssl_conf_min_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_ciphersuites(&l->cfg,suites);
+    static const char *protocols[]={RD_DISPLAY_PROTOCOL,NULL};
+    if(mbedtls_ssl_conf_alpn_protocols(&l->cfg,protocols))return -1;
     int bad=mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,(unsigned char*)l->pass,16,
         (unsigned char*)salt,n,210000,16,key) || mbedtls_ssl_conf_psk(&l->cfg,key,16,identity,sizeof(identity)-1);
     mbedtls_platform_zeroize(key,sizeof(key));
@@ -152,6 +156,9 @@ static int start(Link *l) {
         if(wait_io(l,r==MBEDTLS_ERR_SSL_WANT_READ?POLLIN:POLLOUT,5000)<=0)return -1;
     }
     return -1;
+}
+int rd_supports_displays(App *a) {
+    return a->link && mbedtls_ssl_get_alpn_protocol(&a->link->ssl)!=NULL;
 }
 static int worker(void *ctx) {
     Link *l=ctx;

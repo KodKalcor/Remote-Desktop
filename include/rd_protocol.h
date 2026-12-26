@@ -10,6 +10,14 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+#define RD_DISPLAY_PROTOCOL "rd2-displays"
+#define RD_DISPLAY_LIMIT 16
+typedef struct rd_displays {
+    uint8_t count,active; /* Wire IDs are 1-based. */
+    uint16_t width[RD_DISPLAY_LIMIT],height[RD_DISPLAY_LIMIT];
+} rd_displays;
+int rd_displays_pack(uint8_t out[66],const rd_displays *screens);
+int rd_displays_unpack(rd_displays *screens,const void *payload,uint32_t len);
 #define RD_MAX_PAYLOAD (16u * 1024u * 1024u)
 
 /* Raw video frame wire format (RD_MSG_SCREEN_FRAME).
@@ -66,6 +74,7 @@ typedef enum rd_message_type {
     RD_MSG_TOTP_REQUEST = 27,
     RD_MSG_TOTP_CODE = 28,
     RD_MSG_PRINT_JOB = 29,
+    RD_MSG_DISPLAYS = 30,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

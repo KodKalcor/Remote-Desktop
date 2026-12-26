@@ -26,6 +26,8 @@ static void stop(const char *text) {
     app.access=app.hosting=app.focus=app.mouse_down=0;
     app.state=OFF;
     app.seq=app.ack=0;
+    app.menu=app.switch_seq=0;
+    app.displays=(rd_displays){0};
     app.frame=(SDL_Rect){0};
     memset(app.pass,0,sizeof(app.pass));
     memset(app.otp,0,sizeof(app.otp));
@@ -108,10 +110,18 @@ static void approve(int control) {
     }
 #endif
     if(!system_ready(control)){stop("Screen access unavailable. Check system permissions.");return;}
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+    if(!system_displays(&app.displays)){stop("No usable display");return;}
+#endif
     app.access=control?3:1;
     app.state=ACTIVE;
     unsigned char access=app.access;
-    rd_send(&app,RD_MSG_ACCESS,&access,1);
+    if(rd_send(&app,RD_MSG_ACCESS,&access,1))return;
+    if(app.displays.count&&rd_supports_displays(&app)) {
+        uint8_t list[66];
+        int n=rd_displays_pack(list,&app.displays);
+        if(n<0||rd_send(&app,RD_MSG_DISPLAYS,list,n)){stop("Display list unavailable");return;}
+    }
     app.last=SDL_GetTicks();
     app.quality=72;app.fps=15;
 }
@@ -126,11 +136,31 @@ static void screen(int w,int h) {
             app.frame=(SDL_Rect){(w-sw)/2,52+(h-62-sh)/2,sw,sh};
             SDL_RenderCopy(app.render,app.image,NULL,&app.frame);
         }
-        text((SDL_Rect){6,3,155,42},app.access&2?"Control":"View only",0xffffff,1.5);
+        if(app.displays.count>1) {
+            char title[32];
+            snprintf(title,sizeof(title),"Screen %u / %u",app.displays.active,app.displays.count);
+            if(button(7,4,126,title,navy))app.menu=!app.menu;
+        } else text((SDL_Rect){6,3,130,42},app.access&2?"Control":"View only",0xffffff,1.5);
         if(button(w-260,4,106,"Keyboard",blue)) {
             if(SDL_IsTextInputActive())SDL_StopTextInput();else SDL_StartTextInput();
         }
         if(button(w-147,4,135,"Disconnect",red))stop("Disconnected");
+        if(app.menu) {
+            for(int i=0;i<app.displays.count;i++) {
+                char label[32];
+                snprintf(label,sizeof(label),"%d. %u x %u",i+1,app.displays.width[i],app.displays.height[i]);
+                Uint8 id=i+1;
+                if(button(6+(i/8)*194,55+(i%8)*47,190,label,app.displays.active==id?blue:navy)){
+                    app.menu=0;
+                    if(id!=app.displays.active) {
+                        rd_send(&app,RD_MSG_RELEASE,NULL,0);
+                        rd_send(&app,RD_MSG_SELECT_DISPLAY,&id,1);
+                    }
+                    break;
+                }
+            }
+            if(click)app.menu=0;
+        }
         return;
     }
     int x=(w-400)/2,y=SDL_max(0,(h-504)/2);
@@ -169,7 +199,7 @@ static void screen(int w,int h) {
             memset(app.otp,0,sizeof(app.otp));
         }
     } else if(app.state==APPROVE) {
-        text((SDL_Rect){10,122,380,42},"Incoming request. Allow sharing?",navy,1.6f);
+        text((SDL_Rect){10,122,380,42},allowed_control?"Allow sharing and display switching?":"Incoming request. Allow sharing?",navy,1.6f);
         if(button(20,182,360,broadcasting?"Share entire device screen":"Share screen only",blue))approve(0);
 #ifdef __ANDROID__
         if(touch_available()) {
@@ -179,7 +209,9 @@ static void screen(int w,int h) {
         if(allowed_control && button(20,240,360,"Allow mouse and keyboard",navy))approve(1);
 #endif
     } else if(app.state==ACTIVE && app.hosting) {
-        text((SDL_Rect){15,155,370,60},"SHARING SCREEN",red,2.35f);
+        char title[40]="SHARING SCREEN";
+        if(app.displays.count>1)snprintf(title,sizeof(title),"SHARING SCREEN %u / %u",app.displays.active,app.displays.count);
+        text((SDL_Rect){15,155,370,60},title,red,2.35f);
         text((SDL_Rect){15,215,370,60},app.access&2?"Remote input enabled":"View only",navy,1.7);
         if((app.access&2)&&button(20,295,360,"Revoke control",navy)) {
             system_release();
@@ -217,13 +249,16 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         if(type==RD_MSG_PING && n==8)return rd_send(a,RD_MSG_PONG,p,n);
         if(type==RD_MSG_ACK&&n==4) {
             uint32_t seq;memcpy(&seq,p,4);
-            if(ntohl(seq)-a->ack==1 && a->ack!=a->seq)a->ack++;
+            if(ntohl(seq)-a->ack==1 && a->ack!=a->seq) {
+                a->ack++;
+                if(a->ack==a->switch_seq)a->switch_seq=0;
+            }
             return 0;
         }
         if(type==RD_MSG_QUALITY&&n==2 && p[0]>=20&&p[0]<=95 && p[1]>=1 && p[1]<=30) {
             a->quality=p[0];a->fps=p[1];return 0;
         }
-        if(type==RD_MSG_INPUT&&n==20&&(a->access&2)) {
+        if(type==RD_MSG_INPUT&&n==20&&(a->access&2)&&!a->switch_seq) {
             uint32_t v[5];memcpy(v,p,20);
             for(int i=0;i<5;i++)v[i]=ntohl(v[i]);
             if((v[0]<4 && v[1]<=65535&&v[2]<=65535&&v[3]<=4) ||
@@ -231,7 +266,28 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
             return 0;
         }
         if(type==RD_MSG_RELEASE)system_release();
-        if(type==RD_MSG_SELECT_DISPLAY) {unsigned char v=0;return rd_send(a,RD_MSG_DISPLAY_CHANGED,&v,1);}
+        if(type==RD_MSG_SELECT_DISPLAY) {
+            unsigned char v=0;
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+            if(n<=1&&a->displays.count>1&&!a->switch_seq) {
+                unsigned id=n?p[0]:a->displays.active%a->displays.count+1;
+                if(id&&id<=a->displays.count&&id!=a->displays.active) {
+                    system_release();
+                    if(system_select(id-1)) {
+                        v=a->displays.active=id;
+                        a->switch_seq=a->seq+1;
+                    }
+                }
+            }
+#endif
+            return rd_send(a,RD_MSG_DISPLAY_CHANGED,&v,1);
+        }
+        return 0;
+    }
+    if(type==RD_MSG_DISPLAYS)return rd_displays_unpack(&a->displays,p,n);
+    if(type==RD_MSG_DISPLAY_CHANGED) {
+        if(n!=1||p[0]>a->displays.count)return -1;
+        if(p[0]){a->displays.active=p[0];a->frame=(SDL_Rect){0};SDL_DestroyTexture(a->image);a->image=NULL;}
         return 0;
     }
     if(type==RD_MSG_SCREEN_FRAME) {
@@ -327,7 +383,7 @@ static void events(SDL_Event e) {
         int motion=e.type==SDL_MOUSEMOTION,down=e.type==SDL_MOUSEBUTTONDOWN;
         mx=motion?e.motion.x:e.button.x;my=motion?e.motion.y:e.button.y;
         SDL_Rect r=app.frame;
-        if(app.state==ACTIVE&&!app.hosting&&r.w&&r.h&&
+        if(app.state==ACTIVE&&!app.hosting&&!app.menu&&r.w&&r.h&&
            ((mx>=r.x&&mx<r.x+r.w&&my>=r.y&&my<r.y+r.h)||app.mouse_down)) {
             int x=SDL_clamp((mx-r.x)*65535/r.w,0,65535),y=SDL_clamp((my-r.y)*65535/r.h,0,65535);
             if(!motion)app.mouse_down=down;
@@ -350,7 +406,11 @@ int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"--self-test")) {
         int w=0,h=0;
         unsigned char *rgb=NULL;
-        int ok=!rd_code(&app)&&system_ready(0)&&system_capture(&rgb,&w,&h)>0&&rgb&&w>0&&h>0;
+        int ok=!rd_code(&app)&&system_ready(0);
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+        ok=ok&&system_displays(&app.displays)&&system_select(0)&&!system_select(RD_DISPLAY_LIMIT);
+#endif
+        ok=ok&&system_capture(&rgb,&w,&h)>0&&rgb&&w>0&&h>0;
         free(rgb);system_stop();
         screen(850,620);SDL_RenderPresent(app.render);
         SDL_Quit();return ok?0:1;

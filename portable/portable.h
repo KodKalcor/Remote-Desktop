@@ -19,6 +19,9 @@ typedef struct App {
     SDL_Rect frame;
     int hosting, state, access, focus, w, h, mouse_down;
     int quality, fps;
+    rd_displays displays;
+    int menu;
+    Uint32 switch_seq;
     char target[10], pass[20], otp[7], id[10], status[128];
     Uint32 started, last, last_frame, seq, ack, ping;
 } App;
@@ -30,6 +33,11 @@ int rd_receive(App *app,int type,const unsigned char *data,unsigned len);
 int rd_identity(App *app);
 int rd_code(App *app);
 int system_ready(int control);
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__) && !defined(RD_BROADCAST)
+int system_displays(rd_displays *s);
+int system_select(unsigned index);
+#endif
+int rd_supports_displays(App *a);
 int system_capture(unsigned char **rgb,int *w,int *h);
 void system_input(const uint32_t v[5]);
 void system_release(void);

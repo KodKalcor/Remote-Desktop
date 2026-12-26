@@ -61,6 +61,22 @@ static void scale_size(int width,int height,int *w,int *h) {
 #include <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
 static CGImageRef (*snapshot)(CGDirectDisplayID);
+static CGDirectDisplayID ids[RD_DISPLAY_LIMIT],current;
+static uint32_t count;
+int system_displays(rd_displays *s) {
+    if(CGGetActiveDisplayList(RD_DISPLAY_LIMIT,ids,&count)!=kCGErrorSuccess||!count)return 0;
+    current=CGMainDisplayID();
+    s->count=count;s->active=1;
+    for(unsigned i=0;i<count;i++) {
+        s->width[i]=CGDisplayPixelsWide(ids[i]);s->height[i]=CGDisplayPixelsHigh(ids[i]);
+        if(ids[i]==current)s->active=i+1;
+    }
+    return 1;
+}
+int system_select(unsigned i) {
+    if(i>=count||!CGDisplayIsActive(ids[i]))return 0;
+    current=ids[i];return 1;
+}
 void system_init(void){snapshot=dlsym(RTLD_DEFAULT,"CGDisplayCreateImage");}
 int system_ready(int control) {
     if(!snapshot||(!CGPreflightScreenCaptureAccess()&&!CGRequestScreenCaptureAccess()))return 0;
@@ -71,7 +87,7 @@ int system_ready(int control) {
     return 0;
 }
 int system_capture(unsigned char **rgb,int *w,int *h) {
-    CGImageRef im=snapshot(CGMainDisplayID());
+    CGImageRef im=snapshot(current?current:CGMainDisplayID());
     if(!im)return -1;
     scale_size(CGImageGetWidth(im),CGImageGetHeight(im),w,h);
     CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
@@ -97,7 +113,7 @@ static void key(int vk,int down) {
 static CGPoint point;
 static void pointer(int type,int b,int x,int y,int wheel) {
     if(x>=0) {
-        CGRect r=CGDisplayBounds(CGMainDisplayID());
+        CGRect r=CGDisplayBounds(current?current:CGMainDisplayID());
         point=CGPointMake(r.origin.x+x*(r.size.width-1)/65535.,r.origin.y+y*(r.size.height-1)/65535.);
     }
     if(type==3){post(CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,1,wheel>0?1:-1));return;}
@@ -116,6 +132,28 @@ static void finish(void){}
 #include <X11/extensions/XTest.h>
 static Display *display;
 static int screen;
+static SDL_Rect outputs[RD_DISPLAY_LIMIT],selected;
+static int count;
+static int valid_rect(SDL_Rect r) {
+    return r.x>=0&&r.y>=0&&r.w>0&&r.h>0&&r.x+r.w<=DisplayWidth(display,screen)&&
+        r.y+r.h<=DisplayHeight(display,screen);
+}
+int system_displays(rd_displays *s) {
+    count=0;
+    int total=SDL_GetNumVideoDisplays();
+    for(int i=0;i<total&&count<RD_DISPLAY_LIMIT;i++){
+        SDL_Rect r;
+        if(SDL_GetDisplayBounds(i,&r)||!valid_rect(r))continue;
+        outputs[count]=r;s->width[count]=r.w;s->height[count]=r.h;
+        count++;
+    }
+    if(!count)return 0;
+    s->count=count;s->active=1;selected=outputs[0];return 1;
+}
+int system_select(unsigned i) {
+    if(i>=(unsigned)count||!valid_rect(outputs[i]))return 0;
+    selected=outputs[i];return 1;
+}
 void system_init(void){XInitThreads();}
 int system_ready(int control) {
     int a,b,c,d;
@@ -123,6 +161,7 @@ int system_ready(int control) {
     display=XOpenDisplay(NULL);
     if(!display)return 0;
     screen=DefaultScreen(display);
+    selected=(SDL_Rect){0,0,DisplayWidth(display,screen),DisplayHeight(display,screen)};
     return !control||XTestQueryExtension(display,&a,&b,&c,&d);
 }
 static unsigned char channel(unsigned long pixel,unsigned long mask) {
@@ -131,8 +170,9 @@ static unsigned char channel(unsigned long pixel,unsigned long mask) {
     return ((pixel&mask)/low)*255/(mask/low);
 }
 int system_capture(unsigned char **rgb,int *w,int *h) {
-    int width=DisplayWidth(display,screen),height=DisplayHeight(display,screen);
-    XImage *im=XGetImage(display,RootWindow(display,screen),0,0,width,height,AllPlanes,ZPixmap);
+    if(!valid_rect(selected))return -1;
+    int width=selected.w,height=selected.h;
+    XImage *im=XGetImage(display,RootWindow(display,screen),selected.x,selected.y,width,height,AllPlanes,ZPixmap);
     if(!im)return -1;
     scale_size(width,height,w,h);
     unsigned char *out=*rgb=malloc(*w * *h * 3);
@@ -154,8 +194,8 @@ static void key(int vk,int down) {
 }
 static void pointer(int type,int b,int x,int y,int wheel) {
     static const int ids[]={1,3,2};
-    if(x>=0)XTestFakeMotionEvent(display,screen,(int)((int64_t)x*(DisplayWidth(display,screen)-1)/65535),
-                                  (int)((int64_t)y*(DisplayHeight(display,screen)-1)/65535),0);
+    if(x>=0)XTestFakeMotionEvent(display,screen,selected.x+(int)((int64_t)x*(selected.w-1)/65535),
+                                  selected.y+(int)((int64_t)y*(selected.h-1)/65535),0);
     if(type==1||type==2)XTestFakeButtonEvent(display,ids[b],type==1,0);
     if(type==3)for(int i=1;i>=0;i--)XTestFakeButtonEvent(display,wheel>0?4:5,i,0);
     XFlush(display);

@@ -26,6 +26,7 @@ int main(void) {
     while(!ack&&SDL_GetTicks()-start<25000) {
         if(rd_poll(&host)||rd_poll(&client))return 5;
         if(hello&&host.state==APPROVE) {
+            if(!rd_supports_displays(&host)||!rd_supports_displays(&client))return 8;
             unsigned char mode=1,frame[128*1024];
             for(unsigned i=0;i<sizeof(frame);++i)frame[i]=i*13;
             if(rd_send(&host,RD_MSG_ACCESS,&mode,1)||rd_send(&host,RD_MSG_SCREEN_FRAME,frame,sizeof(frame)))return 6;

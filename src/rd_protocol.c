@@ -1,6 +1,30 @@
 #include "rd_protocol.h"
 #include <string.h>
 
+int rd_displays_pack(uint8_t out[66],const rd_displays *s) {
+    if(!out||!s||!s->count||s->count>RD_DISPLAY_LIMIT||!s->active||s->active>s->count)return -1;
+    out[0]=s->count;out[1]=s->active;
+    for(unsigned i=0;i<s->count;i++) {
+        if(!s->width[i]||!s->height[i])return -1;
+        uint16_t pair[]={htons(s->width[i]),htons(s->height[i])};
+        memcpy(out+2+4*i,pair,4);
+    }
+    return 2+4*s->count;
+}
+int rd_displays_unpack(rd_displays *s,const void *payload,uint32_t len) {
+    const uint8_t *p=payload;
+    if(!s||!p||len<2||p[0]>RD_DISPLAY_LIMIT||!p[1]||p[1]>p[0]||len!=2u+4u*p[0])return -1;
+    rd_displays next={.count=p[0],.active=p[1]};
+    for(unsigned i=0;i<next.count;i++) {
+        uint16_t pair[2];
+        memcpy(pair,p+2+4*i,4);
+        next.width[i]=ntohs(pair[0]);next.height[i]=ntohs(pair[1]);
+        if(!next.width[i]||!next.height[i])return -1;
+    }
+    *s=next;
+    return 0;
+}
+
 static int send_all(int fd, const void *data, uint32_t size) {
     const char *p = (const char *)data;
     while (size) {
