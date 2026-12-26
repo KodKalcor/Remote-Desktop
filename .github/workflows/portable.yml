@@ -80,16 +80,16 @@ jobs:
             if [[ '${{ matrix.system }}' == macos ]]; then
               file build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
               plutil -lint build/RemoteDesktop.app/Contents/Info.plist
-              lipo -verify_arch arm64 x86_64 build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
+              lipo build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop -verify_arch arm64 x86_64
               codesign --force --sign - build/RemoteDesktop.app
               codesign --verify build/RemoteDesktop.app
             else
               file build/RemoteDesktop.app/RemoteDesktop
               plutil -lint build/RemoteDesktop.app/Info.plist
-              lipo -verify_arch arm64 build/RemoteDesktop.app/RemoteDesktop
+              lipo build/RemoteDesktop.app/RemoteDesktop -verify_arch arm64
               extension=build/RemoteDesktop.app/PlugIns/ScreenBroadcast.appex
               plutil -lint "$extension/Info.plist"
-              lipo -verify_arch arm64 "$extension/ScreenBroadcast"
+              lipo "$extension/ScreenBroadcast" -verify_arch arm64
             fi
             ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.3.0-${{ matrix.target }}.zip
           fi
