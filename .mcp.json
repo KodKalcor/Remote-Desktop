@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "remote_desktop": {
+      "type": "stdio",
+      "command": "./out/desktop/rd-mcp.exe",
+      "args": []
+    }
+  }
+}

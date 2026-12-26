@@ -111,7 +111,8 @@ static int file_round_trip(int printing) {
 }
 
 /* Exercise stdio and the actual local bridge. Discard all image bytes. */
-static int mcp(const char *tool,const char *expected,int deny) {
+enum agent_mode { LEGACY_MCP, MODERN_MCP, JSON_CLI };
+static int agent_request(enum agent_mode mode,const char *tool,const char *expected,int deny) {
     SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
     HANDLE in,write_end,out,read_end;
     if (!CreatePipe(&in,&write_end,&sa,0) || !CreatePipe(&read_end,&out,&sa,0)) return 0;
@@ -120,16 +121,24 @@ static int mcp(const char *tool,const char *expected,int deny) {
     STARTUPINFOW si={.cb=sizeof(si),.lpDesktop=desktop_name,.dwFlags=STARTF_USESTDHANDLES,.hStdInput=in,
                      .hStdOutput=out,.hStdError=out};
     PROCESS_INFORMATION process={0};
-    wchar_t cmd[]=L".\\rd-codex.exe";
+    wchar_t cmd[48];
+    wcscpy(cmd,mode==JSON_CLI?L".\\rd-mcp.exe --call":L".\\rd-mcp.exe");
     if (!CreateProcessW(NULL,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,NULL,&si,&process)) return 0;
     CloseHandle(in);
     CloseHandle(out);
     char rpc[1024];
-    int n=snprintf(rpc,sizeof(rpc),
+    const char *args=deny?"{\"x\":10,\"y\":10}":"{}";
+    int n;
+    if(mode==JSON_CLI)n=snprintf(rpc,sizeof(rpc),"{\"name\":\"%s\",\"arguments\":%s}\n",tool,args);
+    else if(mode==MODERN_MCP)n=snprintf(rpc,sizeof(rpc),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"test-42\",\"method\":\"tools/call\",\"params\":{"
+        "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+        "\"io.modelcontextprotocol/clientCapabilities\":{}},\"name\":\"%s\",\"arguments\":%s}}\n",tool,args);
+    else n=snprintf(rpc,sizeof(rpc),
         "{\"id\":\"one\",\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n"
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}\n",
-        tool,deny?"{\"x\":10,\"y\":10}":"{}");
+        tool,args);
     DWORD count=0;
     WriteFile(write_end,rpc,n,&count,NULL);
     CloseHandle(write_end);
@@ -162,7 +171,33 @@ static int mcp(const char *tool,const char *expected,int deny) {
     CloseHandle(process.hProcess);
     if (deny && (!prompted || !strstr(prefix,expected)))
         fprintf(stderr,"Prompt shown: %d. Received reply: %d bytes.\n",prompted,copied);
-    return (!deny || prompted) && strstr(prefix,expected)!=NULL;
+    return (!deny || prompted) && strstr(prefix,expected)!=NULL &&
+        (mode!=MODERN_MCP || (strstr(prefix,"\"resultType\":\"complete\"") && strstr(prefix,"test-42"))) &&
+        (mode!=JSON_CLI || (!strstr(prefix,"jsonrpc")&&strstr(prefix,"\"content\"")));
+}
+static int mcp(const char *tool,const char *expected,int deny) {
+    return agent_request(LEGACY_MCP,tool,expected,deny);
+}
+static int agent_settings(void) {
+    PostMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+    HWND settings=prompt_for(client.dwProcessId,NULL);
+    if(!settings||!GetDlgItem(settings,2024))return 0;
+    PostMessageW(settings,WM_COMMAND,2024,0);
+    HWND options=prompt_for(client.dwProcessId,settings);
+    if(!options||!GetDlgItem(options,1801))return 0;
+    int n=(int)SendDlgItemMessageW(options,1801,CB_GETCOUNT,0,0);
+    if(n<9)return 0;
+    for(int i=0;i<n;++i) {
+        wchar_t config[1200]={0};
+        SendDlgItemMessageW(options,1801,CB_SETCURSEL,i,0);
+        SendMessageW(options,WM_COMMAND,MAKEWPARAM(1801,CBN_SELCHANGE),0);
+        SendDlgItemMessageW(options,1803,WM_GETTEXT,ARRAYSIZE(config),(LPARAM)config);
+        if(!wcsstr(config,L"rd-mcp.exe")||!IsWindowEnabled(GetDlgItem(options,IDOK)))return 0;
+    }
+    SendMessageW(options,WM_COMMAND,IDCANCEL,0);
+    SendMessageW(settings,WM_COMMAND,IDCANCEL,0);
+    for(int i=0;i<100 && !IsWindowEnabled(window);i++)Sleep(20);
+    return IsWindowEnabled(window);
 }
 static int launch(PROCESS_INFORMATION *p, wchar_t *cmd) {
     STARTUPINFOW si={.cb=sizeof(si),.lpDesktop=desktop_name};
@@ -327,7 +362,7 @@ static int check_book(const wchar_t *base,const char *id,const char *password) {
 }
 int main(int argc,char **argv) {
     /* Explicit opt-in runs synthetic video and file-only sessions.
-       CTest always uses loopback. No input or Codex requests in live mode. */
+       CTest always uses loopback. No input or agent requests in live mode. */
     live=argc==2 && !strcmp(argv[1],"--internet");
     if(argc>1 && !live)return 2;
     if(live) {
@@ -452,6 +487,7 @@ int main(int argc,char **argv) {
         CHECK(launch(&client,cmd));
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
         CHECK(window && GetDlgItem(window,3001) && !GetDlgItem(window,3002));
+        if(!run)CHECK(agent_settings());
         wchar_t label[16];
         rd_id_label(label,id);
         if(run==2) {
@@ -537,6 +573,8 @@ int main(int argc,char **argv) {
             }
             if (run==2) {
                 CHECK(mcp("session_status","No active",0));
+                CHECK(agent_request(MODERN_MCP,"session_status","No active",0));
+                CHECK(agent_request(JSON_CLI,"session_status","No active",0));
                 SendDlgItemMessageW(panel,1105,BM_CLICK,0,0);
                 SendDlgItemMessageW(panel,1107,BM_CLICK,0,0);
                 Sleep(200);
@@ -547,6 +585,12 @@ int main(int argc,char **argv) {
                 Sleep(400);
                 CHECK(mcp("session_status","Connected.",0));
                 CHECK(mcp("screenshot","image/jpeg",0));
+                CHECK(agent_request(MODERN_MCP,"session_status","Connected.",0));
+                CHECK(agent_request(MODERN_MCP,"screenshot","image/jpeg",0));
+                CHECK(agent_request(JSON_CLI,"session_status","Connected.",0));
+                CHECK(agent_request(JSON_CLI,"screenshot","image/jpeg",0));
+                CHECK(agent_request(JSON_CLI,"click","Declined",1));
+                CHECK(agent_request(MODERN_MCP,"click","Declined",1));
                 CHECK(mcp("click","Declined",1));
                 CHECK(mcp("move_mouse","Session closed",2));
                 CHECK(mcp("session_status","No active",0));
@@ -559,7 +603,9 @@ int main(int argc,char **argv) {
                 SendDlgItemMessageW(panel,1107,BM_CLICK,0,0);
                 Sleep(300);
                 CHECK(mcp("session_status","No active",0));
-                puts("Codex bridge, screenshot, denied action and revocation passed");
+                CHECK(agent_request(MODERN_MCP,"session_status","No active",0));
+                CHECK(agent_request(JSON_CLI,"session_status","No active",0));
+                puts("Legacy MCP, modern MCP and JSON CLI: screenshots, denied actions and revocation passed");
             }
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));

@@ -2,6 +2,7 @@
 #define UNICODE
 #endif
 #include "rd_window.h"
+#include "rd_agent.h"
 #include <shellapi.h>
 #include <commdlg.h>
 #include <stdlib.h>
@@ -62,7 +63,7 @@ static const action_button actions[]={
     {RD_UI_BTN_CHAT,79,L"Чат",0xe8bd},
     {RD_UI_BTN_CLIPBOARD,93,L"Буфер",0xe77f},
     {RD_UI_BTN_FILE_XFER,93,L"Файл",0xe8a5},
-    {RD_UI_BTN_AI,98,L"Codex",0xe943},
+    {RD_UI_BTN_AI,98,L"ИИ-агенты",0xe943},
     {RD_UI_BTN_MORE,102,L"Ещё",0xe712},
     {RD_UI_BTN_ZOOM,89,L"100 %",0xe8a3},
     {RD_UI_BTN_DISCONNECT,144,L"Отключиться",0xe8bb}
@@ -719,6 +720,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
+        rd_style(GetDlgItem(hwnd,2024),RD_SECONDARY,0,PAPER);
         for(int i=1002;i<=1005;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDCANCEL),RD_SECONDARY,0,PAPER);
@@ -732,6 +734,10 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
+    }
+    if(msg==WM_COMMAND && LOWORD(w)==2024) {
+        rd_agent_settings(hwnd);
+        return TRUE;
     }
     const int presets[][2]={{45,15},{80,20},{95,30}};
     if(msg==WM_COMMAND && LOWORD(w)>=2021 && LOWORD(w)<=2023) {

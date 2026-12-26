@@ -1,4 +1,4 @@
-#include "rd_codex.h"
+#include "rd_agent.h"
 #include <sddl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,7 +8,7 @@
 void rd_pipe_name(wchar_t name[96]) {
     DWORD session=0;
     ProcessIdToSessionId(GetCurrentProcessId(),&session);
-    swprintf(name,96,L"\\\\.\\pipe\\RemoteDesktop.Codex.v1.%lu",session);
+    swprintf(name,96,L"\\\\.\\pipe\\RemoteDesktop.MCP.v1.%lu",session);
 }
 
 /* Both programs must come from the same installation. */
@@ -92,7 +92,7 @@ void rd_bridge_tick(rd_bridge *b,rd_connection *peer,int w,int h,
             if (err!=ERROR_PIPE_CONNECTED) return;
         }
         ULONG pid=0;
-        if (!GetNamedPipeClientProcessId(b->pipe,&pid) || !rd_sibling(pid,L"rd-codex.exe")) {
+        if (!GetNamedPipeClientProcessId(b->pipe,&pid) || !rd_sibling(pid,L"rd-mcp.exe")) {
             reset(b);
             return;
         }

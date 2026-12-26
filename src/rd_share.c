@@ -1,5 +1,5 @@
 #include "rd_session.h"
-#include "rd_codex.h"
+#include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_design.h"
 #include "rd_identity.h"
@@ -389,7 +389,7 @@ static void grant_access(void) {
         return;
     }
     status(session.files_only?L"Доступны файлы и чат. Экран не передаётся." :
-           mode & RD_ACCESS_AI ? L"Codex может получать снимки экрана. Каждое действие требует вашего подтверждения."
+           mode & RD_ACCESS_AI ? L"ИИ-агенты могут получать снимки экрана. Каждое действие требует вашего подтверждения."
            : mode & RD_ACCESS_CONTROL ? L"Экран виден участнику. Доступны мышь и клавиатура."
                                     : L"Идёт показ экрана. Управление отключено.");
     controls();
@@ -522,7 +522,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
                 session.approved_until=GetTickCount64()+3500;
                 return rd_connection_send(c,RD_MSG_AI_CONFIRM,reply,5);
             }
-            status(L"Запрос Codex отклонён.");
+            status(L"Запрос ИИ-агента отклонён.");
         }
         return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
     }
@@ -541,7 +541,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
                 session.prev_len=0;
             }
             wchar_t action[140];
-            swprintf(action,140,L"Codex · %hs · %ls",rd_tool_name(session.approved.tool),
+            swprintf(action,140,L"ИИ-агент · %hs · %ls",rd_tool_name(session.approved.tool),
                      reply[4] ? L"выполнено" : L"отменено");
             status(action);
             SecureZeroMemory(&session.approved,sizeof(session.approved));
@@ -1077,7 +1077,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
             if (id==1107 && IsDlgButtonChecked(hwnd,1107))
-                status(L"Codex сможет получать снимки экрана. Действия требуют подтверждения.");
+                status(L"ИИ-агенты смогут получать снимки экрана. Действия требуют подтверждения.");
             controls();
             return TRUE;
         }

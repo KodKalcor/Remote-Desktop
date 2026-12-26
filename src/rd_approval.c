@@ -1,4 +1,4 @@
-#include "rd_codex.h"
+#include "rd_agent.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <wchar.h>
@@ -29,8 +29,8 @@ int rd_call_confirm(HWND panel,const rd_call *c) {
     else swprintf(text,1500,L"%ls (%d, %d)",names[c->tool],c->x,c->y);
     TASKDIALOGCONFIG dialog={.cbSize=sizeof(dialog),.hwndParent=panel,
         .dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_CALLBACK_TIMER|TDF_SIZE_TO_CONTENT,
-        .pszWindowTitle=L"Remote Desktop   ·   Codex",
-        .pszMainInstruction=L"Разрешить одно действие на вашем ПК?",
+        .pszWindowTitle=L"Remote Desktop   ·   ИИ-агенты",
+        .pszMainInstruction=L"Разрешить ИИ-агенту это действие на вашем ПК?",
         .pszContent=text,.pszFooter=L"Без ответа запрос будет отклонён через 30 секунд.",
         .dwCommonButtons=TDCBF_YES_BUTTON|TDCBF_NO_BUTTON,.nDefaultButton=IDNO,
         .pfCallback=deadline};

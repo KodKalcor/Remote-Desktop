@@ -1,0 +1,8 @@
+{
+  "mcp": {
+    "remote_desktop": {
+      "type": "local",
+      "command": ["./out/desktop/rd-mcp.exe"]
+    }
+  }
+}

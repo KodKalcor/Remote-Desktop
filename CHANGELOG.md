@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-27
+
+### Added
+
+- Windows settings now generate project configurations for Claude Code, GitHub Copilot, Cursor, Gemini CLI, OpenCode, Codex and other local MCP clients.
+- Agents that can launch a local process can list the 12 session tools and invoke them with JSON over standard input.
+- Windows tests cover protocol negotiation, configuration paths and access checks for both interfaces.
+
+### Changed
+
+- The Windows agent server is now `rd-mcp.exe`. Update existing project configurations and keep it beside `rd-client.exe`.
+- Both sides of the session now show the **ИИ-агенты** permission. The owner still approves each input action and application launch.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

@@ -3,14 +3,14 @@
   <a href="#connect">Connect</a> •
   <a href="#features">Features</a> •
   <a href="#relay">Relay</a> •
-  <a href="#codex">Codex</a> •
+  <a href="#ai-agents">AI agents</a> •
   <a href="#build-for-windows">Build</a><br>
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Download the builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.3.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 0.3.1](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.3.1/Remote-Desktop-0.3.1-win64.zip) · [Linux, macOS, Android and iOS 0.3.0](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.3.0).
 
-The Windows x64 client includes chat, file transfers, audio and Codex. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in a locally selected app. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
+The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in a locally selected app. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
 <p align="center"><img src="../res/windows-home.png" alt="Remote Desktop on Windows" width="900"></p>
 
@@ -38,12 +38,12 @@ By default, the other person can view the selected screen and send messages. The
 | **Управление** (Control) | Mouse movement, clicks, scrolling, dragging and keyboard input. |
 | **Файлы и текст** (Files and text) | Send files and clipboard text in either direction. The recipient chooses a new file name or declines the transfer. Copying text requires confirmation. |
 | **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки** (Settings) and enable **Звук с удалённого ПК** (Remote audio). The microphone stays off. |
-| **Codex** | Share screenshots and receive individual action requests. Requires Control. |
+| **AI agents** | Share screenshots and receive individual action requests. Requires Control. |
 
 - **Запомнить ID** saves the computer to the recent list. You can rename computers and add favorites in the address book. Passwords are never saved there.
 - **Настройки** controls the light or dark theme, image quality and frame rate.
 - **F11** toggles full screen. Select **100 %** for native image size.
-- The viewer starts on the primary display. Use the numbered monitor button to select a screen by number and resolution. Switching requires no extra prompt and stops recording and Codex access. **Ещё** (More) also offers screenshots and silent AVI recording.
+- The viewer starts on the primary display. Use the numbered monitor button to select a screen by number and resolution. Switching requires no extra prompt and stops recording and agent access. **Ещё** (More) also offers screenshots and silent AVI recording.
 - **Отключить** ends the current session. **Стоп** stops accepting requests in this window.
 
 ## Relay
@@ -76,13 +76,33 @@ Select **Через свой сервер** to override the defaults. The input 
 
 **Только локальная сеть** (LAN only) explicitly enables discovery over UDP `21119` and an automatically selected TCP session port. If the ID server goes offline, the app retries registration without switching to LAN discovery.
 
-## Codex
+## AI agents
 
-Codex is optional. To use it with an active session, build in `out/desktop` and start a new Codex session at the repository root. The [MCP configuration](https://developers.openai.com/codex/mcp/) in `.codex/config.toml` applies to this project. No additional API key is required.
+On Windows, an agent can inspect the selected display, click a button or type in an active session. Use a local MCP client with stdio support or an agent that can run a program and exchange JSON.
 
-1. Start `out/desktop/rd-client.exe`. The client and `rd-codex.exe` must be in the same folder.
-2. Connect to the remote computer and ask its owner to enable **Управление** and **Codex**.
-3. Click **Codex** in the client and confirm. To check the connection, ask Codex to get the remote screen dimensions with `session_status`.
+1. In `rd-client.exe`, open **Настройки → ИИ-агенты** (Settings → AI agents). Select a client, copy the configuration and add it to the indicated project file. If other servers are already configured, merge only the `remote_desktop` entry. Keep `rd-client.exe` and `rd-mcp.exe` in the same folder.
+2. Restart your agent and allow the project server to start. Connect to the remote computer and ask the owner to enable **Управление** (Control) and **ИИ-агенты** (AI agents).
+3. Click **ИИ-агенты** on the session toolbar and confirm access. Ask the agent to check the display dimensions with `session_status`.
+
+When building in `out/desktop`, open the repository root in your agent. The project already contains the following settings. No global changes are needed.
+
+| Agent | Project file |
+| --- | --- |
+| Claude Code, GitHub Copilot | `.mcp.json` |
+| Cursor | `.cursor/mcp.json` |
+| Gemini CLI | `.gemini/settings.json` |
+| OpenCode | `opencode.json` |
+| Codex | `.codex/config.toml` |
+
+For other clients, use the full path to `rd-mcp.exe` without arguments. The settings dialog also offers the VS Code `servers` format. From the extracted folder, use PowerShell to print a configuration, list tools or check the session.
+
+```powershell
+.\bin\rd-mcp.exe --config cursor
+.\bin\rd-mcp.exe --list-tools
+'{"name":"session_status","arguments":{}}' | & .\bin\rd-mcp.exe --call
+```
+
+`--call` reads one UTF-8 JSON line and returns JSON. Exit codes are 0 for success, 1 for a refused or unavailable action and 2 for an invalid request.
 
 | Task | Tools |
 | --- | --- |
@@ -92,7 +112,7 @@ Codex is optional. To use it with an active session, build in `out/desktop` and 
 | Open Notepad or Calculator | `open_app` |
 
 > [!IMPORTANT]
-> While access is enabled, Codex can request screenshots without further approval. The contents of the shared screen may enter the model's context. Mouse actions, keyboard input and app launches each require confirmation on the host. Requests expire after 30 seconds. To revoke access, click **Codex** again in the client or clear the checkbox on the host.
+> Selecting an agent sets the configuration format. While access is enabled, any local program able to run this copy of `rd-mcp.exe` as your user can request screenshots without further approval. The contents of the shared screen may enter the model's context. Mouse actions, keyboard input and app launches each require confirmation on the host. Requests expire after 30 seconds. To revoke access, click **ИИ-агенты** again in the client or clear the checkbox on the host.
 
 ## Build for Windows
 

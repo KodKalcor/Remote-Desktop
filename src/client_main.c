@@ -2,7 +2,7 @@
 #include "rd_identity.h"
 #include "rd_otp.h"
 #include "rd_design.h"
-#include "rd_codex.h"
+#include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_record.h"
 #include <commdlg.h>
@@ -63,7 +63,7 @@ static void toggle_recording(void) {
     rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
 }
 
-static void disable_codex(void) {
+static void disable_agents(void) {
     if (IsWindow(rd_ui_get_window(ui))) SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop");
     rd_bridge_close(&bridge);
     free(snapshot);
@@ -134,7 +134,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         if (!(access & RD_ACCESS_SOUND)) rd_sound_close(&audio);
         else if (want_audio) rd_connection_send(c,RD_MSG_SOUND_REQUEST,&want_audio,1);
         if (!(access & RD_ACCESS_EXCHANGE)) rd_file_close(&file);
-        if (!(access & RD_ACCESS_AI)) disable_codex();
+        if (!(access & RD_ACCESS_AI)) disable_agents();
         rd_ui_set_access(ui,access);
         return 0;
     }
@@ -243,7 +243,7 @@ static void finish(const char *text) {
     peer=NULL;
     displays=(rd_displays){0};switching=0;
     if(IsWindow(rd_ui_get_window(ui)))display_label();
-    disable_codex();
+    disable_agents();
     frame_width=frame_height=0;
     access=0;
     rd_image_free(&image);
@@ -347,16 +347,16 @@ static void action(int id,void *ctx) {
     }
     if (id==RD_UI_BTN_AI && (access & RD_ACCESS_AI)) {
         if (bridge.pipe) {
-            disable_codex();
-            rd_ui_status(ui,L"Codex отключён");
+            disable_agents();
+            rd_ui_status(ui,L"Доступ ИИ-агентов отключён");
         } else if (MessageBoxW(rd_ui_get_window(ui),
-            L"Разрешить Codex получать снимки этого экрана и запрашивать действия? "
+            L"Разрешить локальным ИИ-агентам получать снимки этого экрана и запрашивать действия? "
             L"Содержимое экрана может попасть в контекст модели. Повторное нажатие отключит доступ.",
-            L"Подключить Codex",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES) {
-            if (rd_bridge_open(&bridge)) rd_ui_status(ui,L"Не удалось подключить Codex");
+            L"Подключить ИИ-агентов",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES) {
+            if (rd_bridge_open(&bridge)) rd_ui_status(ui,L"Не удалось подключить ИИ-агентов");
             else {
-                SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop   ·   Codex подключён");
-                rd_ui_status(ui,L"Codex подключён. Нажмите ещё раз для отключения.");
+                SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop   ·   Доступ ИИ-агентов включён");
+                rd_ui_status(ui,L"Доступ ИИ-агентов включён. Нажмите ещё раз для отключения.");
                 rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
             }
         }
@@ -425,7 +425,7 @@ static void tick(void *ctx) {
     }
     if (bridge.pipe && (access & RD_ACCESS_AI) && peer->authenticated) {
         rd_bridge_tick(&bridge,peer,frame_width,frame_height,snapshot,snapshot_size);
-        if (!bridge.pipe) { disable_codex(); rd_ui_status(ui,L"Срок ожидания Codex истёк"); }
+        if (!bridge.pipe) { disable_agents(); rd_ui_status(ui,L"Время ожидания ИИ-агента истекло"); }
     }
 }
 

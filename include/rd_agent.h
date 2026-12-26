@@ -1,9 +1,17 @@
-#ifndef RD_CODEX_H
-#define RD_CODEX_H
+#ifndef RD_AGENT_H
+#define RD_AGENT_H
 #include "rd_session.h"
 
 #define RD_CALL_LIMIT 8192
 #define RD_IMAGE_LIMIT (4*1024*1024)
+#define RD_CONFIG_CHARS 1200
+typedef struct rd_agent_preset {
+    const char *format;
+    const wchar_t *label,*where,*pattern;
+} rd_agent_preset;
+const rd_agent_preset *rd_agent_preset_at(size_t index);
+int rd_agent_config(const char *format,wchar_t out[RD_CONFIG_CHARS]);
+void rd_agent_settings(HWND owner);
 enum rd_tool { RD_STATUS, RD_SCREENSHOT, RD_MOVE, RD_CLICK, RD_DOUBLE_CLICK, RD_RIGHT_CLICK,
                RD_SCROLL, RD_DRAG, RD_TYPE, RD_PRESS, RD_SHORTCUT, RD_OPEN, RD_TOOL_COUNT };
 typedef struct rd_call {

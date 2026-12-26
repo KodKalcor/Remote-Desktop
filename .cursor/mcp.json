@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "remote_desktop": {
+      "command": "${workspaceFolder}/out/desktop/rd-mcp.exe",
+      "args": []
+    }
+  }
+}

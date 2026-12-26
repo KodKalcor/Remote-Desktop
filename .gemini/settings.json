@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "remote_desktop": {
+      "command": "./out/desktop/rd-mcp.exe",
+      "timeout": 60000,
+      "trust": false
+    }
+  }
+}

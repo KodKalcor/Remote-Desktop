@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.3.0 LANGUAGES C)
+project(remote_desktop VERSION 0.3.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -60,6 +60,8 @@ add_library(rd_core
     src/rd_calls.c
     src/rd_approval.c
     src/rd_bridge.c
+    src/rd_agent_config.c
+    src/rd_agent_dialog.c
     src/rd_ai.c
     src/rd_transport.c
     src/rd_auth.c
@@ -139,9 +141,9 @@ endfunction()
 
 rd_desktop_app(rd-host src/host_main.c)
 rd_desktop_app(rd-client src/client_main.c)
-add_executable(rd-codex src/codex_main.c)
-target_link_libraries(rd-codex PRIVATE rd_core yyjson)
-target_compile_definitions(rd-codex PRIVATE RD_VERSION="${PROJECT_VERSION}")
+add_executable(rd-mcp src/mcp_main.c)
+target_link_libraries(rd-mcp PRIVATE rd_core yyjson)
+target_compile_definitions(rd-mcp PRIVATE RD_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
 if (BUILD_TESTING)
@@ -152,6 +154,8 @@ if (BUILD_TESTING)
     add_test(NAME session COMMAND rd_session_tests)
     find_program(RD_POWERSHELL NAMES pwsh powershell)
     if(RD_POWERSHELL)
+        add_test(NAME agent_interfaces COMMAND "${RD_POWERSHELL}" -NoProfile -NonInteractive
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agents.ps1" -Server "$<TARGET_FILE:rd-mcp>")
         add_test(NAME protection_policy COMMAND "${RD_POWERSHELL}" -NoProfile -NonInteractive
             -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_protection.ps1")
     endif()
@@ -160,14 +164,14 @@ if (BUILD_TESTING)
         rd_desktop_app(rd-test-host src/host_main.c)
         target_sources(rd-test-host PRIVATE tests/test_surface.c)
         add_executable(rd_windows_tests tests/test_windows.c)
-        add_dependencies(rd_windows_tests rd-test-host rd-client rd-host rd-codex rd-relay)
+        add_dependencies(rd_windows_tests rd-test-host rd-client rd-host rd-mcp rd-relay)
         target_link_libraries(rd_windows_tests PRIVATE rd_core)
         add_test(NAME windows_session COMMAND rd_windows_tests)
         set_tests_properties(windows_session PROPERTIES TIMEOUT 120)
     endif()
 endif()
 
-install(TARGETS rd-host rd-client rd-relay rd-codex RUNTIME DESTINATION bin COMPONENT desktop)
+install(TARGETS rd-host rd-client rd-relay rd-mcp RUNTIME DESTINATION bin COMPONENT desktop)
 install(FILES res/rd-server.ini.example DESTINATION bin COMPONENT desktop)
 install(FILES deploy/rd-relay.service DESTINATION deploy COMPONENT desktop)
 install(FILES windows/Setup-RemoteDesktop.ps1 windows/README.md DESTINATION Windows COMPONENT desktop)
