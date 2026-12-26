@@ -88,6 +88,8 @@ static WORD key_to_vk(rd_key_code key) {
     if (key >= RD_KEY_NUMPAD0 && key <= RD_KEY_NUMPAD9) return (WORD)key;
     if (key >= RD_KEY_F1 && key <= RD_KEY_F12) return (WORD)key;
 
+    if ((key >= VK_OEM_1 && key <= VK_OEM_3) ||
+        (key >= VK_OEM_4 && key <= VK_OEM_8) || key == VK_OEM_102) return (WORD)key;
     switch (key) {
         case RD_KEY_BACKSPACE: return VK_BACK;
         case RD_KEY_TAB: return VK_TAB;
@@ -231,8 +233,9 @@ rd_input_injector *rd_input_create(const rd_input_config *config) {
         inj->config.block_input = 0;
     }
 
-    inj->screen_width = inj->config.screen_width;
-    inj->screen_height = inj->config.screen_height;
+    inj->screen_width = inj->config.screen_width > 0 ? inj->config.screen_width : GetSystemMetrics(SM_CXSCREEN);
+    inj->screen_height = inj->config.screen_height > 0 ? inj->config.screen_height : GetSystemMetrics(SM_CYSCREEN);
+    if (!inj->screen_width || !inj->screen_height) { free(inj); return NULL; }
 
     return inj;
 }
@@ -253,7 +256,16 @@ int rd_input_inject(rd_input_injector *inj, const rd_input_event *event) {
 int rd_input_inject_batch(rd_input_injector *inj, const rd_input_event *events, size_t count) {
     if (!inj || !events || count == 0) return -1;
 
-    if (ensure_buffer(inj, count) != 0) return -1;
+    if (count > 65536) return -1;
+    size_t slots = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (events[i].type == RD_INPUT_KEY_UP || events[i].type == RD_INPUT_KEY_DOWN) {
+            int repeat = events[i].data.key.repeat_count;
+            if (repeat < 0 || repeat > 32) return -1;
+            slots += repeat ? repeat : 1;
+        } else slots += events[i].type == RD_INPUT_TEXT ? 2 : 1;
+    }
+    if (ensure_buffer(inj, slots) != 0) return -1;
 
     size_t used = 0;
     for (size_t i = 0; i < count; i++) {
@@ -335,7 +347,6 @@ int rd_input_inject_batch(rd_input_injector *inj, const rd_input_event *events, 
 
                 /* Handle repeat count */
                 for (int r = 1; r < e->data.key.repeat_count; r++) {
-                    if (ensure_buffer(inj, used + 1) != 0) break;
                     inj->input_buffer[used] = *in;
                     used++;
                 }
@@ -358,7 +369,6 @@ int rd_input_inject_batch(rd_input_injector *inj, const rd_input_event *events, 
                     used++;
 
                     /* Key up */
-                    if (ensure_buffer(inj, used + 1) != 0) break;
                     inj->input_buffer[used] = *in;
                     inj->input_buffer[used].ki.dwFlags |= KEYEVENTF_KEYUP;
                     used++;
@@ -431,31 +441,21 @@ int rd_input_key(rd_input_injector *inj, rd_key_code key, int down) {
 int rd_input_text(rd_input_injector *inj, const char *utf8_text) {
     if (!inj || !utf8_text) return -1;
 
-    /* Convert UTF-8 to codepoints and send as text events */
-    int result = 0;
-    for (const unsigned char *p = (const unsigned char *)utf8_text; *p; ) {
-        uint32_t cp = 0;
-        if ((*p & 0x80) == 0) {
-            cp = *p++;
-        } else if ((*p & 0xE0) == 0xC0) {
-            cp = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-            p += 2;
-        } else if ((*p & 0xF0) == 0xE0) {
-            cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-            p += 3;
-        } else if ((*p & 0xF8) == 0xF0) {
-            cp = ((p[0] & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
-            p += 4;
-        } else {
-            p++;  /* Invalid */
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_text, -1, NULL, 0);
+    if (n <= 1 || n > 65536) return -1;
+    WCHAR *text = calloc(n, sizeof(*text));
+    rd_input_event *ev = calloc(n, sizeof(*ev));
+    int rc = -1;
+    if (text && ev && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_text, -1, text, n)) {
+        for (int i = 0; i < n-1; ++i) {
+            ev[i].type = RD_INPUT_TEXT;
+            ev[i].data.text.codepoint = text[i];
         }
-
-        rd_input_event event = {0};
-        event.type = RD_INPUT_TEXT;
-        event.data.text.codepoint = cp;
-        if (rd_input_inject(inj, &event) != 0) result = -1;
+        rc = rd_input_inject_batch(inj, ev, n-1);
     }
-    return result;
+    free(text);
+    free(ev);
+    return rc;
 }
 
 int rd_input_key_combo(rd_input_injector *inj, const rd_key_code *keys, size_t count, int down) {

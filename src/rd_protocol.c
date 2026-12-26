@@ -37,3 +37,43 @@ int rd_receive_message(int fd, rd_message_header *h, void *payload, uint32_t cap
     if (h->version != RD_PROTOCOL_VERSION || h->payload_size > capacity || h->payload_size > RD_MAX_PAYLOAD) return -2;
     return h->payload_size ? receive_all(fd, payload, h->payload_size) : 0;
 }
+
+void rd_frame_wire_pack(uint8_t *out, uint32_t width, uint32_t height, uint32_t stride,
+                        uint32_t format, uint32_t flags, uint32_t frame_number,
+                        uint64_t timestamp_us, uint32_t data_size) {
+    uint32_t fields[10];
+    fields[0] = htonl(RD_FRAME_MAGIC);
+    fields[1] = htonl(width);
+    fields[2] = htonl(height);
+    fields[3] = htonl(stride);
+    fields[4] = htonl(format);
+    fields[5] = htonl(flags);
+    fields[6] = htonl(frame_number);
+    fields[7] = htonl(data_size);
+    fields[8] = htonl((uint32_t)(timestamp_us >> 32));
+    fields[9] = htonl((uint32_t)(timestamp_us & 0xFFFFFFFFu));
+    memcpy(out, fields, sizeof(fields));
+}
+
+int rd_frame_wire_unpack(const void *payload, uint32_t payload_size, rd_frame_wire_info *out) {
+    if (!payload || !out || payload_size < RD_FRAME_WIRE_HEADER_SIZE) return -1;
+
+    uint32_t fields[10];
+    memcpy(fields, payload, sizeof(fields));
+    for (int i = 0; i < 10; i++) fields[i] = ntohl(fields[i]);
+
+    if (fields[0] != RD_FRAME_MAGIC) return -1;
+    if (fields[1] == 0 || fields[2] == 0 || fields[1] > 16384 || fields[2] > 16384) return -1;
+    uint32_t data_size = fields[7];
+    if (!data_size || data_size != payload_size - RD_FRAME_WIRE_HEADER_SIZE) return -1;
+
+    out->width = fields[1];
+    out->height = fields[2];
+    out->stride = fields[3];
+    out->format = fields[4];
+    out->flags = fields[5];
+    out->frame_number = fields[6];
+    out->data_size = data_size;
+    out->timestamp_us = ((uint64_t)fields[8] << 32) | (uint64_t)fields[9];
+    return 0;
+}

@@ -9,8 +9,32 @@
 #include <arpa/inet.h>
 #endif
 
-#define RD_PROTOCOL_VERSION 1u
-#define RD_MAX_PAYLOAD (1024u * 1024u)
+#define RD_PROTOCOL_VERSION 2u
+#define RD_MAX_PAYLOAD (16u * 1024u * 1024u)
+
+/* Raw video frame wire format (RD_MSG_SCREEN_FRAME).
+ * Packet = rd_frame_wire_packet header (40 bytes) followed by tightly packed
+ * pixel data (BGRA32 for RD_FRAME_FLAG_RAW). All header fields are big-endian. */
+#define RD_FRAME_MAGIC 0x52444652u  /* "RDFR" */
+#define RD_FRAME_FLAG_RAW 0x00000001u
+#define RD_FRAME_FLAG_JPEG 0x00000002u
+#define RD_FRAME_WIRE_HEADER_SIZE 40u
+
+typedef struct rd_frame_wire_info {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t format;
+    uint32_t flags;
+    uint32_t frame_number;
+    uint32_t data_size;
+    uint64_t timestamp_us;
+} rd_frame_wire_info;
+
+void rd_frame_wire_pack(uint8_t *out, uint32_t width, uint32_t height, uint32_t stride,
+                        uint32_t format, uint32_t flags, uint32_t frame_number,
+                        uint64_t timestamp_us, uint32_t data_size);
+int rd_frame_wire_unpack(const void *payload, uint32_t payload_size, rd_frame_wire_info *out);
 
 typedef enum rd_message_type {
     RD_MSG_HELLO = 1,
@@ -23,6 +47,13 @@ typedef enum rd_message_type {
     RD_MSG_CLIPBOARD = 8,
     RD_MSG_FILE_TRANSFER = 9,
     RD_MSG_DISCONNECT = 10,
+    RD_MSG_ACCESS = 11,
+    RD_MSG_QUALITY = 12,
+    RD_MSG_RELEASE = 13,
+    RD_MSG_PING = 14,
+    RD_MSG_PONG = 15,
+    RD_MSG_CHAT = 16,
+    RD_MSG_ACK = 17,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

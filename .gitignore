@@ -1,0 +1,12 @@
+/.vs/
+/build/
+/out/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.key
+*.crt
+*.pem
+.env
+.env.*

@@ -33,7 +33,7 @@ typedef struct rd_connection_info {
     char host[256];
     uint16_t port;
     rd_auth_method auth_method;
-    char password_hash[256];  /* For password auth */
+    char code[64]; /* transient, never stored */
     int auto_connect;
     int remember;
     uint64_t last_connected;
@@ -70,6 +70,7 @@ typedef struct rd_ui_config {
 typedef struct rd_ui_callbacks {
     void (*on_connect)(const char *host, uint16_t port, const rd_connection_info *info, void *user_data);
     void (*on_disconnect)(void *user_data);
+    void (*on_action)(int id, void *user_data);
     void (*on_frame)(const rd_frame_info *info, const void *data, void *user_data);
     void (*on_input)(const rd_input_event *event, void *user_data);
     void (*on_status_change)(rd_ui_state state, const char *message, void *user_data);
@@ -99,6 +100,10 @@ HWND rd_ui_get_window(rd_ui *ui);
 
 /* Set connection state */
 void rd_ui_set_state(rd_ui *ui, rd_ui_state state, const char *message);
+void rd_ui_set_access(rd_ui *ui, unsigned mode);
+void rd_ui_status(rd_ui *ui, const wchar_t *message);
+void rd_ui_ping(rd_ui *ui, unsigned latency);
+void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port);
 
 /* Update frame (called from decoder thread) */
 void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data);
@@ -134,6 +139,10 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_FILE_XFER   1006
 #define RD_UI_BTN_KEYBOARD    1007
 #define RD_UI_BTN_MOUSE_MODE  1008
+#define RD_UI_BTN_CHAT        1009
+#define RD_UI_BTN_SHARE       1010
+#define RD_UI_BTN_AI          1011
+#define RD_UI_RELEASE         1012
 
 /* Status bar parts */
 #define RD_UI_STATUS_CONNECTION 0

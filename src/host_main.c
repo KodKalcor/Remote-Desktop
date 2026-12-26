@@ -1,361 +1,469 @@
-#include "rd_protocol.h"
-#include "rd_transport.h"
-#include "rd_auth.h"
-#include "rd_router.h"
-#include "rd_screen.h"
-#include "rd_input.h"
-#include "rd_encode.h"
+#include "rd_session.h"
 #include "rd_ai.h"
-#include "rd_ai_tools.h"
 #include "rd_service.h"
+#include <iphlpapi.h>
+#include <bcrypt.h>
+#include <ws2tcpip.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <signal.h>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include <wchar.h>
 
 #define DEFAULT_PORT 21117
 #define SERVICE_NAME "RemoteDesktopHost"
-#define DISPLAY_NAME "Remote Desktop Host Service"
+#define INVITE_LIFETIME 300000
+#define CONSENT_TIMEOUT 60000
 
-/* Global state */
-static rd_transport *g_transport = NULL;
-static rd_router g_router;
-static rd_auth_ctx *g_auth_ctx = NULL;
-static rd_input_injector *g_injector = NULL;
-static rd_ai_sdk *g_ai_sdk = NULL;
-static rd_ai_session *g_ai_session = NULL;
-static volatile int g_running = 1;
+static HWND panel;
+static int local_only;
+static int closing;
+static rd_monitor_info monitors[16];
+static int monitor_count;
 
-static void signal_handler(int sig) {
-    (void)sig;
-    g_running = 0;
-    if (g_transport) rd_transport_stop(g_transport);
+typedef struct sharing {
+    rd_transport *server;
+    rd_connection *peer;
+    rd_input_injector *input;
+    rd_screen_capture *capture;
+    rd_monitor_info monitor;
+    unsigned char key[16], access;
+    unsigned char held[256], buttons[3];
+    ULONGLONG started, last_seen, last_frame, last_display_check;
+    uint32_t seq, waiting_ack;
+    int quality, fps, stopped;
+    uint8_t *pixels, *scaled, *previous;
+    size_t pixel_cap, scaled_cap, prev_cap, prev_len;
+    rd_image jpeg;
+} sharing;
+static sharing session;
+
+static void status(const wchar_t *s) {
+    SetDlgItemTextW(panel,1108,s);
 }
 
-/* ---------------------------------------------------------------------------
- * Server message handlers
- * ------------------------------------------------------------------------- */
-
-static int host_on_hello(rd_connection *conn, const rd_message_header *header,
-                         const void *payload, void *user_data) {
-    (void)conn; (void)header; (void)payload; (void)user_data;
-    printf("Client HELLO received\n");
-    return 0;
+static void enable(int id, int yes) {
+    EnableWindow(GetDlgItem(panel,id),yes);
 }
 
-static int host_on_auth(rd_connection *conn, const rd_message_header *header,
-                        const void *payload, void *user_data) {
-    (void)user_data;
-    if (!conn || !payload || !g_auth_ctx) return -1;
-
-    void *response = NULL;
-    uint32_t response_size = 0;
-    rd_auth_result result = rd_auth_server_process(g_auth_ctx, payload,
-                                                   header->payload_size,
-                                                   &response, &response_size);
-    if (response) {
-        rd_connection_send(conn, RD_MSG_AUTH_RESPONSE, response, response_size);
-        free(response);
-    }
-    if (result == RD_AUTH_SUCCESS) {
-        conn->authenticated = 1;
-        if (conn->router) rd_router_track_connection(conn->router, conn);
-        printf("Client authenticated successfully\n");
-    } else if (result == RD_AUTH_FAILED) {
-        printf("Client authentication failed\n");
-    }
-    return 0;
+static void controls(void) {
+    int active = session.server != NULL;
+    int paired = session.peer && session.peer->authenticated;
+    for (int id=1101; id<=1103; ++id) enable(id,!active);
+    enable(1116,!active);
+    enable(1107,IsDlgButtonChecked(panel,1105)==BST_CHECKED);
+    enable(1110,!active || (session.peer && !paired));
+    enable(1111,active);
+    enable(1112,paired && (session.access & RD_ACCESS_EXCHANGE));
+    enable(1113,paired && (session.access & RD_ACCESS_EXCHANGE));
+    enable(1114,paired);
+    SetDlgItemTextW(panel,1110,paired ? L"Подключено" : session.peer ? L"Разрешить" :
+                    active ? L"Ожидание" : L"Создать код");
+    SetDlgItemTextW(panel,1111,session.peer && !paired ? L"Отклонить" : L"Отключить");
 }
 
-static int host_on_input(rd_connection *conn, const rd_message_header *header,
-                         const void *payload, void *user_data) {
-    (void)conn; (void)user_data;
-    if (!g_injector || !payload) return 0;
-
-    /* The wire payload is one rd_input_event; reject truncated or oversized data. */
-    if (header->payload_size != sizeof(rd_input_event)) {
-        fprintf(stderr, "[HOST] Ignoring malformed input event (%u bytes)\n",
-                header->payload_size);
-        return 0;
+static void release_input(void) {
+    for (int i=0;i<256;++i) {
+        if (session.held[i]) {
+            rd_input_event e = {.type=RD_INPUT_KEY_UP};
+            e.data.key.key = (rd_key_code)i;
+            e.data.key.is_extended = session.held[i]-1;
+            rd_input_inject(session.input,&e);
+            session.held[i] = 0;
+        }
     }
-
-    rd_input_event event;
-    memcpy(&event, payload, sizeof(event));
-    if ((unsigned)event.type > (unsigned)RD_INPUT_TOUCH_MOVE) {
-        fprintf(stderr, "[HOST] Ignoring unknown input event type %d\n", (int)event.type);
-        return 0;
+    for (int i=0;i<3;++i) {
+        if (session.buttons[i]) rd_input_mouse_button(session.input,(rd_mouse_button)i,0);
+        session.buttons[i] = 0;
     }
-    if (rd_input_inject(g_injector, &event) != 0) {
-        fprintf(stderr, "[HOST] Input injection failed for type %d\n", (int)event.type);
-    }
-    return 0;
 }
 
-/* Append a string to the growing JSON response buffer. */
-static int ai_response_append(char **buf, size_t *used, size_t *cap, const char *text) {
-    size_t n = strlen(text);
-    if (*used + n + 1 > *cap) {
-        size_t new_cap = *cap;
-        while (*used + n + 1 > new_cap) new_cap *= 2;
-        char *grown = realloc(*buf, new_cap);
-        if (!grown) return -1;
-        *buf = grown;
-        *cap = new_cap;
-    }
-    memcpy(*buf + *used, text, n + 1);
-    *used += n;
-    return 0;
+static void stop_session(const wchar_t *reason) {
+    if (session.stopped) return;
+    session.stopped = 1;
+    release_input();
+    if (session.server) rd_transport_stop(session.server);
+    status(reason);
 }
 
-static int host_on_ai_command(rd_connection *conn, const rd_message_header *header,
-                              const void *payload, void *user_data) {
-    (void)user_data;
-    if (!conn || !payload || !g_ai_sdk || !g_ai_session) return -1;
+static void grant_access(void) {
+    if (!session.peer || session.stopped) return;
+    unsigned char mode = RD_ACCESS_VIEW;
+    if (IsDlgButtonChecked(panel,1105)==BST_CHECKED && session.input) {
+        mode |= RD_ACCESS_CONTROL;
+        if (IsDlgButtonChecked(panel,1107)==BST_CHECKED) mode |= RD_ACCESS_AI;
+    } else release_input();
+    if (IsDlgButtonChecked(panel,1106)==BST_CHECKED) mode |= RD_ACCESS_EXCHANGE;
+    session.access = mode;
+    session.peer->authenticated = 1;
+    session.last_seen = GetTickCount64();
+    if (rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1)) {
+        stop_session(L"Соединение прервано.");
+        return;
+    }
+    status(mode & RD_ACCESS_CONTROL ? L"Экран виден участнику. Доступны мышь и клавиатура."
+                                    : L"Идёт показ экрана. Управление отключено.");
+    controls();
+}
 
-    char *text = malloc((size_t)header->payload_size + 1);
-    if (!text) return -1;
-    memcpy(text, payload, header->payload_size);
-    text[header->payload_size] = '\0';
+static void connected(rd_connection *c, void *ctx) {
+    (void)ctx;
+    session.peer = c;
+    session.last_seen = GetTickCount64();
+    SetDlgItemTextW(panel,1104,L"Код использован");
+    wchar_t text[196];
+    swprintf(text,196,L"Запрос от %hs. Разрешить показ выбранного экрана?",c->peer_addr);
+    status(text);
+    controls();
+    ShowWindow(panel,SW_RESTORE);
+    SetForegroundWindow(panel);
+    SetFocus(GetDlgItem(panel,1111));
+    FlashWindow(panel,TRUE);
+}
 
-    rd_ai_nl_result nl = {0};
-    int rc = rd_ai_sdk_parse_natural_language(g_ai_sdk, text, &nl);
-    free(text);
+static void disconnected(rd_connection *c, void *ctx) {
+    (void)ctx;
+    if (session.peer == c) {
+        session.peer = NULL;
+        stop_session(L"Участник отключился. Для нового сеанса создайте код.");
+    }
+}
 
-    if (rc == 0 && nl.tool_count > 0) {
-        size_t cap = 4096;
-        size_t used = 0;
-        char *combined = malloc(cap);
-        if (!combined) {
-            rd_ai_nl_result_free(&nl);
+static int apply_input(rd_input_event *e) {
+    if (!(session.access & RD_ACCESS_CONTROL) || !session.input) return -1;
+    HWND foreground = GetForegroundWindow();
+    if (e->type <= RD_INPUT_MOUSE_WHEEL) {
+        int x = session.monitor.x + MulDiv(e->data.mouse.x,session.monitor.width-1,65535);
+        int y = session.monitor.y + MulDiv(e->data.mouse.y,session.monitor.height-1,65535);
+        HWND hit = WindowFromPoint((POINT){x,y});
+        if ((hit && GetAncestor(hit,GA_ROOTOWNER)==panel) || !SetCursorPos(x,y)) {
+            release_input();
             return -1;
         }
-        combined[0] = '\0';
-
-        int append_failed = ai_response_append(&combined, &used, &cap, "{\"results\":[");
-        for (int i = 0; i < nl.tool_count && !append_failed; i++) {
-            rd_ai_tool_result result = {0};
-            rd_ai_sdk_execute_tool(g_ai_sdk, &nl.calls[i], &result);
-
-            const char *payload_json = result.result ? result.result : "{}";
-            append_failed = ai_response_append(&combined, &used, &cap, i ? "," : "") ||
-                            ai_response_append(&combined, &used, &cap, payload_json);
-
-            if (result.result) free(result.result);
-            if (result.error) free(result.error);
-        }
-        if (!append_failed) {
-            append_failed = ai_response_append(&combined, &used, &cap, "]}");
-        }
-        if (!append_failed) {
-            rd_connection_send(conn, RD_MSG_AI_RESPONSE, combined, (uint32_t)strlen(combined) + 1);
-        } else {
-            const char *err = "AI response too large";
-            rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err) + 1);
-        }
-        free(combined);
+        if (e->type==RD_INPUT_MOUSE_MOVE) return 0;
+        if (e->type==RD_INPUT_MOUSE_DOWN || e->type==RD_INPUT_MOUSE_UP)
+            session.buttons[e->data.mouse.button] = e->type==RD_INPUT_MOUSE_DOWN;
     } else {
-        const char *err = nl.explanation ? nl.explanation
-                                         : "Could not parse AI command";
-        rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err) + 1);
+        if (foreground && GetAncestor(foreground,GA_ROOTOWNER)==panel) {
+            release_input();
+            return -1;
+        }
+        session.held[e->data.key.key] = e->type==RD_INPUT_KEY_DOWN ? 1+e->data.key.is_extended : 0;
     }
-    rd_ai_nl_result_free(&nl);
-    return 0;
+    return rd_input_inject(session.input,e);
 }
 
-static void host_on_connect(rd_connection *conn, void *user_data) {
-    (void)user_data;
-    printf("Client connected: %s\n", rd_transport_get_peer_addr(conn));
-}
-
-static void host_on_disconnect(rd_connection *conn, void *user_data) {
-    (void)user_data;
-    printf("Client disconnected: %s\n", rd_transport_get_peer_addr(conn));
-}
-
-static void host_on_error(rd_connection *conn, int error_code, void *user_data) {
-    (void)conn; (void)user_data;
-    fprintf(stderr, "Transport error: %d\n", error_code);
-}
-
-/* ---------------------------------------------------------------------------
- * Server mode
- * ------------------------------------------------------------------------- */
-
-static int init_server_components(void) {
-    /* Authentication context for demo password "password123". */
-    char *hash = NULL, *salt = NULL;
-    if (rd_auth_hash_password("password123", &hash, &salt) != 0 || !hash) {
-        fprintf(stderr, "Failed to hash demo password\n");
-        master_hash_failed:
-        free(hash);
-        free(salt);
+static int message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
+    (void)ctx;
+    if (session.stopped || session.peer!=c) return -1;
+    if (h->type==RD_MSG_DISCONNECT) return -1;
+    if (!c->authenticated) return -1;
+    session.last_seen = GetTickCount64();
+    const uint8_t *p = data;
+    switch (h->type) {
+    case RD_MSG_INPUT: {
+        rd_input_event e;
+        if (rd_input_unpack(data,h->payload_size,&e)) return -1;
+        apply_input(&e);
+        return 0;
+    }
+    case RD_MSG_RELEASE:
+        release_input();
+        return 0;
+    case RD_MSG_QUALITY:
+        if (h->payload_size!=2 || p[0]<20 || p[0]>95 || !p[1] || p[1]>30) return -1;
+        session.quality=p[0];
+        session.fps=p[1];
+        session.prev_len=0;
+        return 0;
+    case RD_MSG_ACK: {
+        uint32_t seq;
+        if (h->payload_size!=sizeof(seq)) return -1;
+        memcpy(&seq,data,sizeof(seq));
+        if (ntohl(seq)==session.seq) session.waiting_ack=0;
+        return 0;
+    }
+    case RD_MSG_PING:
+        return h->payload_size==8 ? rd_connection_send(c,RD_MSG_PONG,data,8) : -1;
+    case RD_MSG_FILE_TRANSFER:
+    case RD_MSG_CLIPBOARD:
+    case RD_MSG_CHAT:
+        if (h->type!=RD_MSG_CHAT && !(session.access & RD_ACCESS_EXCHANGE)) return 0;
+        release_input();
+        if (rd_exchange_receive(panel,h->type,data,h->payload_size)<0)
+            status(L"Не удалось принять данные. Для файла укажите новое имя.");
+        session.last_seen = GetTickCount64();
+        return 0;
+    default:
         return -1;
     }
+}
 
-    g_auth_ctx = calloc(1, sizeof(rd_auth_ctx));
-    if (!g_auth_ctx) goto master_hash_failed;
-    rd_auth_password_config auth_config = {0};
-    auth_config.password_hash = hash;
-    rd_auth_init(g_auth_ctx, RD_AUTH_PASSWORD, &auth_config);
-    free(hash);
-    free(salt);
-
-    /* Input injector */
-    rd_input_config input_config = {0};
-    input_config.enable_mouse = 1;
-    input_config.enable_keyboard = 1;
-    input_config.enable_touch = 0;
-    input_config.coordinate_mode = 0;
-    input_config.block_input = 0;
-    g_injector = rd_input_create(&input_config);
-
-    /* AI SDK */
-    rd_ai_sdk_config ai_config = {0};
-    ai_config.connection = NULL;
-    ai_config.injector = g_injector;
-    ai_config.capture = NULL;
-    ai_config.require_confirmation = 0;
-    ai_config.max_concurrent_tools = 4;
-    g_ai_sdk = rd_ai_sdk_create(&ai_config);
-    if (g_ai_sdk) {
-        g_ai_session = rd_ai_session_create(g_ai_sdk);
-    }
+static int host_ensure_buffer(uint8_t **buf, size_t *cap, size_t need) {
+    if (*cap >= need) return 0;
+    uint8_t *grown = realloc(*buf, need);
+    if (!grown) return -1;
+    *buf = grown;
+    *cap = need;
     return 0;
 }
 
-static void cleanup_server_components(void) {
-    if (g_ai_session) {
-        rd_ai_session_destroy(g_ai_session);
-        g_ai_session = NULL;
-    }
-    if (g_ai_sdk) {
-        rd_ai_sdk_destroy(g_ai_sdk);
-        g_ai_sdk = NULL;
-    }
-    if (g_injector) {
-        rd_input_destroy(g_injector);
-        g_injector = NULL;
-    }
-    if (g_auth_ctx) {
-        rd_auth_cleanup(g_auth_ctx);
-        free(g_auth_ctx);
-        g_auth_ctx = NULL;
+/* Nearest-neighbour downscale for tightly packed BGRA32 frames. */
+static void host_scale_bgra(const uint8_t *src, uint32_t sw, uint32_t sh,
+                            uint8_t *dst, uint32_t dw, uint32_t dh) {
+    for (uint32_t y = 0; y < dh; y++) {
+        uint32_t sy = (uint32_t)((uint64_t)y * sh / dh);
+        const uint32_t *srow = (const uint32_t *)(src + (size_t)sy * sw * 4);
+        uint32_t *drow = (uint32_t *)(dst + (size_t)y * dw * 4);
+        for (uint32_t x = 0; x < dw; x++) {
+            uint32_t sx = (uint32_t)((uint64_t)x * sw / dw);
+            drow[x] = srow[sx];
+        }
     }
 }
 
-static int ensure_server_cert(const char *cert_file, const char *key_file) {
-    FILE *cert = fopen(cert_file, "rb");
-    if (cert) { fclose(cert); cert = NULL; }
-    FILE *key = fopen(key_file, "rb");
-    if (key) { fclose(key); key = NULL; }
-
-    if (cert || key) {
-        if (!cert && !key) return 0;
-        fprintf(stderr, "TLS configuration incomplete: both %s and %s are required\n",
-                cert_file, key_file);
-        return -1;
-    }
-
-    printf("Generating self-signed TLS certificate (%s, %s)...\n", cert_file, key_file);
-    fflush(stdout);
-    if (rd_generate_self_signed_cert(cert_file, key_file, "RemoteDesktop") != 0) {
-        fprintf(stderr, "Failed to generate self-signed certificate\n");
-        return -1;
-    }
-    return 0;
+static int same_monitor(void) {
+    rd_monitor_info current[16];
+    rd_monitor_info *m=&session.monitor;
+    if (rd_screen_get_monitors(current,16)<=m->index) return 0;
+    rd_monitor_info *n=current+m->index;
+    return n->x==m->x && n->y==m->y && n->width==m->width && n->height==m->height;
 }
 
-static int run_server(int port) {
-    if (init_server_components() != 0) {
-        return 1;
+static void host_on_tick(void *ctx) {
+    (void)ctx;
+    MSG msg;
+    for (int i=0;i<64 && PeekMessageW(&msg,NULL,0,0,PM_REMOVE);++i) {
+        if (msg.message==WM_QUIT) {
+            closing=1;
+            stop_session(L"Закрытие");
+            return;
+        }
+        if (!IsDialogMessageW(panel,&msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
-
-    rd_router_config router_config = {0};
-    router_config.auth_ctx = g_auth_ctx;
-    router_config.require_auth = 1;
-    if (rd_router_init(&g_router, &router_config) != 0) {
-        fprintf(stderr, "Failed to initialize router\n");
-        cleanup_server_components();
-        return 1;
+    if (session.stopped) return;
+    ULONGLONG now=GetTickCount64();
+    if (!session.peer || !session.peer->authenticated) {
+        if (now-session.started > INVITE_LIFETIME ||
+            (session.peer && now-session.last_seen>CONSENT_TIMEOUT))
+            stop_session(L"Время ожидания истекло. Создайте новый код.");
+        return;
     }
-    rd_router_register_handler(&g_router, RD_MSG_HELLO, host_on_hello);
-    rd_router_register_handler(&g_router, RD_MSG_AUTH, host_on_auth);
-    rd_router_register_handler(&g_router, RD_MSG_INPUT, host_on_input);
-    rd_router_register_handler(&g_router, RD_MSG_AI_COMMAND, host_on_ai_command);
-
-    static const char *cert_file = "server.crt";
-    static const char *key_file = "server.key";
-    if (ensure_server_cert(cert_file, key_file) != 0) {
-        cleanup_server_components();
-        rd_router_cleanup(&g_router);
-        return 1;
+    if (now-session.last_seen>120000) {
+        stop_session(L"Нет ответа от участника.");
+        return;
     }
-
-    rd_transport_config config = {0};
-    rd_transport_config_default(&config);
-    config.port = (uint16_t)port;
-    config.is_server = 1;
-    config.use_tls = 1;
-    config.cert_file = cert_file;
-    config.key_file = key_file;
-    config.on_connect = host_on_connect;
-    config.on_disconnect = host_on_disconnect;
-    config.on_error = host_on_error;
-
-    g_transport = rd_transport_create(&config);
-    if (!g_transport) {
-        fprintf(stderr, "Failed to create server transport\n");
-        cleanup_server_components();
-        rd_router_cleanup(&g_router);
-        return 1;
+    if (session.waiting_ack || now-session.last_frame < (unsigned)(1000/session.fps)) return;
+    if (now-session.last_display_check>1000) {
+        session.last_display_check=now;
+        if (!same_monitor()) {
+            stop_session(L"Изменились параметры экрана. Выберите монитор заново.");
+            return;
+        }
     }
-
-    signal(SIGINT, signal_handler);
-    signal(SIGTERM, signal_handler);
-    g_running = 1;
-
-    printf("Host running on port %d. Press Ctrl+C to stop.\n", port);
-    fflush(stdout);
-
-    rd_transport_start(g_transport, &g_router);
-    rd_transport_destroy(g_transport);
-    g_transport = NULL;
-    cleanup_server_components();
-    rd_router_cleanup(&g_router);
-    printf("Host stopped\n");
-    return 0;
+    session.last_frame=now;
+    rd_frame_info info={0};
+    if (rd_screen_capture_frame(session.capture,&info,session.pixels,session.pixel_cap) ||
+        !info.width || !info.height || info.stride!=info.width*4 ||
+        (size_t)info.stride*info.height>session.pixel_cap) {
+        stop_session(L"Нет доступа к экрану.");
+        return;
+    }
+    const uint8_t *frame=session.pixels;
+    unsigned w=info.width,h=info.height;
+    unsigned extent=max(w,h);
+    if (extent>RD_MAX_DIM) {
+        w=max(1u,w*RD_MAX_DIM/extent);
+        h=max(1u,h*RD_MAX_DIM/extent);
+        if (host_ensure_buffer(&session.scaled,&session.scaled_cap,(size_t)w*h*4)) goto fail;
+        host_scale_bgra(frame,info.width,info.height,session.scaled,w,h);
+        frame=session.scaled;
+    }
+    size_t bytes=(size_t)w*h*4;
+    if (session.prev_len==bytes && !memcmp(frame,session.previous,bytes)) return;
+    if (host_ensure_buffer(&session.previous,&session.prev_cap,bytes)) goto fail;
+    memcpy(session.previous,frame,bytes);
+    session.prev_len=bytes;
+    size_t n;
+    if (rd_frame_encode(&session.jpeg,frame,w,h,session.quality,++session.seq,now*1000,&n)) goto fail;
+    if (rd_connection_send(session.peer,RD_MSG_SCREEN_FRAME,session.jpeg.pixels,(uint32_t)n)) {
+        stop_session(L"Соединение прервано.");
+        return;
+    }
+    session.waiting_ack=1;
+    return;
+fail:
+    stop_session(L"Не удалось подготовить кадр.");
 }
 
-/* ---------------------------------------------------------------------------
- * Service mode
- * ------------------------------------------------------------------------- */
-
-static void service_ctrl_handler(int ctrl_code, void *user_data) {
-    (void)user_data;
-    if (ctrl_code == 0) {
-        run_server(DEFAULT_PORT);
-    } else if (ctrl_code == SERVICE_CONTROL_STOP || ctrl_code == SERVICE_CONTROL_SHUTDOWN) {
-        g_running = 0;
-        if (g_transport) rd_transport_stop(g_transport);
+static void list_monitors(void) {
+    HWND box=GetDlgItem(panel,1103);
+    SendMessageW(box,CB_RESETCONTENT,0,0);
+    monitor_count=rd_screen_get_monitors(monitors,16);
+    int primary=0;
+    for (int i=0;i<monitor_count;++i) {
+        wchar_t label[64];
+        swprintf(label,64,L"%d   ·   %d × %d",i+1,monitors[i].width,monitors[i].height);
+        SendMessageW(box,CB_ADDSTRING,0,(LPARAM)label);
+        if (monitors[i].is_primary) primary=i;
     }
+    SendMessageW(box,CB_SETCURSEL,primary,0);
 }
 
-static void service_main(int argc, char *argv[]) {
-    (void)argc; (void)argv;
-    rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
+static void share(void) {
+    int index=(int)SendDlgItemMessageW(panel,1103,CB_GETCURSEL,0,0);
+    char port_text[16];
+    uint16_t port;
+    GetDlgItemTextA(panel,1102,port_text,sizeof(port_text));
+    if (rd_pair_port(port_text,&port) || index<0 || index>=monitor_count) {
+        status(L"Проверьте порт и выбранный монитор.");
+        return;
+    }
+    session=(sharing){.fps=20,.quality=80,.monitor=monitors[index]};
+    char code[RD_CODE_SIZE], invite[64], relay_host[256], room[9];
+    if (rd_pair_new(session.key,code)) { status(L"Ошибка генерации кода."); return; }
+    rd_transport_config cfg={0};
+    rd_transport_config_default(&cfg);
+    cfg.port=port;
+    if (IsDlgButtonChecked(panel,1116)) {
+        unsigned int r;
+        if (BCryptGenRandom(NULL,(PUCHAR)&r,sizeof(r),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
+            goto done;
+        snprintf(room,sizeof(room),"%08X",r);
+        GetDlgItemTextA(panel,1101,relay_host,sizeof(relay_host));
+        if (!relay_host[0]) { status(L"Введите адрес ретранслятора."); goto done; }
+        cfg.bind_address=relay_host;
+        cfg.relay_room=room;
+        snprintf(invite,sizeof(invite),"R%s-%s",room,code);
+    } else snprintf(invite,sizeof(invite),"%s",code);
+    if (local_only) cfg.bind_address="127.0.0.1";
+    cfg.pairing_key=session.key;
+    cfg.single_peer=1;
+    cfg.is_server=1;
+    cfg.on_connect=connected;
+    cfg.on_disconnect=disconnected;
+    cfg.on_message=message;
+    cfg.on_tick=host_on_tick;
+    session.server=rd_transport_create(&cfg);
+    if (!session.server) {
+        status(cfg.relay_room ? L"Не удалось подключиться к ретранслятору." : L"Не удалось открыть порт. Выберите другой.");
+        goto done;
+    }
+    rd_screen_config capture={.monitor_index=index, .preferred_backend=RD_SCREEN_GDI,
+                              .output_format=RD_FRAME_BGRA32, .capture_cursor=1};
+    session.capture=rd_screen_create(&capture);
+    session.input=rd_input_create(NULL);
+    if (!session.capture || !session.input || !same_monitor() ||
+        host_ensure_buffer(&session.pixels,&session.pixel_cap,
+                           (size_t)session.monitor.width*session.monitor.height*4)) {
+        status(L"Проверьте доступ к выбранному монитору.");
+        goto done;
+    }
+    SetDlgItemTextA(panel,1104,invite);
+    controls();
+    status(L"Передайте адрес, порт и код участнику. Код действует 5 минут.");
+    session.started=GetTickCount64();
+    rd_transport_start(session.server,NULL);
+    if (!session.stopped) status(L"Канал закрыт. Создайте новый код.");
+done:
+    release_input();
+    rd_transport_destroy(session.server);
+    rd_screen_destroy(session.capture);
+    rd_input_destroy(session.input);
+    free(session.pixels);
+    free(session.scaled);
+    free(session.previous);
+    rd_image_free(&session.jpeg);
+    SecureZeroMemory(&session,sizeof(session));
+    SecureZeroMemory(code,sizeof(code));
+    SecureZeroMemory(invite,sizeof(invite));
+    SetDlgItemTextW(panel,1104,L"");
+    for (int i=1105;i<=1107;++i) CheckDlgButton(panel,i,BST_UNCHECKED);
+    list_monitors();
+    controls();
+    if (closing) EndDialog(panel,0);
 }
 
-/* ---------------------------------------------------------------------------
- * Console mode
- * ------------------------------------------------------------------------- */
+static void addresses(HWND box) {
+    ULONG bytes=0;
+    GetAdaptersAddresses(AF_INET,0,NULL,NULL,&bytes);
+    IP_ADAPTER_ADDRESSES *all=malloc(bytes);
+    if (!local_only && all && GetAdaptersAddresses(AF_INET,0,NULL,all,&bytes)==NO_ERROR) {
+        for (IP_ADAPTER_ADDRESSES *a=all; a; a=a->Next) {
+            if (a->OperStatus!=IfOperStatusUp || a->IfType==IF_TYPE_SOFTWARE_LOOPBACK) continue;
+            for (IP_ADAPTER_UNICAST_ADDRESS *u=a->FirstUnicastAddress; u; u=u->Next) {
+                struct sockaddr_in *v=(struct sockaddr_in*)u->Address.lpSockaddr;
+                char ip[INET_ADDRSTRLEN];
+                if (v && v->sin_family==AF_INET && inet_ntop(AF_INET,&v->sin_addr,ip,sizeof(ip)))
+                    SendMessageA(box,CB_ADDSTRING,0,(LPARAM)ip);
+            }
+        }
+    }
+    free(all);
+    SendMessageW(box,CB_ADDSTRING,0,(LPARAM)L"127.0.0.1");
+    SendMessageW(box,CB_SETCURSEL,0,0);
+}
+
+static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        panel=hwnd;
+        addresses(GetDlgItem(hwnd,1101));
+        SetDlgItemInt(hwnd,1102,(UINT)l,FALSE);
+        SendDlgItemMessageW(hwnd,1102,EM_SETLIMITTEXT,5,0);
+        list_monitors();
+        controls();
+        if (!RegisterHotKey(hwnd,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12))
+            SetDlgItemTextW(hwnd,1115,L"Для отключения закройте это окно.");
+        return TRUE;
+    }
+    if (msg==WM_DESTROY) UnregisterHotKey(hwnd,1);
+    if (msg==WM_HOTKEY && session.server) { stop_session(L"Сеанс остановлен."); return TRUE; }
+    if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {
+        closing=1;
+        if (session.server) stop_session(L"Отключение");
+        else EndDialog(hwnd,0);
+        return TRUE;
+    }
+    if (msg==WM_COMMAND) {
+        int id=LOWORD(w);
+        if (id==1116 && !session.server) {
+            int relay=IsDlgButtonChecked(hwnd,1116);
+            SetDlgItemInt(hwnd,1102,relay ? 21118 : DEFAULT_PORT,FALSE);
+            if (relay) SetDlgItemTextW(hwnd,1101,L"");
+            else SendDlgItemMessageW(hwnd,1101,CB_SETCURSEL,0,0);
+            status(relay ? L"Введите адрес вашего ретранслятора и его порт." :
+                           L"Прямое соединение. Выберите адрес для передачи участнику.");
+            return TRUE;
+        }
+        if (id==1110) {
+            if (!session.server) share();
+            else if (session.peer && !session.peer->authenticated) grant_access();
+            return TRUE;
+        }
+        if (id==1111 && session.server) { stop_session(L"Показ завершён."); return TRUE; }
+        if (id>=1105 && id<=1107) {
+            if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
+            if (session.peer && session.peer->authenticated) grant_access();
+            controls();
+            return TRUE;
+        }
+        if (id>=1112 && id<=1114 && session.peer && session.peer->authenticated) {
+            if (id!=1114 && !(session.access & RD_ACCESS_EXCHANGE)) return TRUE;
+            release_input();
+            if (rd_exchange_send(hwnd,session.peer,id==1112 ? RD_MSG_CLIPBOARD :
+                                 id==1113 ? RD_MSG_FILE_TRANSFER : RD_MSG_CHAT))
+                status(L"Не удалось отправить данные. Максимальный размер файла — 8 МиБ.");
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
 
 static int preview_loop(void) {
     printf("Remote Desktop Host - C11\n");
-    printf("Status: ready; transport and screen capture are next modules.\n");
+    printf("Local preview. No actions are executed.\n");
 
     char line[1024];
     while (fgets(line, sizeof(line), stdin)) {
@@ -372,77 +480,26 @@ static int preview_loop(void) {
     return 0;
 }
 
-int main(int argc, char *argv[]) {
-    setvbuf(stdout, NULL, _IONBF, 0);
-    setvbuf(stderr, NULL, _IONBF, 0);
-    /* Running under the Service Control Manager blocks here until stop. */
-    rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
-    if (rd_service_run(argc, argv, service_main) == 0) {
-        return 0;
-    }
-
-    int port = DEFAULT_PORT;
-    int server_mode = 0;
-    int install_service = 0;
-    int uninstall_service = 0;
-    int start_service = 0;
-    int stop_service = 0;
-
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            port = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--server") == 0) {
-            server_mode = 1;
-        } else if (strcmp(argv[i], "--install") == 0) {
-            install_service = 1;
-        } else if (strcmp(argv[i], "--uninstall") == 0) {
-            uninstall_service = 1;
-        } else if (strcmp(argv[i], "--start") == 0) {
-            start_service = 1;
-        } else if (strcmp(argv[i], "--stop") == 0) {
-            stop_service = 1;
-        } else if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: %s [options]\n", argv[0]);
-            printf("Options:\n");
-            printf("  --server        Run the network host\n");
-            printf("  --port N        Set listen port (default: %d)\n", DEFAULT_PORT);
-            printf("  --install       Install as Windows service\n");
-            printf("  --uninstall     Uninstall Windows service\n");
-            printf("  --start         Start service\n");
-            printf("  --stop          Stop service\n");
-            printf("  --help          Show this help\n");
-            printf("Without options, reads AI commands as JSON lines from stdin.\n");
-            return 0;
+int main(int argc, char **argv) {
+    uint16_t port = DEFAULT_PORT;
+    int preview = GetFileType(GetStdHandle(STD_INPUT_HANDLE))==FILE_TYPE_PIPE;
+    for (int i=1;i<argc;++i) {
+        if (!strcmp(argv[i],"--preview")) preview=1;
+        else if (!strcmp(argv[i],"--server")) preview=0;
+        else if (!strcmp(argv[i],"--loopback")) local_only=1;
+        else if (!strcmp(argv[i],"--port") && i+1<argc) {
+            if (rd_pair_port(argv[++i],&port)) return 2;
+        } else if (!strcmp(argv[i],"--uninstall")) return rd_service_uninstall(SERVICE_NAME);
+        else if (!strcmp(argv[i],"--stop")) return rd_service_stop(SERVICE_NAME);
+        else {
+            puts("rd-host [--server] [--loopback] [--port N] | --preview | --stop | --uninstall");
+            return strcmp(argv[i],"--help") ? 2 : 0;
         }
     }
-
-    char exe_path[MAX_PATH];
-    GetModuleFileNameA(NULL, exe_path, MAX_PATH);
-
-    if (install_service) {
-        int ret = rd_service_install(SERVICE_NAME, DISPLAY_NAME,
-            "Remote Desktop Host Service", exe_path, "");
-        printf("Service install: %s\n", ret == 0 ? "Success" : "Failed");
-        return ret;
+    if (preview) return preview_loop();
+    if (GetConsoleWindow() && GetFileType(GetStdHandle(STD_INPUT_HANDLE))==FILE_TYPE_CHAR) {
+        DWORD pid;
+        if (GetConsoleProcessList(&pid,1)==1) FreeConsole();
     }
-    if (uninstall_service) {
-        int ret = rd_service_uninstall(SERVICE_NAME);
-        printf("Service uninstall: %s\n", ret == 0 ? "Success" : "Failed");
-        return ret;
-    }
-    if (start_service) {
-        int ret = rd_service_start(SERVICE_NAME);
-        printf("Service start: %s\n", ret == 0 ? "Success" : "Failed");
-        return ret;
-    }
-    if (stop_service) {
-        int ret = rd_service_stop(SERVICE_NAME);
-        printf("Service stop: %s\n", ret == 0 ? "Success" : "Failed");
-        return ret;
-    }
-
-    if (server_mode) {
-        return run_server(port);
-    }
-    return preview_loop();
+    return DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(103),NULL,host_proc,port)<0;
 }

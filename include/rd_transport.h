@@ -44,6 +44,7 @@ typedef void (*rd_on_error_fn)(rd_connection *conn, int error_code, void *user_d
 /* Connection object */
 struct rd_connection {
     rd_socket_t socket;
+    uint64_t accepted_ms;
     rd_tls_ctx *tls;
     rd_connection_state state;
     uint8_t *recv_buffer;
@@ -76,10 +77,14 @@ typedef struct rd_transport_config {
     int verify_peer;
     int use_tls;
     int is_server;
+    const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
+    int single_peer;
+    const char *relay_room; /* 8 hex characters, separate from the key */
     rd_on_connect_fn on_connect;
     rd_on_disconnect_fn on_disconnect;
     rd_on_message_fn on_message;
     rd_on_error_fn on_error;
+    void (*on_tick)(void *user_data);  /* Called from the transport loop (server thread) */
     void *user_data;
 } rd_transport_config;
 

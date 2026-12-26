@@ -45,7 +45,7 @@ struct rd_tls_ctx {
 struct rd_server {
     rd_socket_t listen_socket;
     rd_transport_config config;
-    rd_connection *connections;
+    rd_connection **connections;
     size_t max_connections;
     size_t connection_count;
     int running;
@@ -64,7 +64,7 @@ static int tls_handshake(rd_connection *conn);
 static int tls_recv(rd_tls_ctx *tls, void *data, size_t len);
 static int tls_pending(rd_tls_ctx *tls);
 
-static int socket_create_server(const char *bind_addr, uint16_t port);
+static rd_socket_t socket_create_server(const char *bind_addr, uint16_t port);
 static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock);
 static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock);
 static int socket_set_nonblocking(rd_socket_t sock);
@@ -104,6 +104,18 @@ void rd_transport_cleanup(void) {
 #endif
 
     g_transport_initialized = 0;
+}
+
+/* A fresh high-entropy invitation authenticates both peers during TLS.
+ * Never negotiate certificate-only or plaintext fallback in this mode. */
+static int tls_pair(rd_tls_ctx *tls, const unsigned char *key) {
+    static const unsigned char id[] = "RemoteDesktop-v2";
+    static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
+    mbedtls_ssl_conf_min_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_max_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_ciphersuites(&tls->conf, suites);
+    if (mbedtls_ssl_conf_psk(&tls->conf, key, 16, id, sizeof(id)-1) != 0) return -1;
+    return mbedtls_ssl_setup(&tls->ssl, &tls->conf);
 }
 
 /* TLS Server initialization */
@@ -162,6 +174,7 @@ static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config) {
     }
 
     mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
+    if (config->pairing_key) return tls_pair(tls, config->pairing_key);
     mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
 
     if (config->verify_peer) {
@@ -237,6 +250,7 @@ static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config) {
     }
 
     mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
+    if (config->pairing_key) return tls_pair(tls, config->pairing_key);
     mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
 
     if (config->verify_peer) {
@@ -318,7 +332,9 @@ static int connection_send_all(rd_connection *conn, const void *data, size_t len
     const unsigned char *p = (const unsigned char *)data;
     size_t sent = 0;
 
+    ULONGLONG start = GetTickCount64();
     while (sent < len) {
+        if (GetTickCount64() - start > 10000) return -1;
         if (conn->tls && conn->tls->handshake_done) {
             int ret = mbedtls_ssl_write(&conn->tls->ssl, p + sent, len - sent);
             if (ret > 0) {
@@ -383,7 +399,7 @@ static int tls_pending(rd_tls_ctx *tls) {
 }
 
 /* Socket operations */
-static int socket_create_server(const char *bind_addr, uint16_t port) {
+static rd_socket_t socket_create_server(const char *bind_addr, uint16_t port) {
     rd_socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == RD_SOCKET_INVALID) {
         fprintf(stderr, "socket() failed\n");
@@ -391,7 +407,11 @@ static int socket_create_server(const char *bind_addr, uint16_t port) {
     }
 
     int opt = 1;
+#ifdef _WIN32
+    setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#endif
 
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
@@ -414,7 +434,7 @@ static int socket_create_server(const char *bind_addr, uint16_t port) {
         return -1;
     }
 
-    return (int)sock;
+    return sock;
 }
 
 static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock) {
@@ -451,6 +471,7 @@ static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock) {
         memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
     }
 
+    if (socket_set_nonblocking(*sock) != 0) { socket_close(*sock); return -1; }
     if (connect(*sock, (struct sockaddr *)&addr, sizeof(addr)) == RD_SOCKET_ERROR) {
 #ifdef _WIN32
         int err = WSAGetLastError();
@@ -458,6 +479,13 @@ static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock) {
 #else
         if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
 #endif
+            socket_close(*sock);
+            return -1;
+        }
+        int status = 0;
+        int n = sizeof(status);
+        if (socket_wait_ready(*sock, 1, 5000) <= 0 ||
+            getsockopt(*sock, SOL_SOCKET, SO_ERROR, (char *)&status, &n) != 0 || status) {
             socket_close(*sock);
             return -1;
         }
@@ -509,6 +537,9 @@ static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls) {
     rd_connection *conn = calloc(1, sizeof(rd_connection));
     if (!conn) return NULL;
 
+    int one = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+    conn->accepted_ms = GetTickCount64();
     conn->socket = sock;
     conn->tls = tls;
     conn->state = tls ? RD_CONN_HANDSHAKE : RD_CONN_CONNECTED;
@@ -636,7 +667,28 @@ static int connection_process_messages(rd_connection *conn) {
         if (dispatch_ret < 0) return -1;
     }
 
-    return 0;
+    return 1;
+}
+
+/* The relay only sees a role and room number. The TLS handshake runs
+ * between the two desktop apps once the relay acknowledges the pairing. */
+static rd_socket_t relay_connect(const rd_transport_config *cfg, char role) {
+    rd_socket_t sock;
+    if (!cfg->pairing_key || !cfg->bind_address || strlen(cfg->relay_room)!=8 ||
+        socket_connect(cfg->bind_address,cfg->port,&sock)) return RD_SOCKET_INVALID;
+    char hello[12]={'R','D','2',role};
+    memcpy(hello+4,cfg->relay_room,8);
+    rd_connection raw={.socket=sock};
+    if (connection_send_all(&raw,hello,sizeof(hello))) {
+        socket_close(sock);
+        return RD_SOCKET_INVALID;
+    }
+    return sock;
+}
+
+static int relay_ack(rd_socket_t sock) {
+    char ack=0;
+    return recv(sock,&ack,1,0)==1 && ack=='+' ? 0 : -1;
 }
 
 /* Server implementation */
@@ -649,15 +701,16 @@ rd_server *rd_server_create(const rd_transport_config *config) {
     server->config = *config;
     /* The select()-based loop uses fd_set, which can hold at most FD_SETSIZE sockets;
      * reserve one slot for the listening socket. */
-    server->max_connections = FD_SETSIZE - 1;
-    server->connections = calloc(server->max_connections, sizeof(rd_connection));
+    server->max_connections = config->single_peer ? 1 : FD_SETSIZE - 1;
+    server->connections = calloc(server->max_connections, sizeof(*server->connections));
     if (!server->connections) {
         free(server);
         return NULL;
     }
 
-    int listen_sock = socket_create_server(config->bind_address, config->port);
-    if (listen_sock < 0) {
+    rd_socket_t listen_sock = config->relay_room ? relay_connect(config,'H') :
+        socket_create_server(config->bind_address, config->port);
+    if (listen_sock == RD_SOCKET_INVALID) {
         free(server->connections);
         free(server);
         return NULL;
@@ -673,7 +726,7 @@ void rd_server_destroy(rd_server *server) {
     rd_server_stop(server);
     socket_close(server->listen_socket);
     for (size_t i = 0; i < server->connection_count; i++) {
-        connection_destroy(&server->connections[i]);
+        connection_destroy(server->connections[i]);
     }
     free(server->connections);
     free(server);
@@ -692,12 +745,15 @@ int rd_server_run(rd_server *server) {
         FD_ZERO(&read_fds);
         FD_ZERO(&write_fds);
 
-        FD_SET(server->listen_socket, &read_fds);
-        rd_socket_t max_fd = server->listen_socket;
+        rd_socket_t max_fd = 0;
+        if (server->listen_socket!=RD_SOCKET_INVALID) {
+            FD_SET(server->listen_socket, &read_fds);
+            max_fd = server->listen_socket;
+        } else if (!server->connection_count) break;
 
         /* Add client sockets */
         for (size_t i = 0; i < server->connection_count; i++) {
-            rd_connection *conn = &server->connections[i];
+            rd_connection *conn = server->connections[i];
             if (conn->socket != RD_SOCKET_INVALID) {
                 FD_SET(conn->socket, &read_fds);
                 if (conn->tls && conn->tls->handshake_done) {
@@ -719,9 +775,19 @@ int rd_server_run(rd_server *server) {
         }
 
         /* Accept new connections */
-        if (FD_ISSET(server->listen_socket, &read_fds)) {
+        if (server->listen_socket!=RD_SOCKET_INVALID && FD_ISSET(server->listen_socket, &read_fds)) {
             rd_socket_t client_sock;
-            while (socket_accept(server->listen_socket, &client_sock) == 0) {
+            for (int n=0;n<8;++n) {
+                if (server->config.relay_room) {
+                    if (n) break;
+                    if (relay_ack(server->listen_socket)) return -1;
+                    client_sock=server->listen_socket;
+                    server->listen_socket=RD_SOCKET_INVALID;
+                } else if (socket_accept(server->listen_socket,&client_sock)) break;
+                if (server->connection_count >= server->max_connections) {
+                    socket_close(client_sock);
+                    continue;
+                }
                 socket_set_nonblocking(client_sock);
 
                 rd_tls_ctx *tls = NULL;
@@ -763,9 +829,8 @@ int rd_server_run(rd_server *server) {
                 }
 
                 size_t idx = server->connection_count++;
-                server->connections[idx] = *conn;
-                free(conn);
-                rd_connection *stored = &server->connections[idx];
+                server->connections[idx] = conn;
+                rd_connection *stored = conn;
 
                 if (!tls) {
                     /* Plaintext connections are immediately usable */
@@ -779,17 +844,17 @@ int rd_server_run(rd_server *server) {
 
         /* Process existing connections */
         for (size_t i = 0; i < server->connection_count; ) {
-            rd_connection *conn = &server->connections[i];
+            rd_connection *conn = server->connections[i];
             if (conn->socket == RD_SOCKET_INVALID) {
                 i++;
                 continue;
             }
 
-            int disconnected = 0;
+            int disconnected = conn->state == RD_CONN_DISCONNECTED || conn->state == RD_CONN_ERROR;
 
             /* Handle handshake */
             if (conn->state == RD_CONN_HANDSHAKE) {
-                int ret = connection_do_handshake(conn);
+                int ret = GetTickCount64() - conn->accepted_ms >= 8000 ? -1 : connection_do_handshake(conn);
                 if (ret < 0) {
                     disconnected = 1;
                 } else if (ret == 0) {
@@ -803,7 +868,8 @@ int rd_server_run(rd_server *server) {
             }
 
             /* Process messages */
-            if (!disconnected && conn->state == RD_CONN_CONNECTED && FD_ISSET(conn->socket, &read_fds)) {
+            if (!disconnected && conn->state == RD_CONN_CONNECTED &&
+                (FD_ISSET(conn->socket, &read_fds) || (conn->tls && tls_pending(conn->tls)))) {
                 int ret = connection_process_messages(conn);
                 if (ret < 0) {
                     disconnected = 1;
@@ -824,6 +890,11 @@ int rd_server_run(rd_server *server) {
                 i++;
             }
         }
+
+        /* Periodic housekeeping / streaming work, on the transport thread. */
+        if (server->running && server->config.on_tick) {
+            server->config.on_tick(server->config.user_data);
+        }
     }
 
     return 0;
@@ -834,7 +905,14 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
     if (!host || !config) return NULL;
 
     rd_socket_t sock;
-    if (socket_connect(host, port, &sock) < 0) {
+    if (config->relay_room) {
+        sock=relay_connect(config,'C');
+        if (sock==RD_SOCKET_INVALID) return NULL;
+        if (socket_wait_ready(sock,0,5000)<=0 || relay_ack(sock)) {
+            socket_close(sock);
+            return NULL;
+        }
+    } else if (socket_connect(host, port, &sock) < 0) {
         return NULL;
     }
 
@@ -908,13 +986,16 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
 
 int rd_connection_send(rd_connection *conn, rd_message_type type, const void *payload, uint32_t size) {
     if (!conn || conn->state != RD_CONN_CONNECTED) return -1;
-    if (size > 0 && !payload) return -1;
+    if (size > RD_MAX_PAYLOAD || (size > 0 && !payload)) return -1;
     if (conn->tls && !conn->tls->handshake_done) return -1;
 
     rd_message_header header = {htonl(size), htons((uint16_t)type), htons(RD_PROTOCOL_VERSION)};
 
-    if (connection_send_all(conn, &header, sizeof(header)) != 0) return -1;
-    if (size > 0 && connection_send_all(conn, payload, size) != 0) return -1;
+    if (connection_send_all(conn, &header, sizeof(header)) != 0 ||
+        (size && connection_send_all(conn, payload, size) != 0)) {
+        conn->state = RD_CONN_ERROR;
+        return -1;
+    }
 
     return 0;
 }
@@ -978,6 +1059,11 @@ rd_connection_state rd_connection_get_state(const rd_connection *conn) {
  * High-level transport API (see rd_transport.h)
  * ========================================================================== */
 
+static void transport_tick(void *user_data) {
+    rd_transport *t = user_data;
+    t->config.on_tick(t->config.user_data);
+}
+
 static void transport_call_on_connect(rd_connection *conn, void *user_data) {
     rd_transport *t = (rd_transport *)user_data;
     if (t && t->config.on_connect) t->config.on_connect(conn, t->config.user_data);
@@ -1017,7 +1103,7 @@ void rd_transport_config_default(rd_transport_config *config) {
 }
 
 rd_transport *rd_transport_create(const rd_transport_config *config) {
-    if (!config) return NULL;
+    if (!config || (config->pairing_key && !config->use_tls)) return NULL;
     if (rd_transport_init() != 0) return NULL;
 
     rd_transport *t = calloc(1, sizeof(*t));
@@ -1032,6 +1118,7 @@ rd_transport *rd_transport_create(const rd_transport_config *config) {
         sc.on_disconnect = transport_call_on_disconnect;
         sc.on_message = transport_call_on_message;
         sc.on_error = transport_call_on_error;
+        if (sc.on_tick) sc.on_tick = transport_tick;
         sc.user_data = t;
         t->server = rd_server_create(&sc);
         if (!t->server) {

@@ -526,19 +526,22 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
         return -1;
     }
 
-    /* Convert to BGRA32 if needed */
-    uint8_t *dst = buffer ? buffer : malloc(ctx->width * ctx->height * 4);
-    size_t required_size = ctx->width * ctx->height * 4;
-
-    if (buffer && buffer_size < required_size) {
-        if (dst != buffer) free(dst);
-        return -1;
+    if (capture->config.capture_cursor) {
+        CURSORINFO ci = { .cbSize = sizeof(ci) };
+        ICONINFO ii = {0};
+        if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && GetIconInfo(ci.hCursor, &ii)) {
+            DrawIconEx(ctx->mem_dc, ci.ptScreenPos.x - ctx->origin_x - (int)ii.xHotspot,
+                       ci.ptScreenPos.y - ctx->origin_y - (int)ii.yHotspot, ci.hCursor,
+                       0, 0, 0, NULL, DI_NORMAL);
+            if (ii.hbmColor) DeleteObject(ii.hbmColor);
+            if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        }
     }
-
-    /* GDI gives us BGRA in the DIB section */
-    if (buffer) {
-        memcpy(dst, ctx->bits, required_size);
-    }
+    GdiFlush();
+    size_t required_size = (size_t)ctx->width * ctx->height * 4;
+    if (buffer && buffer_size < required_size) return -1;
+    uint8_t *dst = buffer ? buffer : ctx->bits;
+    if (buffer) memcpy(buffer, ctx->bits, required_size);
 
     if (info) {
         info->width = ctx->width;
@@ -550,7 +553,8 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
         info->data_size = required_size;
         info->dirty_rect_count = 0;
 
-        if (capture->config.enable_dirty_detection && capture->prev_frame) {
+        if (!capture->config.enable_dirty_detection) return 0;
+        if (capture->prev_frame) {
             compute_dirty_regions(capture->prev_frame, dst, info->width, info->height, info->stride, info);
         }
 
@@ -566,7 +570,6 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
         LeaveCriticalSection(&capture->frame_lock);
     }
 
-    if (dst != buffer) free(dst);
     return 0;
 }
 

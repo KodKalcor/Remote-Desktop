@@ -6,6 +6,8 @@
 #endif
 
 #include "rd_ui.h"
+#include "rd_session.h"
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -50,7 +52,9 @@ struct rd_ui {
     double current_bitrate;
     int current_latency;
     int mouse_mode;  /* 0 = relative, 1 = absolute */
-    int keyboard_grabbed;
+    unsigned access;
+    int mouse_buttons;
+    int busy;
     CRITICAL_SECTION frame_lock;
     uint8_t *frame_buffer;
     size_t frame_buffer_size;
@@ -96,7 +100,7 @@ void rd_ui_config_default(rd_ui_config *config) {
     config->show_statusbar = 1;
     config->show_connection_bar = 1;
     config->quality = 80;
-    config->fps_limit = 30;
+    config->fps_limit = 20;
     config->enable_audio = 0;
     config->enable_clipboard = 1;
     config->enable_file_transfer = 0;
@@ -123,7 +127,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks
     ui->hinstance = GetModuleHandle(NULL);
     ui->state = RD_UI_STATE_DISCONNECTED;
     ui->mouse_mode = 1;
-    ui->keyboard_grabbed = 0;
+
     InitializeCriticalSection(&ui->frame_lock);
 
     ui_set_dpi_awareness();
@@ -152,6 +156,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks
     InitCommonControlsEx(&icc);
 
     ui_create_window(ui);
+    if (!ui->hwnd) { rd_ui_destroy(ui); return NULL; }
     ui_create_toolbar(ui);
     ui_create_statusbar(ui);
     ui_create_connection_bar(ui);
@@ -160,6 +165,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks
     ui_update_toolbar(ui);
     ui_update_statusbar(ui);
     ui_load_connections(ui);
+    ui_layout(ui);
     ui_apply_theme(ui);
 
     return ui;
@@ -168,12 +174,11 @@ rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks
 /* Destroy UI */
 void rd_ui_destroy(rd_ui *ui) {
     if (!ui) return;
-    ui_save_connections(ui);
     DeleteCriticalSection(&ui->frame_lock);
     free(ui->frame_buffer);
     if (ui->frame_bitmap) DeleteObject(ui->frame_bitmap);
     free(ui->connections);
-    if (ui->hwnd) DestroyWindow(ui->hwnd);
+    if (IsWindow(ui->hwnd)) DestroyWindow(ui->hwnd);
     UnregisterClassW(UI_CLASS_NAME, ui->hinstance);
     UnregisterClassW(VIDEO_CLASS_NAME, ui->hinstance);
     free(ui);
@@ -189,7 +194,7 @@ int rd_ui_run(rd_ui *ui) {
     SetTimer(ui->hwnd, 1, 20, NULL);
 
     MSG msg;
-    while (ui->running && GetMessage(&msg, NULL, 0, 0)) {
+    while (ui->running && GetMessage(&msg, NULL, 0, 0)>0) {
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
@@ -212,31 +217,63 @@ HWND rd_ui_get_window(rd_ui *ui) {
 }
 
 /* Set connection state */
+void rd_ui_status(rd_ui *ui, const wchar_t *message) {
+    if (ui) SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,RD_UI_STATUS_CONNECTION,(LPARAM)message);
+}
+
+void rd_ui_ping(rd_ui *ui, unsigned latency) {
+    wchar_t text[32];
+    swprintf(text,32,L"%u мс",latency);
+    SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,RD_UI_STATUS_LATENCY,(LPARAM)text);
+}
+
+void rd_ui_set_access(rd_ui *ui, unsigned mode) {
+    ui->access=mode;
+    ui_update_toolbar(ui);
+    rd_ui_status(ui, mode & RD_ACCESS_CONTROL ? L"Управление включено" : L"Только просмотр");
+}
+
 void rd_ui_set_state(rd_ui *ui, rd_ui_state state, const char *message) {
     if (!ui) return;
-    ui->state = state;
-
-    const char *state_str = "Disconnected";
-    switch (state) {
-        case RD_UI_STATE_CONNECTING: state_str = "Connecting..."; break;
-        case RD_UI_STATE_AUTHENTICATING: state_str = "Authenticating..."; break;
-        case RD_UI_STATE_CONNECTED: state_str = "Connected"; break;
-        case RD_UI_STATE_ERROR: state_str = "Error"; break;
+    ui->state=state;
+    if (state!=RD_UI_STATE_CONNECTED) {
+        ui->access=0;
+        ui->has_new_frame=0;
+        if (ui->frame_bitmap) DeleteObject(ui->frame_bitmap);
+        ui->frame_bitmap=NULL;
+        ui->frame_width=ui->frame_height=0;
+        ui->fps_counter=0;
+        ui->fps_last_time=GetTickCount64();
+        ui_update_statusbar(ui);
+        InvalidateRect(ui->hwnd_video,NULL,FALSE);
     }
-
-    char status[256];
-    if (message) {
-        snprintf(status, sizeof(status), "%s: %s", state_str, message);
-    } else {
-        snprintf(status, sizeof(status), "%s", state_str);
-    }
-
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_CONNECTION, (LPARAM)status);
+    wchar_t text[256]={0};
+    if (message) MultiByteToWideChar(CP_UTF8,0,message,-1,text,256);
+    rd_ui_status(ui,text);
     ui_update_toolbar(ui);
+    ui_layout(ui);
+    if (ui->callbacks.on_status_change)
+        ui->callbacks.on_status_change(state,message,ui->callbacks.user_data);
+}
 
-    if (ui->callbacks.on_status_change) {
-        ui->callbacks.on_status_change(state, status, ui->callbacks.user_data);
+void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port) {
+    rd_connection_info info={.port=port ? port : 21117};
+    if (host) snprintf(info.host,sizeof(info.host),"%s",host);
+    if (rd_ui_show_connection_dialog(ui,&info)==IDOK && ui->callbacks.on_connect) {
+        ui->callbacks.on_connect(info.host,info.port,&info,ui->callbacks.user_data);
     }
+    SecureZeroMemory(info.code,sizeof(info.code));
+}
+
+static void launch_host(HWND owner) {
+    wchar_t file[MAX_PATH];
+    DWORD n=GetModuleFileNameW(NULL,file,MAX_PATH);
+    if (!n || n>=MAX_PATH) return;
+    wchar_t *name=wcsrchr(file,L'\\');
+    if (!name || name-file+14>=MAX_PATH) return;
+    wcscpy(name+1,L"rd-host.exe");
+    if ((INT_PTR)ShellExecuteW(owner,L"open",file,L"--server",NULL,SW_SHOWNORMAL)<=32)
+        MessageBoxW(owner,L"Не найден rd-host.exe рядом с клиентом.",L"Remote Desktop",MB_ICONERROR);
 }
 
 /* Update frame from decoder thread */
@@ -246,10 +283,15 @@ void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) 
     EnterCriticalSection(&ui->frame_lock);
 
     /* Resize buffer if needed */
-    size_t required = info->width * info->height * 4;
+    size_t required = (size_t)info->width * info->height * 4;
+    if (!required || info->data_size!=required || info->stride!=info->width*4) {
+        LeaveCriticalSection(&ui->frame_lock);
+        return;
+    }
     if (ui->frame_buffer_size < required) {
-        free(ui->frame_buffer);
-        ui->frame_buffer = malloc(required);
+        void *larger=realloc(ui->frame_buffer,required);
+        if (!larger) { LeaveCriticalSection(&ui->frame_lock); return; }
+        ui->frame_buffer=larger;
         ui->frame_buffer_size = required;
     }
 
@@ -259,21 +301,16 @@ void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) 
         ui->has_new_frame = 1;
 
         /* Trigger repaint */
-        PostMessage(ui->hwnd_video, WM_PAINT, 0, 0);
+        InvalidateRect(ui->hwnd_video,NULL,FALSE);
     }
 
     LeaveCriticalSection(&ui->frame_lock);
 
     /* Update FPS counter */
-    uint64_t now = 0;
-    LARGE_INTEGER freq, counter;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&counter);
-    now = counter.QuadPart * 1000000ULL / freq.QuadPart;
-
+    uint64_t now=GetTickCount64();
     ui->fps_counter++;
-    if (now - ui->fps_last_time >= 1000000) {
-        ui->current_fps = ui->fps_counter * 1000000.0 / (now - ui->fps_last_time);
+    if (now - ui->fps_last_time >= 1000) {
+        ui->current_fps = ui->fps_counter * 1000.0 / (now - ui->fps_last_time);
         ui->fps_counter = 0;
         ui->fps_last_time = now;
 
@@ -340,7 +377,7 @@ int rd_ui_remove_connection(rd_ui *ui, const char *id) {
 int rd_ui_get_connections(rd_ui *ui, rd_connection_info *connections, int max_count) {
     if (!ui || !connections) return -1;
     int count = ui->connection_count < max_count ? ui->connection_count : max_count;
-    memcpy(connections, ui->connections, count * sizeof(rd_connection_info));
+    if (count>0) memcpy(connections, ui->connections, count * sizeof(rd_connection_info));
     return count;
 }
 
@@ -443,29 +480,29 @@ static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_TIMER: {
-            if (wparam == 1 && ui && ui->callbacks.on_tick) {
+            if (wparam == 1 && ui && !ui->busy && ui->callbacks.on_tick) {
+                ui->busy=1;
                 ui->callbacks.on_tick(ui->callbacks.user_data);
+                ui->busy=0;
             }
             return 0;
         }
+        case RD_UI_FRAME_READY:
+            return ui && ui->state==RD_UI_STATE_CONNECTED && ui->frame_bitmap!=NULL;
 
+        case WM_GETMINMAXINFO:
+            ((MINMAXINFO *)lparam)->ptMinTrackSize=(POINT){820,480};
+            return 0;
         case WM_SIZE: {
-            ui_layout(ui);
+            if (ui) ui_layout(ui);
             return 0;
         }
 
         case WM_COMMAND: {
             int id = LOWORD(wparam);
             switch (id) {
-                case RD_UI_BTN_CONNECT: {
-                    rd_connection_info info = {0};
-                    if (rd_ui_show_connection_dialog(ui, &info) == IDOK) {
-                        if (ui->callbacks.on_connect) {
-                            ui->callbacks.on_connect(info.host, info.port, &info, ui->callbacks.user_data);
-                        }
-                    }
-                    break;
-                }
+                case RD_UI_BTN_CONNECT: rd_ui_connect_prompt(ui,NULL,0); break;
+                case RD_UI_BTN_SHARE: launch_host(hwnd); break;
                 case RD_UI_BTN_DISCONNECT: {
                     if (ui->callbacks.on_disconnect) {
                         ui->callbacks.on_disconnect(ui->callbacks.user_data);
@@ -486,24 +523,23 @@ static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     ui_layout(ui);
                     break;
                 }
-                case RD_UI_BTN_SETTINGS: {
-                    rd_ui_show_settings_dialog(ui, &ui->config);
+                case RD_UI_BTN_SETTINGS:
+                    ui->busy=1;
+                    if (rd_ui_show_settings_dialog(ui,&ui->config)==IDOK) {
+                        ui_layout(ui);
+                        if (ui->callbacks.on_settings_changed)
+                            ui->callbacks.on_settings_changed(&ui->config,ui->callbacks.user_data);
+                    }
+                    ui->busy=0;
                     break;
-                }
-                case RD_UI_BTN_CLIPBOARD: {
-                    /* Toggle clipboard sync */
+                case RD_UI_BTN_CHAT:
+                case RD_UI_BTN_CLIPBOARD:
+                case RD_UI_BTN_FILE_XFER:
+                case RD_UI_BTN_AI:
+                    ui->busy=1;
+                    if (ui->callbacks.on_action) ui->callbacks.on_action(id,ui->callbacks.user_data);
+                    ui->busy=0;
                     break;
-                }
-                case RD_UI_BTN_KEYBOARD: {
-                    ui->keyboard_grabbed = !ui->keyboard_grabbed;
-                    ui_update_toolbar(ui);
-                    break;
-                }
-                case RD_UI_BTN_MOUSE_MODE: {
-                    ui->mouse_mode = !ui->mouse_mode;
-                    ui_update_toolbar(ui);
-                    break;
-                }
             }
             return 0;
         }
@@ -515,7 +551,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (nmia->iItem >= 0 && nmia->iItem < ui->connection_count) {
                     rd_connection_info *conn = &ui->connections[nmia->iItem];
                     if (ui->callbacks.on_connect) {
-                        ui->callbacks.on_connect(conn->host, conn->port, conn, ui->callbacks.user_data);
+                        rd_ui_connect_prompt(ui,conn->host,conn->port);
                     }
                 }
             }
@@ -536,184 +572,135 @@ static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 }
 
 /* Video window procedure */
-static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    rd_ui *ui = (rd_ui *)GetWindowLongPtr(GetParent(hwnd), GWLP_USERDATA);
-
-    switch (msg) {
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            ui_paint_video(hwnd, ui);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-
-        case WM_ERASEBKGND: {
-            return 1;  /* We handle background in WM_PAINT */
-        }
-
-        case WM_MOUSEMOVE:
-        case WM_LBUTTONDOWN:
-        case WM_LBUTTONUP:
-        case WM_RBUTTONDOWN:
-        case WM_RBUTTONUP:
-        case WM_MBUTTONDOWN:
-        case WM_MBUTTONUP:
-        case WM_MOUSEWHEEL:
-        case WM_KEYDOWN:
-        case WM_KEYUP:
-        case WM_SYSKEYDOWN:
-        case WM_SYSKEYUP:
-        case WM_CHAR: {
-            /* Forward input events to callback */
-            if (ui->callbacks.on_input && ui->state == RD_UI_STATE_CONNECTED) {
-                /* Convert Windows messages to rd_input_event */
-                rd_input_event event = {0};
-                LARGE_INTEGER freq, counter;
-                QueryPerformanceFrequency(&freq);
-                QueryPerformanceCounter(&counter);
-                event.timestamp_us = counter.QuadPart * 1000000ULL / freq.QuadPart;
-
-                if (msg >= WM_MOUSEMOVE && msg <= WM_MOUSEWHEEL) {
-                    event.type = RD_INPUT_MOUSE_MOVE;
-                    POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                    ClientToScreen(hwnd, &pt);
-                    event.data.mouse.x = pt.x;
-                    event.data.mouse.y = pt.y;
-                    event.data.mouse.flags = 1;  /* absolute */
-
-                    if (msg == WM_LBUTTONDOWN) event.type = RD_INPUT_MOUSE_DOWN, event.data.mouse.button = RD_MOUSE_LEFT;
-                    else if (msg == WM_LBUTTONUP) event.type = RD_INPUT_MOUSE_UP, event.data.mouse.button = RD_MOUSE_LEFT;
-                    else if (msg == WM_RBUTTONDOWN) event.type = RD_INPUT_MOUSE_DOWN, event.data.mouse.button = RD_MOUSE_RIGHT;
-                    else if (msg == WM_RBUTTONUP) event.type = RD_INPUT_MOUSE_UP, event.data.mouse.button = RD_MOUSE_RIGHT;
-                    else if (msg == WM_MBUTTONDOWN) event.type = RD_INPUT_MOUSE_DOWN, event.data.mouse.button = RD_MOUSE_MIDDLE;
-                    else if (msg == WM_MBUTTONUP) event.type = RD_INPUT_MOUSE_UP, event.data.mouse.button = RD_MOUSE_MIDDLE;
-                    else if (msg == WM_MOUSEWHEEL) {
-                        event.type = RD_INPUT_MOUSE_WHEEL;
-                        event.data.mouse.wheel_delta = GET_WHEEL_DELTA_WPARAM(wparam);
-                    }
-                } else {
-                    event.type = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? RD_INPUT_KEY_DOWN : RD_INPUT_KEY_UP;
-                    event.data.key.key = (rd_key_code)wparam;
-                    event.data.key.scan_code = (HIWORD(lparam) & 0xFF);
-                    event.data.key.is_extended = (lparam & (1 << 24)) != 0;
-                }
-
-                ui->callbacks.on_input(&event, ui->callbacks.user_data);
-            }
-            return 0;
-        }
-
-        case WM_SETFOCUS: {
-            if (ui->config.enable_clipboard) {
-                /* Could grab keyboard focus here */
-            }
-            return 0;
-        }
+static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    rd_ui *ui=(rd_ui*)GetWindowLongPtrW(GetParent(hwnd),GWLP_USERDATA);
+    if (!ui) return DefWindowProcW(hwnd,msg,w,l);
+    if (msg==WM_PAINT) { ui_paint_video(hwnd,ui); return 0; }
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg==WM_LBUTTONDOWN && ui->state!=RD_UI_STATE_CONNECTED) {
+        if (ui->state==RD_UI_STATE_DISCONNECTED || ui->state==RD_UI_STATE_ERROR)
+            rd_ui_connect_prompt(ui,NULL,0);
+        return 0;
     }
-
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    if (msg==WM_KILLFOCUS || (msg==WM_CAPTURECHANGED && ui->mouse_buttons)) {
+        ui->mouse_buttons=0;
+        if (ui->callbacks.on_action && ui->state==RD_UI_STATE_CONNECTED)
+            ui->callbacks.on_action(RD_UI_RELEASE,ui->callbacks.user_data);
+    }
+    if (msg==WM_KEYDOWN && w==VK_F11) {
+        SendMessageW(ui->hwnd,WM_COMMAND,RD_UI_BTN_FULLSCREEN,0);
+        return 0;
+    }
+    if (msg==WM_SYSKEYDOWN && w==VK_F4) return DefWindowProcW(hwnd,msg,w,l);
+    if (!ui->callbacks.on_input || !(ui->access & RD_ACCESS_CONTROL) ||
+        ui->state!=RD_UI_STATE_CONNECTED || !ui->frame_bitmap)
+        return DefWindowProcW(hwnd,msg,w,l);
+    rd_input_event event={0};
+    if (msg>=WM_MOUSEMOVE && msg<=WM_MOUSEWHEEL) {
+        RECT rc;
+        GetClientRect(hwnd,&rc);
+        RECT view=rd_fit(rc.right,rc.bottom,ui->frame_width,ui->frame_height);
+        POINT pt={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        if (msg==WM_MOUSEWHEEL) ScreenToClient(hwnd,&pt);
+        if (rd_map_pointer(view,pt,&event.data.mouse.x,&event.data.mouse.y,
+                           ui->mouse_buttons!=0)) return 0;
+        if (msg==WM_MOUSEMOVE) event.type=RD_INPUT_MOUSE_MOVE;
+        else if (msg==WM_MOUSEWHEEL) {
+            event.type=RD_INPUT_MOUSE_WHEEL;
+            event.data.mouse.wheel_delta=GET_WHEEL_DELTA_WPARAM(w);
+        } else {
+            int btn=(msg-WM_LBUTTONDOWN)/3;
+            int up=(msg-WM_LBUTTONDOWN)%3==1;
+            event.type=up?RD_INPUT_MOUSE_UP:RD_INPUT_MOUSE_DOWN;
+            event.data.mouse.button=(rd_mouse_button)btn;
+            if (up) {
+                ui->mouse_buttons &= ~(1<<btn);
+                if (!ui->mouse_buttons && GetCapture()==hwnd) ReleaseCapture();
+            } else {
+                ui->mouse_buttons |= 1<<btn;
+                SetFocus(hwnd);
+                SetCapture(hwnd);
+            }
+        }
+    } else if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN || msg==WM_KEYUP || msg==WM_SYSKEYUP) {
+        if (w==VK_F11 || !rd_key_to_vk((rd_key_code)w)) return 0;
+        event.type=(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN)?RD_INPUT_KEY_DOWN:RD_INPUT_KEY_UP;
+        event.data.key.key=(rd_key_code)w;
+        event.data.key.is_extended=!!(l & (1<<24));
+    } else return DefWindowProcW(hwnd,msg,w,l);
+    ui->callbacks.on_input(&event,ui->callbacks.user_data);
+    return 0;
 }
 
-/* Center a window over its parent */
-static void ui_center_window(HWND hwnd, HWND parent) {
-    RECT rc, prc;
-    GetWindowRect(hwnd, &rc);
-    if (!parent || !GetWindowRect(parent, &prc)) {
-        SystemParametersInfo(SPI_GETWORKAREA, 0, &prc, 0);
+static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        rd_connection_info *info=(rd_connection_info *)l;
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
+        SetDlgItemTextA(hwnd,1002,info->host);
+        SetDlgItemInt(hwnd,1003,info->port,FALSE);
+        SendDlgItemMessageW(hwnd,1002,EM_SETLIMITTEXT,253,0);
+        SendDlgItemMessageW(hwnd,1003,EM_SETLIMITTEXT,5,0);
+        SendDlgItemMessageW(hwnd,1004,EM_SETLIMITTEXT,63,0);
+        SetFocus(GetDlgItem(hwnd,info->host[0]?1004:1002));
+        return FALSE;
     }
-    int w = rc.right - rc.left;
-    int h = rc.bottom - rc.top;
-    int x = prc.left + ((prc.right - prc.left) - w) / 2;
-    int y = prc.top + ((prc.bottom - prc.top) - h) / 2;
-    SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-/* Connection dialog procedure */
-static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    static rd_connection_info *info = NULL;
-
-    switch (msg) {
-        case WM_INITDIALOG: {
-            info = (rd_connection_info *)lparam;
-            SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)info);
-            ui_center_window(hwnd, GetParent(hwnd));
+    if (msg==WM_COMMAND) {
+        rd_connection_info *i=(rd_connection_info *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
+        int id=LOWORD(w);
+        if (id==IDOK) {
+            char port[16];
+            unsigned char key[16];
+            char room[9];
+            GetDlgItemTextA(hwnd,1002,i->host,sizeof(i->host));
+            GetDlgItemTextA(hwnd,1003,port,sizeof(port));
+            GetDlgItemTextA(hwnd,1004,i->code,sizeof(i->code));
+            int valid=i->host[0] && !strpbrk(i->host," \t\r\n:/\\") &&
+                !rd_pair_port(port,&i->port) && !rd_invitation_parse(i->code,room,key);
+            SecureZeroMemory(key,sizeof(key));
+            if (!valid) {
+                MessageBoxW(hwnd,L"Проверьте адрес, порт и одноразовый код.",L"Подключение",MB_ICONWARNING);
+                return TRUE;
+            }
+            i->remember=IsDlgButtonChecked(hwnd,1005)==BST_CHECKED;
+            EndDialog(hwnd,IDOK);
             return TRUE;
         }
-
-        case WM_COMMAND: {
-            int id = LOWORD(wparam);
-            if (id == IDOK) {
-                rd_connection_info *i = (rd_connection_info *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
-                GetDlgItemTextA(hwnd, 1001, i->name, sizeof(i->name));
-                GetDlgItemTextA(hwnd, 1002, i->host, sizeof(i->host));
-                i->port = GetDlgItemInt(hwnd, 1003, NULL, FALSE);
-                EndDialog(hwnd, IDOK);
-                return TRUE;
-            } else if (id == IDCANCEL) {
-                EndDialog(hwnd, IDCANCEL);
-                return TRUE;
-            }
-            break;
+        if (id==RD_UI_BTN_SHARE) {
+            EndDialog(hwnd,IDCANCEL);
+            launch_host(GetParent(hwnd));
+            return TRUE;
         }
+        if (id==IDCANCEL) { EndDialog(hwnd,IDCANCEL); return TRUE; }
     }
     return FALSE;
 }
 
-/* Settings dialog procedure */
-static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    static rd_ui_config *config = NULL;
-
-    switch (msg) {
-        case WM_INITDIALOG: {
-            config = (rd_ui_config *)lparam;
-            SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)config);
-            ui_center_window(hwnd, GetParent(hwnd));
-
-            /* Initialize controls */
-            CheckDlgButton(hwnd, 1001, config->show_toolbar ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hwnd, 1002, config->show_statusbar ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hwnd, 1003, config->show_connection_bar ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hwnd, 1004, config->enable_clipboard ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hwnd, 1005, config->enable_file_transfer ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hwnd, 1006, config->dpi_aware ? BST_CHECKED : BST_UNCHECKED);
-
-            SendDlgItemMessage(hwnd, 2001, TBM_SETRANGE, TRUE, MAKELONG(1, 100));
-            SendDlgItemMessage(hwnd, 2001, TBM_SETPOS, TRUE, config->quality);
-            SendDlgItemMessage(hwnd, 2002, TBM_SETRANGE, TRUE, MAKELONG(1, 60));
-            SendDlgItemMessage(hwnd, 2002, TBM_SETPOS, TRUE, config->fps_limit);
-
-            return TRUE;
+static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        rd_ui_config *c=(rd_ui_config *)l;
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
+        CheckDlgButton(hwnd,1002,c->show_statusbar);
+        CheckDlgButton(hwnd,1003,c->show_connection_bar);
+        SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
+        SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
+        SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
+        SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
+    }
+    if (msg==WM_INITDIALOG || msg==WM_HSCROLL) {
+        for (int i=1;i<=2;++i)
+            SetDlgItemInt(hwnd,2010+i,(UINT)SendDlgItemMessageW(hwnd,2000+i,TBM_GETPOS,0,0),FALSE);
+        return TRUE;
+    }
+    if (msg==WM_COMMAND && (LOWORD(w)==IDOK || LOWORD(w)==IDCANCEL)) {
+        rd_ui_config *c=(rd_ui_config *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
+        if (LOWORD(w)==IDOK) {
+            c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
+            c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
+            c->quality=GetDlgItemInt(hwnd,2011,NULL,FALSE);
+            c->fps_limit=GetDlgItemInt(hwnd,2012,NULL,FALSE);
         }
-
-        case WM_COMMAND: {
-            int id = LOWORD(wparam);
-            if (id == IDOK) {
-                rd_ui_config *c = (rd_ui_config *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
-                c->show_toolbar = IsDlgButtonChecked(hwnd, 1001) == BST_CHECKED;
-                c->show_statusbar = IsDlgButtonChecked(hwnd, 1002) == BST_CHECKED;
-                c->show_connection_bar = IsDlgButtonChecked(hwnd, 1003) == BST_CHECKED;
-                c->enable_clipboard = IsDlgButtonChecked(hwnd, 1004) == BST_CHECKED;
-                c->enable_file_transfer = IsDlgButtonChecked(hwnd, 1005) == BST_CHECKED;
-                c->dpi_aware = IsDlgButtonChecked(hwnd, 1006) == BST_CHECKED;
-                c->quality = SendDlgItemMessage(hwnd, 2001, TBM_GETPOS, 0, 0);
-                c->fps_limit = SendDlgItemMessage(hwnd, 2002, TBM_GETPOS, 0, 0);
-
-                EndDialog(hwnd, IDOK);
-                return TRUE;
-            } else if (id == IDCANCEL) {
-                EndDialog(hwnd, IDCANCEL);
-                return TRUE;
-            }
-            break;
-        }
-
-        case WM_HSCROLL: {
-            if ((HWND)lparam == GetDlgItem(hwnd, 2001) || (HWND)lparam == GetDlgItem(hwnd, 2002)) {
-                /* Update slider labels */
-            }
-            break;
-        }
+        EndDialog(hwnd,LOWORD(w));
+        return TRUE;
     }
     return FALSE;
 }
@@ -733,26 +720,24 @@ static void ui_create_window(rd_ui *ui) {
 
 /* Create toolbar */
 static void ui_create_toolbar(rd_ui *ui) {
-    ui->hwnd_toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
-                                        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_TOP,
-                                        0, 0, 0, 0, ui->hwnd, (HMENU)1000, ui->hinstance, NULL);
-
-    /* Add buttons */
-    TBBUTTON buttons[] = {
-        {0, RD_UI_BTN_CONNECT, TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Connect"},
-        {1, RD_UI_BTN_DISCONNECT, 0, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Disconnect"},
-        {0, 0, TBSTATE_ENABLED, BTNS_SEP, {0}, 0, 0},
-        {2, RD_UI_BTN_FULLSCREEN, TBSTATE_ENABLED, BTNS_CHECK, {0}, 0, (INT_PTR)L"Fullscreen"},
-        {0, 0, TBSTATE_ENABLED, BTNS_SEP, {0}, 0, 0},
-        {3, RD_UI_BTN_KEYBOARD, TBSTATE_ENABLED, BTNS_CHECK, {0}, 0, (INT_PTR)L"Grab Keyboard"},
-        {4, RD_UI_BTN_MOUSE_MODE, TBSTATE_ENABLED, BTNS_CHECK, {0}, 0, (INT_PTR)L"Relative Mouse"},
-        {0, 0, TBSTATE_ENABLED, BTNS_SEP, {0}, 0, 0},
-        {5, RD_UI_BTN_SETTINGS, TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Settings"},
+    ui->hwnd_toolbar=CreateWindowExW(0,TOOLBARCLASSNAMEW,NULL,WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|
+        TBSTYLE_LIST|CCS_TOP,0,0,0,0,ui->hwnd,(HMENU)1000,ui->hinstance,NULL);
+    typedef struct {int id; const wchar_t *label;} item;
+    static const item items[]={
+        {RD_UI_BTN_CONNECT,L"Подключиться"},{RD_UI_BTN_SHARE,L"Мой экран"},
+        {RD_UI_BTN_DISCONNECT,L"Отключиться"},{RD_UI_BTN_FULLSCREEN,L"Во весь экран  F11"},
+        {RD_UI_BTN_CHAT,L"Сообщение"},{RD_UI_BTN_CLIPBOARD,L"Буфер →"},
+        {RD_UI_BTN_FILE_XFER,L"Файл →"},{RD_UI_BTN_AI,L"Codex"},
+        {RD_UI_BTN_SETTINGS,L"Параметры"}
     };
-
-    SendMessage(ui->hwnd_toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessage(ui->hwnd_toolbar, TB_ADDBUTTONS, ARRAYSIZE(buttons), (LPARAM)buttons);
-    SendMessage(ui->hwnd_toolbar, TB_AUTOSIZE, 0, 0);
+    SendMessageW(ui->hwnd_toolbar,TB_BUTTONSTRUCTSIZE,sizeof(TBBUTTON),0);
+    SendMessageW(ui->hwnd_toolbar,TB_SETPADDING,0,MAKELONG(18,16));
+    for (size_t i=0;i<ARRAYSIZE(items);++i) {
+        TBBUTTON b={.iBitmap=I_IMAGENONE,.idCommand=items[i].id,.fsState=TBSTATE_ENABLED,
+            .fsStyle=BTNS_AUTOSIZE|BTNS_SHOWTEXT,.iString=(INT_PTR)items[i].label};
+        SendMessageW(ui->hwnd_toolbar,TB_ADDBUTTONSW,1,(LPARAM)&b);
+    }
+    SendMessageW(ui->hwnd_toolbar,TB_AUTOSIZE,0,0);
 }
 
 /* Create status bar */
@@ -761,7 +746,7 @@ static void ui_create_statusbar(rd_ui *ui) {
                                           WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
                                           0, 0, 0, 0, ui->hwnd, (HMENU)1001, ui->hinstance, NULL);
 
-    int parts[] = {150, 250, 350, 450, -1};
+    int parts[] = {390, 475, 500, 575, -1};
     SendMessage(ui->hwnd_statusbar, SB_SETPARTS, ARRAYSIZE(parts), (LPARAM)parts);
 }
 
@@ -776,10 +761,10 @@ static void ui_create_connection_bar(rd_ui *ui) {
     LVCOLUMNW col = {0};
     col.mask = LVCF_TEXT | LVCF_WIDTH;
     col.cx = 120;
-    col.pszText = (LPWSTR)L"Name";
+    col.pszText = (LPWSTR)L"Компьютер";
     ListView_InsertColumn(ui->hwnd_connection_bar, 0, &col);
     col.cx = 100;
-    col.pszText = (LPWSTR)L"Host";
+    col.pszText = (LPWSTR)L"Адрес";
     ListView_InsertColumn(ui->hwnd_connection_bar, 1, &col);
 
     ui->hwnd_connection_list = ui->hwnd_connection_bar;
@@ -817,7 +802,11 @@ static void ui_layout(rd_ui *ui) {
         SetWindowPos(ui->hwnd_statusbar, NULL, 0, height - statusbar_h, width, statusbar_h, SWP_NOZORDER);
     }
 
-    if (ui->config.show_connection_bar && ui->hwnd_connection_bar) {
+    ShowWindow(ui->hwnd_statusbar,ui->config.show_statusbar?SW_SHOW:SW_HIDE);
+    int history=ui->config.show_connection_bar && ui->connection_count &&
+        (ui->state==RD_UI_STATE_DISCONNECTED || ui->state==RD_UI_STATE_ERROR);
+    ShowWindow(ui->hwnd_connection_bar,history?SW_SHOW:SW_HIDE);
+    if (history && ui->hwnd_connection_bar) {
         connbar_w = 250;
         SetWindowPos(ui->hwnd_connection_bar, NULL, 0, toolbar_h, connbar_w, height - toolbar_h - statusbar_h, SWP_NOZORDER);
     }
@@ -830,32 +819,28 @@ static void ui_layout(rd_ui *ui) {
 
 /* Update toolbar button states */
 static void ui_update_toolbar(rd_ui *ui) {
-    if (!ui->hwnd_toolbar) return;
-
-    BOOL connected = (ui->state == RD_UI_STATE_CONNECTED);
-    SendMessage(ui->hwnd_toolbar, TB_ENABLEBUTTON, RD_UI_BTN_CONNECT, !connected);
-    SendMessage(ui->hwnd_toolbar, TB_ENABLEBUTTON, RD_UI_BTN_DISCONNECT, connected);
-    SendMessage(ui->hwnd_toolbar, TB_CHECKBUTTON, RD_UI_BTN_FULLSCREEN, ui->config.fullscreen);
-    SendMessage(ui->hwnd_toolbar, TB_CHECKBUTTON, RD_UI_BTN_KEYBOARD, ui->keyboard_grabbed);
-    SendMessage(ui->hwnd_toolbar, TB_CHECKBUTTON, RD_UI_BTN_MOUSE_MODE, ui->mouse_mode);
+    HWND bar=ui->hwnd_toolbar;
+    if (!bar) return;
+    BOOL connected=ui->state==RD_UI_STATE_CONNECTED;
+    BOOL idle=ui->state==RD_UI_STATE_DISCONNECTED || ui->state==RD_UI_STATE_ERROR;
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_CONNECT,!idle);
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_SHARE,!idle);
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_DISCONNECT,idle);
+    for (int id=RD_UI_BTN_CLIPBOARD; id<=RD_UI_BTN_FILE_XFER; ++id) {
+        SendMessageW(bar,TB_HIDEBUTTON,id,!connected);
+        SendMessageW(bar,TB_ENABLEBUTTON,id,!!(ui->access & RD_ACCESS_EXCHANGE));
+    }
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_CHAT,!connected);
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_AI,!connected);
+    SendMessageW(bar,TB_ENABLEBUTTON,RD_UI_BTN_AI,!!(ui->access & RD_ACCESS_AI));
+    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_FULLSCREEN,!connected);
+    SendMessageW(bar,TB_AUTOSIZE,0,0);
 }
 
-/* Update status bar */
 static void ui_update_statusbar(rd_ui *ui) {
     if (!ui->hwnd_statusbar) return;
-
-    const char *state_str = "Disconnected";
-    switch (ui->state) {
-        case RD_UI_STATE_CONNECTING: state_str = "Connecting..."; break;
-        case RD_UI_STATE_AUTHENTICATING: state_str = "Authenticating..."; break;
-        case RD_UI_STATE_CONNECTED: state_str = "Connected"; break;
-        case RD_UI_STATE_ERROR: state_str = "Error"; break;
-    }
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_CONNECTION, (LPARAM)state_str);
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_FPS, (LPARAM)"FPS: --");
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_BITRATE, (LPARAM)"Bitrate: --");
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_LATENCY, (LPARAM)"Latency: --");
-    SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_RESOLUTION, (LPARAM)"Resolution: --");
+    rd_ui_status(ui,L"Готов к подключению");
+    for (int i=1;i<=4;++i) SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,i,(LPARAM)L"");
 }
 
 /* Refresh connection list */
@@ -901,21 +886,50 @@ static void ui_paint_video(HWND hwnd, rd_ui *ui) {
         HDC memdc = CreateCompatibleDC(hdc);
         HBITMAP old = SelectObject(memdc, ui->frame_bitmap);
 
-        /* Stretch to fit */
+        RECT view=rd_fit(width,height,ui->frame_width,ui->frame_height);
+        ExcludeClipRect(hdc,view.left,view.top,view.right,view.bottom);
+        FillRect(hdc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
+        SelectClipRgn(hdc,NULL);
         SetStretchBltMode(hdc, HALFTONE);
-        StretchBlt(hdc, 0, 0, width, height, memdc, 0, 0, ui->frame_width, ui->frame_height, SRCCOPY);
+        StretchBlt(hdc, view.left, view.top, view.right-view.left, view.bottom-view.top, memdc, 0, 0, ui->frame_width, ui->frame_height, SRCCOPY);
 
         SelectObject(memdc, old);
         DeleteDC(memdc);
     } else {
-        /* Draw placeholder */
-        HBRUSH brush = CreateSolidBrush(RGB(20, 20, 20));
-        FillRect(hdc, &rc, brush);
-        DeleteObject(brush);
-
-        SetTextColor(hdc, RGB(128, 128, 128));
-        SetBkMode(hdc, TRANSPARENT);
-        DrawTextW(hdc, L"Waiting for connection...", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        HBRUSH bg=CreateSolidBrush(RGB(16,28,49));
+        FillRect(hdc,&rc,bg);
+        DeleteObject(bg);
+        int x=width/2, y=height/2;
+        HPEN pen=CreatePen(PS_SOLID,5,RGB(56,206,225));
+        HGDIOBJ old=SelectObject(hdc,pen);
+        HGDIOBJ fill=SelectObject(hdc,GetStockObject(NULL_BRUSH));
+        RoundRect(hdc,x-5,y-92,x+45,y-52,14,14);
+        HBRUSH blue=CreateSolidBrush(RGB(25,118,241));
+        SelectObject(hdc,blue);
+        SelectObject(hdc,GetStockObject(NULL_PEN));
+        RoundRect(hdc,x-44,y-76,x+21,y-27,14,14);
+        SelectObject(hdc,old);
+        SelectObject(hdc,fill);
+        DeleteObject(blue);
+        DeleteObject(pen);
+        HFONT title=CreateFontW(-34,0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+        HFONT sub=CreateFontW(-18,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+        HGDIOBJ orig=SelectObject(hdc,title);
+        SetTextColor(hdc,RGB(246,250,255));
+        SetBkMode(hdc,TRANSPARENT);
+        rc.top=y-12;
+        DrawTextW(hdc,L"Remote Desktop",-1,&rc,DT_CENTER|DT_SINGLELINE);
+        SelectObject(hdc,sub);
+        SetTextColor(hdc,RGB(143,194,249));
+        rc.top=y+44;
+        const wchar_t *tip=ui->state==RD_UI_STATE_CONNECTED?L"Получение изображения…":
+            ui->state==RD_UI_STATE_CONNECTING?L"Подключение…":
+            ui->state==RD_UI_STATE_AUTHENTICATING?L"Ожидание подтверждения на другом ПК":
+            L"Нажмите здесь, чтобы подключиться к компьютеру";
+        DrawTextW(hdc,tip,-1,&rc,DT_CENTER|DT_SINGLELINE);
+        SelectObject(hdc,orig);
+        DeleteObject(title);
+        DeleteObject(sub);
     }
 
     LeaveCriticalSection(&ui->frame_lock);
@@ -929,7 +943,7 @@ static void ui_convert_frame(rd_ui *ui) {
 
     int w = ui->frame_info.width;
     int h = ui->frame_info.height;
-    int stride = ui->frame_info.stride > 0 ? ui->frame_info.stride : w * 4;
+    int stride = ui->frame_info.stride > 0 ? (int)ui->frame_info.stride : w * 4;
 
     if (ui->frame_bitmap) {
         if (ui->frame_width != w || ui->frame_height != h) {
@@ -1066,7 +1080,6 @@ static void ui_apply_theme(rd_ui *ui) {
     ui_enable_dark_mode(ui->hwnd, dark);
 
     COLORREF bg = dark ? RGB(30, 30, 30) : RGB(240, 240, 240);
-    COLORREF fg = dark ? RGB(220, 220, 220) : RGB(30, 30, 30);
 
     SetClassLongPtr(ui->hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)CreateSolidBrush(bg));
     InvalidateRect(ui->hwnd, NULL, TRUE);
