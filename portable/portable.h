@@ -1,0 +1,33 @@
+#pragma once
+#include "rd_protocol.h"
+#include <SDL.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { OFF, DIAL, WAIT, APPROVE, VERIFY, ACTIVE, ENDED };
+typedef struct Link Link;
+typedef struct App {
+    Link *link;
+    SDL_Window *window;
+    SDL_Renderer *render;
+    SDL_Texture *image;
+    SDL_Rect frame;
+    int hosting, state, access, focus, w, h, mouse_down;
+    int quality, fps;
+    char target[10], pass[20], otp[7], id[10], status[128];
+    Uint32 started, last, last_frame, seq, ack, ping;
+} App;
+int rd_open(App *app);
+int rd_poll(App *app);
+void rd_end(App *app);
+int rd_send(App *app,int type,const void *data,unsigned len);
+int rd_receive(App *app,int type,const unsigned char *data,unsigned len);
+int rd_identity(App *app);
+int rd_code(App *app);
+int system_ready(int control);
+int system_capture(unsigned char **rgb,int *w,int *h);
+void system_input(const uint32_t v[5]);
+void system_release(void);
+void system_stop(void);
+void system_init(void);

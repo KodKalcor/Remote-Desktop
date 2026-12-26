@@ -63,6 +63,9 @@ typedef enum rd_message_type {
     RD_MSG_FILE_SESSION = 24,
     RD_MSG_SELECT_DISPLAY = 25,
     RD_MSG_DISPLAY_CHANGED = 26,
+    RD_MSG_TOTP_REQUEST = 27,
+    RD_MSG_TOTP_CODE = 28,
+    RD_MSG_PRINT_JOB = 29,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

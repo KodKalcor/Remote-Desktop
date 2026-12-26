@@ -1,0 +1,96 @@
+name: Portable builds
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target
+        type: choice
+        options: [all, linux, macos, ios, android]
+        default: all
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux, runner: ubuntu-24.04, target: linux-x86_64 }
+          - { system: macos, runner: macos-15, target: macos-universal }
+          - { system: ios, runner: macos-15, target: ios-simulator-arm64, sdk: iphonesimulator }
+          - { system: ios, runner: macos-15, target: ios-device-arm64-unsigned, sdk: iphoneos }
+          - { system: android, runner: ubuntu-24.04, target: android-arm64 }
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      RD_SERVERS: ${{ vars.RD_SERVERS }}
+    steps:
+      - name: Select target
+        run: |
+          test -n "$RD_SERVERS"
+          echo "::add-mask::$RD_SERVERS"
+          if [[ '${{ inputs.platform }}' == all || '${{ inputs.platform }}' == '${{ matrix.system }}' ]]; then
+            echo "BUILD_THIS=1" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/checkout@v4
+        if: env.BUILD_THIS
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: env.BUILD_THIS && matrix.system == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev xvfb xauth
+      - name: Configure and build
+        if: env.BUILD_THIS && matrix.system != 'android'
+        run: |
+          options=()
+          case '${{ matrix.system }}' in
+            ios) options+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "-DCMAKE_OSX_SYSROOT=$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)") ;;
+            macos) options+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
+          esac
+          cmake -S portable -B build -DCMAKE_BUILD_TYPE=Release "-DRD_SERVERS=$RD_SERVERS" "${options[@]}"
+          cmake --build build --parallel 4 --target RemoteDesktop
+          mkdir dist
+          if [[ '${{ matrix.system }}' == linux ]]; then
+            xvfb-run -a ./build/RemoteDesktop --self-test
+            strip build/RemoteDesktop
+            tar -C build -czf dist/Remote-Desktop-0.3.0-${{ matrix.target }}.tar.gz RemoteDesktop
+          else
+            file build/RemoteDesktop.app/RemoteDesktop
+            plutil -lint build/RemoteDesktop.app/Info.plist
+            if [[ '${{ matrix.system }}' == macos ]]; then
+              lipo -verify_arch arm64 x86_64 build/RemoteDesktop.app/RemoteDesktop
+              codesign --force --sign - build/RemoteDesktop.app
+              codesign --verify build/RemoteDesktop.app
+            fi
+            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.3.0-${{ matrix.target }}.zip
+          fi
+      - uses: actions/setup-java@v4
+        if: env.BUILD_THIS && matrix.system == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: env.BUILD_THIS && matrix.system == 'android'
+        with:
+          gradle-version: '8.9'
+      - name: Build Android
+        if: env.BUILD_THIS && matrix.system == 'android'
+        run: |
+          sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.2.12479018'
+          mkdir sdl dist
+          curl -fsSL --retry 3 https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10 -o sdl.tgz
+          echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
+          tar xf sdl.tgz -C sdl --strip-components=1
+          gradle -p portable/android assembleDebug --no-daemon
+          cp portable/android/build/outputs/apk/debug/*.apk dist/Remote-Desktop-0.3.0-android-arm64-debug.apk
+          unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
+      - uses: actions/upload-artifact@v4
+        if: env.BUILD_THIS
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 10
