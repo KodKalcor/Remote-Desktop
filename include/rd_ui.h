@@ -74,6 +74,7 @@ typedef struct rd_ui_callbacks {
     void (*on_status_change)(rd_ui_state state, const char *message, void *user_data);
     void (*on_error)(int code, const char *message, void *user_data);
     void (*on_settings_changed)(const rd_ui_config *config, void *user_data);
+    void (*on_tick)(void *user_data);   /* Periodic callback from the UI message loop */
     void *user_data;
 } rd_ui_callbacks;
 

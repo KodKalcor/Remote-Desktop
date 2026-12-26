@@ -29,6 +29,7 @@ typedef struct rd_auth_ctx {
     size_t method_data_len;
     unsigned char challenge[32]; /* Server-side challenge */
     int has_challenge;
+    int password_is_plaintext;   /* Client side: method_data holds password */
     int authenticated;
     char *peer_id;
     char *session_token;
@@ -37,8 +38,9 @@ typedef struct rd_auth_ctx {
 
 /* Password authentication config */
 typedef struct rd_auth_password_config {
-    const char *password_hash;  /* Argon2id hash */
+    const char *password_hash;  /* Server side: $pbkdf2-sha256$iter$salt$hash */
     const char *salt;
+    const char *password;       /* Client side: plaintext password for challenge-response */
 } rd_auth_password_config;
 
 /* Key pair authentication config */

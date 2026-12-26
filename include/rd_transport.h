@@ -23,6 +23,7 @@ typedef int rd_socket_t;
 /* TLS context */
 typedef struct rd_tls_ctx rd_tls_ctx;
 typedef struct rd_connection rd_connection;
+typedef struct rd_router rd_router;
 
 /* Connection state */
 typedef enum rd_connection_state {
@@ -55,13 +56,15 @@ struct rd_connection {
     rd_on_message_fn on_message;
     void *callback_user_data;
     char peer_addr[64];
+
+    /* Router/auth state */
+    int authenticated;
+    void *auth_ctx;
+    struct rd_router *router;
 };
 
 /* Server object */
 typedef struct rd_server rd_server;
-
-/* Forward declaration; full definition in rd_router.h */
-typedef struct rd_router rd_router;
 
 /* Transport configuration */
 typedef struct rd_transport_config {

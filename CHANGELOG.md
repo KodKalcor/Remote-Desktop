@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Implemented the high-level transport API** - added `rd_transport_create/destroy/start/stop/get_connection/get_peer_addr` on top of the server/client transport and router, with peer address tracking
 - **Fixed the `rd-host` stdin preview mode** - JSON command lines piped to `rd-host.exe` once again print the documented `PREVIEW:` output
 - **Fixed callback and configuration mismatches in host/client entry points** - aligned handlers with router callback signatures and actual screen/input config fields
+- **Completed end-to-end password authentication** - server now issues a PBKDF2-derived salt/iteration challenge, the client derives the key from the plaintext password, and both sides verify an HMAC challenge-response over per-connection auth state; router tracks connections for broadcast and cleanup
+- **Fixed transport reliability** - idle non-blocking reads no longer disconnect active peers, partial TLS/plain writes are retried until fully sent, and `rd_connection_poll` now honors its timeout on both handshake and connected states
+- **Pumped transport from the UI loop** - a 20 ms Win32 timer invokes `on_tick` so authentication and incoming messages progress while the UI window is open
+- **Fixed GDI multi-monitor capture** - `BitBlt` now reads from the selected monitor's virtual-screen origin instead of `(0, 0)`, and capture thread creation failures are reported
+- **Hardened AI command parsing** - explicit `action`/`tool`/`name` fields take precedence over keywords in the argument payload, and nested tool-call argument objects are resolved
+- **Added CTest suite** (`tests/test_core.c`) covering the documented preview outputs, nested tool-call parsing, password hashing, and the full challenge-response handshake
 
 ### Performance Improvements
 - Optimized screen capture with dirty region detection

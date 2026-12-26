@@ -19,10 +19,14 @@ typedef struct rd_router_config {
     int require_auth;
 } rd_router_config;
 
+#define RD_ROUTER_MAX_CONNECTIONS 1024
+
 /* Router context */
 struct rd_router {
     rd_router_config config;
     rd_connection *pending_auth;  /* Connection awaiting auth */
+    rd_connection *connections[RD_ROUTER_MAX_CONNECTIONS];
+    size_t connection_count;
 };
 
 /* Initialize router */
@@ -45,6 +49,10 @@ int rd_router_send(rd_router *router, rd_connection *conn, rd_message_type type,
 /* Broadcast message to all authenticated connections */
 int rd_router_broadcast(rd_router *router, rd_message_type type,
                          const void *payload, uint32_t size);
+
+/* Track/untrack authenticated connections for broadcast delivery */
+int rd_router_track_connection(rd_router *router, rd_connection *conn);
+void rd_router_remove_connection(rd_router *router, rd_connection *conn);
 
 /* Default handlers */
 int rd_handler_hello(rd_connection *conn, const rd_message_header *header,

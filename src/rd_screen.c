@@ -54,6 +54,7 @@ typedef struct rd_gdi_context {
     BITMAPINFO bmi;
     void *bits;
     int width, height;
+    int origin_x, origin_y;
     int monitor_index;
     int initialized;
 } rd_gdi_context;
@@ -419,7 +420,11 @@ static int dxgi_start(rd_screen_capture *capture) {
     capture->running = 1;
     capture->stop_requested = 0;
     capture->capture_thread = CreateThread(NULL, 0, capture_thread_proc, capture, 0, &capture->capture_thread_id);
-    return capture->capture_thread ? 0 : -1;
+    if (!capture->capture_thread) {
+        capture->running = 0;
+        return -1;
+    }
+    return 0;
 }
 
 static void dxgi_stop(rd_screen_capture *capture) {
@@ -440,12 +445,23 @@ static int gdi_init(rd_screen_capture *capture) {
     /* Get monitor info */
     rd_monitor_info monitors[16];
     int count = rd_screen_get_monitors(monitors, 16);
-    if (monitor_idx >= count) monitor_idx = 0;
+    int x = 0, y = 0;
+    int width = GetSystemMetrics(SM_CXSCREEN);
+    int height = GetSystemMetrics(SM_CYSCREEN);
+    if (count > 0) {
+        if (monitor_idx >= count) monitor_idx = 0;
+        x = monitors[monitor_idx].x;
+        y = monitors[monitor_idx].y;
+        width = monitors[monitor_idx].width;
+        height = monitors[monitor_idx].height;
+    } else {
+        monitor_idx = 0;
+    }
 
-    int x = monitors[monitor_idx].x;
-    int y = monitors[monitor_idx].y;
-    int width = monitors[monitor_idx].width;
-    int height = monitors[monitor_idx].height;
+    if (width <= 0 || height <= 0) {
+        fprintf(stderr, "[SCREEN] Invalid display dimensions %dx%d\n", width, height);
+        return -1;
+    }
 
     ctx->screen_dc = CreateDC("DISPLAY", NULL, NULL, NULL);
     if (!ctx->screen_dc) {
@@ -480,6 +496,8 @@ static int gdi_init(rd_screen_capture *capture) {
     ctx->old_bitmap = SelectObject(ctx->mem_dc, ctx->bitmap);
     ctx->width = width;
     ctx->height = height;
+    ctx->origin_x = x;
+    ctx->origin_y = y;
     ctx->monitor_index = monitor_idx;
     ctx->initialized = 1;
 
@@ -502,8 +520,9 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
     rd_gdi_context *ctx = &capture->ctx.gdi;
     if (!ctx->initialized) return -1;
 
-    /* BitBlt from screen to memory DC */
-    if (!BitBlt(ctx->mem_dc, 0, 0, ctx->width, ctx->height, ctx->screen_dc, 0, 0, SRCCOPY | CAPTUREBLT)) {
+    /* BitBlt from the selected monitor's virtual-screen origin to memory DC */
+    if (!BitBlt(ctx->mem_dc, 0, 0, ctx->width, ctx->height,
+                ctx->screen_dc, ctx->origin_x, ctx->origin_y, SRCCOPY | CAPTUREBLT)) {
         return -1;
     }
 
@@ -555,7 +574,11 @@ static int gdi_start(rd_screen_capture *capture) {
     capture->running = 1;
     capture->stop_requested = 0;
     capture->capture_thread = CreateThread(NULL, 0, capture_thread_proc, capture, 0, &capture->capture_thread_id);
-    return capture->capture_thread ? 0 : -1;
+    if (!capture->capture_thread) {
+        capture->running = 0;
+        return -1;
+    }
+    return 0;
 }
 
 static void gdi_stop(rd_screen_capture *capture) {

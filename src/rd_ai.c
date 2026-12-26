@@ -184,10 +184,70 @@ static int json_find_key_value(const char *json, const char *key, const char **o
     return 0;
 }
 
+/* Recursively locate the first occurrence of a key inside nested JSON objects/arrays.
+ * Only real object keys are matched; string values are skipped. */
+static int json_search_key_range(const char *start, const char *end,
+                                 const char *key, const char **out_val) {
+    json_parser p = { start, end };
+    json_skip_ws(&p);
+    if (p.p >= p.end) return 0;
+
+    if (*p.p == '{') {
+        p.p++;
+        json_skip_ws(&p);
+        if (p.p < p.end && *p.p == '}') return 0;
+        while (p.p < p.end) {
+            char keybuf[256];
+            json_skip_ws(&p);
+            if (p.p >= p.end || *p.p != '"') return 0;
+            if (!json_parse_value(&p, keybuf, sizeof(keybuf))) return 0;
+            json_skip_ws(&p);
+            if (p.p >= p.end || *p.p != ':') return 0;
+            p.p++;
+            json_skip_ws(&p);
+            if (strcmp(keybuf, key) == 0) {
+                *out_val = p.p;
+                return 1;
+            }
+            if (json_search_key_range(p.p, p.end, key, out_val)) return 1;
+            if (!json_parse_value(&p, NULL, 0)) return 0;
+            json_skip_ws(&p);
+            if (p.p < p.end && *p.p == ',') {
+                p.p++;
+                continue;
+            }
+            return 0;
+        }
+    } else if (*p.p == '[') {
+        p.p++;
+        json_skip_ws(&p);
+        if (p.p < p.end && *p.p == ']') return 0;
+        while (p.p < p.end) {
+            json_skip_ws(&p);
+            if (json_search_key_range(p.p, p.end, key, out_val)) return 1;
+            if (!json_parse_value(&p, NULL, 0)) return 0;
+            json_skip_ws(&p);
+            if (p.p < p.end && *p.p == ',') {
+                p.p++;
+                continue;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* Find a key at the top level first, then fall back to nested objects/arrays. */
+static int json_find_key_value_any(const char *json, const char *key, const char **out_val) {
+    if (json_find_key_value(json, key, out_val)) return 1;
+    return json_search_key_range(json, json + strlen(json), key, out_val);
+}
+
 /* Extract integer value for a key */
 static int json_key_int(const char *json, const char *key, long *out) {
     const char *val = NULL;
-    if (!json_find_key_value(json, key, &val)) return -1;
+    if (!json_find_key_value(json, key, &val) &&
+        !json_find_key_value_any(json, key, &val)) return -1;
     
     json_parser p = { val, val + strlen(val) };
     char numbuf[32] = {0};
@@ -204,11 +264,54 @@ static int json_key_int(const char *json, const char *key, long *out) {
 /* Extract string value for a key */
 static int json_key_str(const char *json, const char *key, char *out, size_t out_size) {
     const char *val = NULL;
-    if (!json_find_key_value(json, key, &val)) return -1;
+    if (!json_find_key_value(json, key, &val) &&
+        !json_find_key_value_any(json, key, &val)) return -1;
     
     json_parser p = { val, val + strlen(val) };
     if (!json_parse_value(&p, out, out_size)) return -1;
     return 0;
+}
+
+/* Parse a JSON string value at *val; returns 1 only if the value is a string. */
+static int json_parse_string_value(const char *val, char *out, size_t out_size) {
+    if (!val || !out || out_size == 0) return 0;
+    json_parser p = { val, val + strlen(val) };
+    json_skip_ws(&p);
+    if (p.p >= p.end || *p.p != '"') return 0;
+    return json_parse_value(&p, out, out_size);
+}
+
+static int ascii_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static rd_ai_action action_from_name(const char *name) {
+    if (!name || !name[0]) return RD_AI_UNKNOWN;
+    if (ascii_ieq(name, "view_screen")) return RD_AI_VIEW_SCREEN;
+    if (ascii_ieq(name, "move_mouse") || ascii_ieq(name, "mousemove")) return RD_AI_MOVE_MOUSE;
+    if (ascii_ieq(name, "click")) return RD_AI_CLICK;
+    if (ascii_ieq(name, "type_text") || ascii_ieq(name, "type")) return RD_AI_TYPE_TEXT;
+    if (ascii_ieq(name, "press_key") || ascii_ieq(name, "key")) return RD_AI_PRESS_KEY;
+    if (ascii_ieq(name, "open_app") || ascii_ieq(name, "open")) return RD_AI_OPEN_APP;
+    if (ascii_ieq(name, "get_windows")) return RD_AI_GET_WINDOWS;
+    if (ascii_ieq(name, "get_processes")) return RD_AI_GET_PROCESSES;
+    if (ascii_ieq(name, "execute_command") || ascii_ieq(name, "shell")) return RD_AI_EXECUTE_COMMAND;
+    if (ascii_ieq(name, "read_file")) return RD_AI_READ_FILE;
+    if (ascii_ieq(name, "write_file")) return RD_AI_WRITE_FILE;
+    if (ascii_ieq(name, "list_dir")) return RD_AI_LIST_DIR;
+    if (ascii_ieq(name, "screenshot")) return RD_AI_SCREENSHOT;
+    if (ascii_ieq(name, "get_clipboard")) return RD_AI_GET_CLIPBOARD;
+    if (ascii_ieq(name, "set_clipboard") || ascii_ieq(name, "copy")) return RD_AI_SET_CLIPBOARD;
+    if (ascii_ieq(name, "wait") || ascii_ieq(name, "sleep")) return RD_AI_WAIT;
+    if (ascii_ieq(name, "find_image")) return RD_AI_FIND_IMAGE;
+    if (ascii_ieq(name, "ocr")) return RD_AI_OCR;
+    if (ascii_ieq(name, "ui_tree") || ascii_ieq(name, "ui_elements")) return RD_AI_UI_TREE;
+    return RD_AI_UNKNOWN;
 }
 
 /* Case-insensitive whole-word search (word = run of [A-Za-z_]). */
@@ -231,46 +334,41 @@ static int has_word_ci(const char *s, const char *needle) {
  * ========================================================================== */
 
 static rd_ai_action detect_action(const char *json) {
-    /* Whole-word scan works on both bare payloads and tool-call payloads
-     * ("tool":"move_mouse", ...): the name appears inside the string. */
-    if (has_word_ci(json, "view_screen"))
-        return RD_AI_VIEW_SCREEN;
-    if (has_word_ci(json, "move_mouse") || has_word_ci(json, "mousemove"))
-        return RD_AI_MOVE_MOUSE;
-    if (has_word_ci(json, "click"))
-        return RD_AI_CLICK;
-    if (has_word_ci(json, "type_text") || has_word_ci(json, "type"))
-        return RD_AI_TYPE_TEXT;
-    if (has_word_ci(json, "press_key") || has_word_ci(json, "key"))
-        return RD_AI_PRESS_KEY;
-    if (has_word_ci(json, "open_app") || has_word_ci(json, "open"))
-        return RD_AI_OPEN_APP;
-    if (has_word_ci(json, "get_windows"))
-        return RD_AI_GET_WINDOWS;
-    if (has_word_ci(json, "get_processes"))
-        return RD_AI_GET_PROCESSES;
-    if (has_word_ci(json, "execute_command") || has_word_ci(json, "shell"))
-        return RD_AI_EXECUTE_COMMAND;
-    if (has_word_ci(json, "read_file"))
-        return RD_AI_READ_FILE;
-    if (has_word_ci(json, "write_file"))
-        return RD_AI_WRITE_FILE;
-    if (has_word_ci(json, "list_dir"))
-        return RD_AI_LIST_DIR;
-    if (has_word_ci(json, "screenshot"))
-        return RD_AI_SCREENSHOT;
-    if (has_word_ci(json, "get_clipboard"))
-        return RD_AI_GET_CLIPBOARD;
-    if (has_word_ci(json, "set_clipboard") || has_word_ci(json, "copy"))
-        return RD_AI_SET_CLIPBOARD;
-    if (has_word_ci(json, "wait") || has_word_ci(json, "sleep"))
-        return RD_AI_WAIT;
-    if (has_word_ci(json, "find_image"))
-        return RD_AI_FIND_IMAGE;
-    if (has_word_ci(json, "ocr"))
-        return RD_AI_OCR;
-    if (has_word_ci(json, "ui_tree") || has_word_ci(json, "ui_elements"))
-        return RD_AI_UI_TREE;
+    /* Explicit action/tool fields are authoritative: never guess an action
+     * from words inside the argument payload. Top-level wins over nested. */
+    static const char *explicit_keys[] = { "action", "tool", "tool_name", "name", "function" };
+    for (size_t i = 0; i < sizeof(explicit_keys) / sizeof(explicit_keys[0]); i++) {
+        const char *val = NULL;
+        if (json_find_key_value(json, explicit_keys[i], &val)) {
+            char name[128];
+            if (json_parse_string_value(val, name, sizeof(name)) && name[0]) {
+                return action_from_name(name);
+            }
+        }
+    }
+    for (size_t i = 0; i < sizeof(explicit_keys) / sizeof(explicit_keys[0]); i++) {
+        const char *val = NULL;
+        if (json_find_key_value_any(json, explicit_keys[i], &val)) {
+            char name[128];
+            if (json_parse_string_value(val, name, sizeof(name)) && name[0]) {
+                return action_from_name(name);
+            }
+        }
+    }
+
+    /* Fallback for bare command forms without an explicit action key. */
+    static const char *fallback_names[] = {
+        "view_screen", "move_mouse", "mousemove", "click", "type_text", "type",
+        "press_key", "key", "open_app", "open", "get_windows", "get_processes",
+        "execute_command", "shell", "read_file", "write_file", "list_dir",
+        "screenshot", "get_clipboard", "set_clipboard", "copy", "wait", "sleep",
+        "find_image", "ocr", "ui_tree", "ui_elements"
+    };
+    for (size_t i = 0; i < sizeof(fallback_names) / sizeof(fallback_names[0]); i++) {
+        if (has_word_ci(json, fallback_names[i])) {
+            return action_from_name(fallback_names[i]);
+        }
+    }
     return RD_AI_UNKNOWN;
 }
 

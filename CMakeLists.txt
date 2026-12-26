@@ -59,4 +59,11 @@ target_link_libraries(rd-host PRIVATE rd_core)
 add_executable(rd-client src/client_main.c)
 target_link_libraries(rd-client PRIVATE rd_core)
 
+include(CTest)
+if (BUILD_TESTING)
+    add_executable(rd_tests tests/test_core.c)
+    target_link_libraries(rd_tests PRIVATE rd_core)
+    add_test(NAME rd_core_tests COMMAND rd_tests)
+endif()
+
 install(TARGETS rd-host rd-client RUNTIME DESTINATION bin)

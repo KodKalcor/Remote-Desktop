@@ -462,9 +462,6 @@ int rd_input_key_combo(rd_input_injector *inj, const rd_key_code *keys, size_t c
     if (!inj || !keys || count == 0) return -1;
 
     /* Press/release keys in order (modifiers first for down, reverse for up) */
-    size_t start = down ? 0 : count - 1;
-    int step = down ? 1 : -1;
-
     for (size_t i = 0; i < count; i++) {
         size_t idx = down ? i : (count - 1 - i);
         if (rd_input_key(inj, keys[idx], down) != 0) return -1;

@@ -19,6 +19,85 @@
 /* For Argon2id - using mbedTLS PBKDF2 as fallback */
 #include <mbedtls/pkcs5.h>
 
+typedef struct rd_pbkdf2_parts {
+    unsigned int iterations;
+    unsigned char salt[32];
+    size_t salt_len;
+    unsigned char hash[64];
+    size_t hash_len;
+} rd_pbkdf2_parts;
+
+/* Parse "$pbkdf2-sha256$<iterations>$<salt_b64>$<hash_b64>" */
+static int parse_pbkdf2_hash(const char *hash, rd_pbkdf2_parts *parts) {
+    if (!hash || !parts) return -1;
+    memset(parts, 0, sizeof(*parts));
+    if (strncmp(hash, "$pbkdf2-sha256$", 15) != 0) return -1;
+
+    const char *p = hash + 15;
+    char *endptr = NULL;
+    long iterations = strtol(p, &endptr, 10);
+    if (endptr == p || *endptr != '$' || iterations <= 0 || iterations > 10000000) return -1;
+    p = endptr + 1;
+
+    const char *salt_b64 = p;
+    p = strchr(p, '$');
+    if (!p || p == salt_b64) return -1;
+    size_t salt_b64_len = (size_t)(p - salt_b64);
+    p++;
+
+    const char *hash_b64 = p;
+    size_t hash_b64_len = strlen(hash_b64);
+    if (hash_b64_len == 0) return -1;
+
+    if (mbedtls_base64_decode(parts->salt, sizeof(parts->salt), &parts->salt_len,
+                              (const unsigned char *)salt_b64, salt_b64_len) != 0) {
+        return -1;
+    }
+    if (mbedtls_base64_decode(parts->hash, sizeof(parts->hash), &parts->hash_len,
+                              (const unsigned char *)hash_b64, hash_b64_len) != 0) {
+        return -1;
+    }
+    if (parts->salt_len == 0 || parts->hash_len == 0) return -1;
+    parts->iterations = (unsigned int)iterations;
+    return 0;
+}
+
+static int compute_hmac_sha256(const unsigned char *key, size_t key_len,
+                              const unsigned char *data, size_t data_len,
+                              unsigned char out[32]) {
+    mbedtls_md_context_t md_ctx;
+    mbedtls_md_init(&md_ctx);
+    const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!info || mbedtls_md_setup(&md_ctx, info, 1) != 0) {
+        mbedtls_md_free(&md_ctx);
+        return -1;
+    }
+    int ret = mbedtls_md_hmac_starts(&md_ctx, key, key_len);
+    if (ret == 0) ret = mbedtls_md_hmac_update(&md_ctx, data, data_len);
+    if (ret == 0) ret = mbedtls_md_hmac_finish(&md_ctx, out);
+    mbedtls_md_free(&md_ctx);
+    return ret == 0 ? 0 : -1;
+}
+
+static uint32_t read_be32(const unsigned char *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void write_be32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+/* Constant-time comparison */
+static int constant_time_equal(const unsigned char *a, const unsigned char *b, size_t len) {
+    unsigned char diff = 0;
+    for (size_t i = 0; i < len; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 /* Simple random bytes for nonce/challenge */
 static int generate_random_bytes(void *buf, size_t len) {
     mbedtls_entropy_context entropy;
@@ -78,9 +157,16 @@ int rd_auth_init(rd_auth_ctx *ctx, rd_auth_method method, const void *config) {
     switch (method) {
         case RD_AUTH_PASSWORD: {
             const rd_auth_password_config *pc = (const rd_auth_password_config *)config;
-            if (pc && pc->password_hash) {
+            if (pc && pc->password_hash && pc->password_hash[0]) {
+                /* Server: store the PBKDF2 hash string */
                 ctx->method_data = strdup(pc->password_hash);
                 ctx->method_data_len = strlen(pc->password_hash);
+                ctx->password_is_plaintext = 0;
+            } else if (pc && pc->password) {
+                /* Client: keep password for deriving the challenge-response key */
+                ctx->method_data = strdup(pc->password);
+                ctx->method_data_len = strlen(pc->password);
+                ctx->password_is_plaintext = 1;
             }
             break;
         }
@@ -154,52 +240,20 @@ int rd_auth_hash_password(const char *password, char **hash_out, char **salt_out
 }
 
 int rd_auth_verify_password(const char *password, const char *hash, const char *salt) {
-    /* Parse hash format: $pbkdf2-sha256$iterations$salt$hash */
-    if (!hash || !salt || !password) return -1;
+    (void)salt;
+    if (!password || !hash) return -1;
 
-    if (strncmp(hash, "$pbkdf2-sha256$", 15) != 0) return -1;
+    rd_pbkdf2_parts parts;
+    if (parse_pbkdf2_hash(hash, &parts) != 0 || parts.hash_len != 32) return -1;
 
-    const char *p = hash + 15;
-    char *endptr;
-    long iterations = strtol(p, &endptr, 10);
-    if (endptr == p || *endptr != '$') return -1;
-    p = endptr + 1;
-
-    const char *salt_b64 = p;
-    p = strchr(p, '$');
-    if (!p) return -1;
-    size_t salt_b64_len = p - salt_b64;
-    p++;
-
-    const char *hash_b64 = p;
-
-    /* Decode salt */
-    unsigned char salt_bin[16];
-    size_t salt_len;
-    if (mbedtls_base64_decode(salt_bin, sizeof(salt_bin), &salt_len,
-                              (const unsigned char *)salt_b64, salt_b64_len) != 0) return -1;
-
-    /* Decode expected hash */
-    unsigned char expected_hash[32];
-    size_t hash_len;
-    if (mbedtls_base64_decode(expected_hash, sizeof(expected_hash), &hash_len,
-                              (const unsigned char *)hash_b64, strlen(hash_b64)) != 0) return -1;
-
-    /* Compute hash */
     unsigned char computed_hash[32];
     int ret = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                          (const unsigned char *)password, strlen(password),
-                                         salt_bin, salt_len,
-                                         (unsigned int)iterations, sizeof(computed_hash), computed_hash);
+                                         parts.salt, parts.salt_len,
+                                         parts.iterations, sizeof(computed_hash), computed_hash);
     if (ret != 0) return -1;
 
-    /* Constant-time comparison */
-    unsigned char diff = 0;
-    for (size_t i = 0; i < hash_len; i++) {
-        diff |= computed_hash[i] ^ expected_hash[i];
-    }
-
-    return diff == 0 ? 0 : -1;
+    return constant_time_equal(computed_hash, parts.hash, parts.hash_len) ? 0 : -1;
 }
 
 /* Key pair generation */
@@ -248,7 +302,6 @@ cleanup:
 int rd_auth_compute_session_token(const rd_auth_ctx *ctx, char *token_out, size_t token_size) {
     if (!ctx || !token_out || token_size < 65) return -1;
 
-    unsigned char prk[32];
     unsigned char okm[32];
     const char *info = "RemoteDesktop-SessionToken";
 
@@ -302,6 +355,24 @@ rd_auth_result rd_auth_server_process(rd_auth_ctx *ctx, const void *payload, uin
             memcpy(ctx->challenge, challenge, sizeof(challenge));
             ctx->has_challenge = 1;
 
+            if (ctx->method == RD_AUTH_PASSWORD) {
+                rd_pbkdf2_parts parts;
+                if (parse_pbkdf2_hash((const char *)ctx->method_data, &parts) != 0 ||
+                    parts.salt_len > 255) {
+                    return RD_AUTH_FAILED;
+                }
+                /* CHALLENGE payload: iterations(4 BE) + salt_len(1) + salt + challenge(32) */
+                unsigned char body[5 + 32 + 255];
+                write_be32(body, parts.iterations);
+                body[4] = (unsigned char)parts.salt_len;
+                memcpy(body + 5, parts.salt, parts.salt_len);
+                memcpy(body + 5 + parts.salt_len, challenge, sizeof(challenge));
+                uint32_t body_len = 5 + (uint32_t)parts.salt_len + 32;
+                return auth_msg_serialize(RD_AUTH_MSG_CHALLENGE, body, body_len,
+                                          response, response_size) == 0
+                       ? RD_AUTH_PENDING : RD_AUTH_FAILED;
+            }
+
             return auth_msg_serialize(RD_AUTH_MSG_CHALLENGE, challenge, sizeof(challenge),
                                       response, response_size) == 0 ? RD_AUTH_PENDING : RD_AUTH_FAILED;
         }
@@ -309,24 +380,30 @@ rd_auth_result rd_auth_server_process(rd_auth_ctx *ctx, const void *payload, uin
         case RD_AUTH_MSG_RESPONSE: {
             /* Client response to challenge */
             if (ctx->method == RD_AUTH_PASSWORD) {
-                /* Verify password using challenge-response */
-                const char *client_response = (const char *)msg_payload;
-                const char *stored_hash = (const char *)ctx->method_data;
+                /* Client sends HMAC-SHA256(PBKDF2(password, salt), challenge) */
+                if (!ctx->method_data) return RD_AUTH_FAILED;
+                rd_pbkdf2_parts parts;
+                if (parse_pbkdf2_hash((const char *)ctx->method_data, &parts) != 0) {
+                    return RD_AUTH_FAILED;
+                }
 
-                /* For password auth, the client sends HMAC(challenge, password_hash) */
-                /* We verify by computing the same */
                 unsigned char expected[32];
-                mbedtls_md_context_t md_ctx;
-                mbedtls_md_init(&md_ctx);
-                mbedtls_md_setup(&md_ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
-                mbedtls_md_hmac_starts(&md_ctx, (const unsigned char *)stored_hash, strlen(stored_hash));
-                mbedtls_md_hmac_update(&md_ctx, ctx->challenge, sizeof(ctx->challenge));
-                mbedtls_md_hmac_finish(&md_ctx, expected);
-                mbedtls_md_free(&md_ctx);
+                if (compute_hmac_sha256(parts.hash, parts.hash_len,
+                                       ctx->challenge, sizeof(ctx->challenge), expected) != 0) {
+                    return RD_AUTH_FAILED;
+                }
 
-                if (msg_payload_len == 32 && memcmp(expected, msg_payload, 32) == 0) {
+                if (msg_payload_len == 32 &&
+                    constant_time_equal(expected, (const unsigned char *)msg_payload, 32)) {
                     ctx->authenticated = 1;
-                    rd_auth_compute_session_token(ctx, ctx->session_token = malloc(65), 65);
+                    free(ctx->session_token);
+                    ctx->session_token = malloc(65);
+                    if (!ctx->session_token ||
+                        rd_auth_compute_session_token(ctx, ctx->session_token, 65) != 0) {
+                        free(ctx->session_token);
+                        ctx->session_token = NULL;
+                        return RD_AUTH_FAILED;
+                    }
                     return auth_msg_serialize(RD_AUTH_MSG_SUCCESS, ctx->session_token, 64,
                                               response, response_size) == 0 ? RD_AUTH_SUCCESS : RD_AUTH_FAILED;
                 }
@@ -388,26 +465,58 @@ rd_auth_result rd_auth_client_process(rd_auth_ctx *ctx, const void *payload, uin
 
     switch (msg_type) {
         case RD_AUTH_MSG_CHALLENGE: {
+            if (ctx->method == RD_AUTH_PASSWORD) {
+                /* Payload: iterations(4 BE) + salt_len(1) + salt + challenge(32) */
+                if (msg_payload_len < 5) return RD_AUTH_FAILED;
+                const unsigned char *body = (const unsigned char *)msg_payload;
+                uint32_t iterations = read_be32(body);
+                size_t salt_len = body[4];
+                if (iterations == 0 || salt_len == 0 || salt_len > 64 ||
+                    msg_payload_len != 5 + salt_len + 32) {
+                    return RD_AUTH_FAILED;
+                }
+                const unsigned char *salt = body + 5;
+                const unsigned char *challenge = body + 5 + salt_len;
+                memcpy(ctx->challenge, challenge, 32);
+                ctx->has_challenge = 1;
+
+                unsigned char key[64];
+                size_t key_len = 0;
+                if (ctx->password_is_plaintext) {
+                    if (!ctx->method_data) return RD_AUTH_FAILED;
+                    if (mbedtls_pkcs5_pbkdf2_hmac_ext(
+                            MBEDTLS_MD_SHA256,
+                            (const unsigned char *)ctx->method_data,
+                            strlen((const char *)ctx->method_data),
+                            salt, salt_len, iterations, 32, key) != 0) {
+                        return RD_AUTH_FAILED;
+                    }
+                    key_len = 32;
+                } else {
+                    rd_pbkdf2_parts parts;
+                    if (!ctx->method_data ||
+                        parse_pbkdf2_hash((const char *)ctx->method_data, &parts) != 0 ||
+                        parts.hash_len > sizeof(key)) {
+                        return RD_AUTH_FAILED;
+                    }
+                    memcpy(key, parts.hash, parts.hash_len);
+                    key_len = parts.hash_len;
+                }
+
+                unsigned char hmac[32];
+                if (compute_hmac_sha256(key, key_len, challenge, 32, hmac) != 0) {
+                    return RD_AUTH_FAILED;
+                }
+                return auth_msg_serialize(RD_AUTH_MSG_RESPONSE, hmac, sizeof(hmac),
+                                          response, response_size) == 0 ? RD_AUTH_PENDING : RD_AUTH_FAILED;
+            }
+
             /* Store challenge */
             if (msg_payload_len > sizeof(ctx->challenge)) return RD_AUTH_FAILED;
             memcpy(ctx->challenge, msg_payload, msg_payload_len);
             ctx->has_challenge = 1;
 
-            if (ctx->method == RD_AUTH_PASSWORD) {
-                /* Compute HMAC(challenge, password_hash) */
-                const char *password_hash = (const char *)ctx->method_data;
-                unsigned char hmac[32];
-                mbedtls_md_context_t md_ctx;
-                mbedtls_md_init(&md_ctx);
-                mbedtls_md_setup(&md_ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
-                mbedtls_md_hmac_starts(&md_ctx, (const unsigned char *)password_hash, strlen(password_hash));
-                mbedtls_md_hmac_update(&md_ctx, ctx->challenge, msg_payload_len);
-                mbedtls_md_hmac_finish(&md_ctx, hmac);
-                mbedtls_md_free(&md_ctx);
-
-                return auth_msg_serialize(RD_AUTH_MSG_RESPONSE, hmac, sizeof(hmac),
-                                          response, response_size) == 0 ? RD_AUTH_PENDING : RD_AUTH_FAILED;
-            } else if (ctx->method == RD_AUTH_KEY_PAIR) {
+            if (ctx->method == RD_AUTH_KEY_PAIR) {
                 /* Sign challenge with private key */
                 mbedtls_pk_context pk;
                 mbedtls_pk_init(&pk);

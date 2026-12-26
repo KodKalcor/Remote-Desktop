@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include <time.h>
 
 /* Internal transport structure */
@@ -60,7 +61,6 @@ static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config);
 static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config);
 static void tls_free(rd_tls_ctx *tls);
 static int tls_handshake(rd_connection *conn);
-static int tls_send(rd_tls_ctx *tls, const void *data, size_t len);
 static int tls_recv(rd_tls_ctx *tls, void *data, size_t len);
 static int tls_pending(rd_tls_ctx *tls);
 
@@ -289,22 +289,84 @@ static int tls_handshake(rd_connection *conn) {
     }
 }
 
-static int tls_send(rd_tls_ctx *tls, const void *data, size_t len) {
-    if (!tls || !tls->handshake_done) return -1;
-    int ret = mbedtls_ssl_write(&tls->ssl, (const unsigned char *)data, len);
-    if (ret <= 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
-        char buf[256];
-        mbedtls_strerror(ret, buf, sizeof(buf));
-        fprintf(stderr, "TLS write failed: %s\n", buf);
+/* Wait until a socket is readable (for_write == 0) or writable (for_write != 0). */
+static int socket_wait_ready(rd_socket_t sock, int for_write, int timeout_ms) {
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(sock, &fds);
+
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    int ret = select((int)sock + 1,
+                     for_write ? NULL : &fds,
+                     for_write ? &fds : NULL,
+                     NULL, &tv);
+    if (ret < 0) {
+#ifdef _WIN32
+        return WSAGetLastError() == WSAEINTR ? 0 : -1;
+#else
+        return errno == EINTR ? 0 : -1;
+#endif
+    }
+    return ret;
+}
+
+/* Block (with a timeout) until all bytes are handed to the socket/TLS layer. */
+static int connection_send_all(rd_connection *conn, const void *data, size_t len) {
+    const unsigned char *p = (const unsigned char *)data;
+    size_t sent = 0;
+
+    while (sent < len) {
+        if (conn->tls && conn->tls->handshake_done) {
+            int ret = mbedtls_ssl_write(&conn->tls->ssl, p + sent, len - sent);
+            if (ret > 0) {
+                sent += (size_t)ret;
+                continue;
+            }
+            if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                if (socket_wait_ready(conn->socket, ret == MBEDTLS_ERR_SSL_WANT_WRITE, 5000) <= 0) {
+                    return -1;
+                }
+                continue;
+            }
+            char buf[256];
+            mbedtls_strerror(ret, buf, sizeof(buf));
+            fprintf(stderr, "TLS write failed: %s\n", buf);
+            return -1;
+        }
+
+        int ret = send(conn->socket, (const char *)(p + sent), (int)(len - sent), 0);
+        if (ret > 0) {
+            sent += (size_t)ret;
+            continue;
+        }
+        if (ret == RD_SOCKET_ERROR) {
+#ifdef _WIN32
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK) {
+#else
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#endif
+                if (socket_wait_ready(conn->socket, 1, 5000) <= 0) {
+                    return -1;
+                }
+                continue;
+            }
+        }
         return -1;
     }
-    return ret > 0 ? ret : 0;
+    return 0;
 }
 
 static int tls_recv(rd_tls_ctx *tls, void *data, size_t len) {
     if (!tls || !tls->handshake_done) return -1;
     int ret = mbedtls_ssl_read(&tls->ssl, (unsigned char *)data, len);
-    if (ret < 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+    if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        return -2; /* No complete TLS record yet; caller should wait */
+    }
+    if (ret < 0) {
         if (ret != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
             char buf[256];
             mbedtls_strerror(ret, buf, sizeof(buf));
@@ -312,7 +374,7 @@ static int tls_recv(rd_tls_ctx *tls, void *data, size_t len) {
         }
         return -1;
     }
-    return ret > 0 ? ret : 0;
+    return ret > 0 ? ret : -1;
 }
 
 static int tls_pending(rd_tls_ctx *tls) {
@@ -449,7 +511,7 @@ static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls) {
 
     conn->socket = sock;
     conn->tls = tls;
-    conn->state = RD_CONN_HANDSHAKE;
+    conn->state = tls ? RD_CONN_HANDSHAKE : RD_CONN_CONNECTED;
     conn->recv_buffer_capacity = 16384;
     conn->recv_buffer = malloc(conn->recv_buffer_capacity);
     conn->next_message_id = 1;
@@ -487,54 +549,50 @@ static int connection_do_handshake(rd_connection *conn) {
 static int connection_process_messages(rd_connection *conn) {
     if (!conn || conn->state != RD_CONN_CONNECTED) return 0;
 
-    /* Try to receive data */
+    size_t space = conn->recv_buffer_capacity - conn->recv_buffer_size;
+    if (space == 0) return -1;
     int bytes_read = 0;
-    if (conn->tls && conn->tls->handshake_done) {
-        /* Check if there's pending TLS data */
+
+    if (conn->tls) {
+        if (!conn->tls->handshake_done) return 0;
+
         if (tls_pending(conn->tls) > 0) {
             bytes_read = tls_recv(conn->tls,
-                conn->recv_buffer + conn->recv_buffer_size,
-                conn->recv_buffer_capacity - conn->recv_buffer_size);
+                conn->recv_buffer + conn->recv_buffer_size, space);
         } else {
-            /* Try to read more from socket */
-            fd_set read_fds;
-            FD_ZERO(&read_fds);
-            FD_SET(conn->socket, &read_fds);
-            struct timeval tv = {0, 0};
-            if (select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv) > 0) {
-                bytes_read = tls_recv(conn->tls,
-                    conn->recv_buffer + conn->recv_buffer_size,
-                    conn->recv_buffer_capacity - conn->recv_buffer_size);
-            }
+            int ready = socket_wait_ready(conn->socket, 0, 0);
+            if (ready < 0) return -1;
+            if (ready == 0) return 0; /* No data available yet */
+            bytes_read = tls_recv(conn->tls,
+                conn->recv_buffer + conn->recv_buffer_size, space);
+        }
+
+        if (bytes_read == -2) {
+            return 0; /* Non-blocking TLS read needs more socket data */
+        }
+        if (bytes_read <= 0) {
+            return -1; /* Peer closed or TLS error */
         }
     } else {
-        /* Plain socket read */
-        fd_set read_fds;
-        FD_ZERO(&read_fds);
-        FD_SET(conn->socket, &read_fds);
-        struct timeval tv = {0, 0};
-        if (select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv) > 0) {
-            bytes_read = recv(conn->socket,
-                (char *)conn->recv_buffer + conn->recv_buffer_size,
-                (int)(conn->recv_buffer_capacity - conn->recv_buffer_size), 0);
-        }
-    }
+        int ready = socket_wait_ready(conn->socket, 0, 0);
+        if (ready < 0) return -1;
+        if (ready == 0) return 0; /* No data available yet */
 
-    if (bytes_read <= 0) {
+        bytes_read = recv(conn->socket,
+            (char *)conn->recv_buffer + conn->recv_buffer_size, (int)space, 0);
+        if (bytes_read == 0) return -1; /* Peer closed */
         if (bytes_read < 0) {
-            /* Check if it's a temporary error */
 #ifdef _WIN32
             int err = WSAGetLastError();
             if (err == WSAEWOULDBLOCK) return 0;
 #else
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
 #endif
+            return -1;
         }
-        /* Connection closed or error */
-        return -1;
     }
 
-    conn->recv_buffer_size += bytes_read;
+    conn->recv_buffer_size += (size_t)bytes_read;
 
     /* Process complete messages */
     while (conn->recv_buffer_size >= sizeof(rd_message_header)) {
@@ -545,13 +603,20 @@ static int connection_process_messages(rd_connection *conn) {
         header.version = ntohs(header.version);
 
         if (header.version != RD_PROTOCOL_VERSION ||
-            header.payload_size > RD_MAX_PAYLOAD ||
-            header.payload_size > conn->recv_buffer_capacity) {
+            header.payload_size > RD_MAX_PAYLOAD) {
             fprintf(stderr, "Invalid message header\n");
             return -1;
         }
 
-        if (conn->recv_buffer_size < sizeof(rd_message_header) + header.payload_size) {
+        size_t total_size = sizeof(rd_message_header) + header.payload_size;
+        if (total_size > conn->recv_buffer_capacity) {
+            uint8_t *grown = realloc(conn->recv_buffer, total_size);
+            if (!grown) return -1;
+            conn->recv_buffer = grown;
+            conn->recv_buffer_capacity = total_size;
+        }
+
+        if (conn->recv_buffer_size < total_size) {
             break; /* Need more data */
         }
 
@@ -563,7 +628,7 @@ static int connection_process_messages(rd_connection *conn) {
         }
 
         /* Move remaining data to front */
-        size_t msg_size = sizeof(rd_message_header) + header.payload_size;
+        size_t msg_size = total_size;
         memmove(conn->recv_buffer, conn->recv_buffer + msg_size,
                 conn->recv_buffer_size - msg_size);
         conn->recv_buffer_size -= msg_size;
@@ -582,7 +647,9 @@ rd_server *rd_server_create(const rd_transport_config *config) {
     if (!server) return NULL;
 
     server->config = *config;
-    server->max_connections = 1024;
+    /* The select()-based loop uses fd_set, which can hold at most FD_SETSIZE sockets;
+     * reserve one slot for the listening socket. */
+    server->max_connections = FD_SETSIZE - 1;
     server->connections = calloc(server->max_connections, sizeof(rd_connection));
     if (!server->connections) {
         free(server);
@@ -654,37 +721,58 @@ int rd_server_run(rd_server *server) {
         /* Accept new connections */
         if (FD_ISSET(server->listen_socket, &read_fds)) {
             rd_socket_t client_sock;
-            if (socket_accept(server->listen_socket, &client_sock) == 0) {
+            while (socket_accept(server->listen_socket, &client_sock) == 0) {
                 socket_set_nonblocking(client_sock);
 
-                /* Create TLS context */
-                rd_tls_ctx *tls = calloc(1, sizeof(rd_tls_ctx));
-                if (tls && tls_init_server(tls, &server->config) == 0) {
-                    rd_connection *conn = connection_create(client_sock, tls);
-                    if (conn) {
-                        conn->user_data = server->config.user_data;
-                        conn->on_message = server->config.on_message;
-                        conn->callback_user_data = server->config.user_data;
-                        if (server->connection_count < server->max_connections) {
-                            server->connections[server->connection_count++] = *conn;
-                            free(conn);
-                            if (server->config.on_connect) {
-                                server->config.on_connect(&server->connections[server->connection_count - 1], server->config.user_data);
-                            }
-                        } else {
-                            connection_destroy(conn);
-                            socket_close(client_sock);
-                            tls_free(tls);
-                            free(tls);
-                        }
-                    } else {
-                        socket_close(client_sock);
+                rd_tls_ctx *tls = NULL;
+                int tls_ok = 1;
+                if (server->config.use_tls) {
+                    tls = calloc(1, sizeof(rd_tls_ctx));
+                    if (!tls) {
+                        tls_ok = 0;
+                    } else if (tls_init_server(tls, &server->config) != 0) {
+                        tls_free(tls);
+                        free(tls);
+                        tls = NULL;
+                        tls_ok = 0;
+                    }
+                }
+
+                if (!tls_ok) {
+                    socket_close(client_sock);
+                    continue;
+                }
+
+                rd_connection *conn = connection_create(client_sock, tls);
+                if (!conn) {
+                    socket_close(client_sock);
+                    if (tls) {
                         tls_free(tls);
                         free(tls);
                     }
-                } else {
-                    socket_close(client_sock);
-                    if (tls) free(tls);
+                    continue;
+                }
+
+                conn->user_data = server->config.user_data;
+                conn->on_message = server->config.on_message;
+                conn->callback_user_data = server->config.user_data;
+
+                if (server->connection_count >= server->max_connections) {
+                    connection_destroy(conn);
+                    continue;
+                }
+
+                size_t idx = server->connection_count++;
+                server->connections[idx] = *conn;
+                free(conn);
+                rd_connection *stored = &server->connections[idx];
+
+                if (!tls) {
+                    /* Plaintext connections are immediately usable */
+                    rd_connection_send(stored, RD_MSG_HELLO, NULL, 0);
+                    if (server->config.on_connect) {
+                        server->config.on_connect(stored, server->config.user_data);
+                    }
                 }
             }
         }
@@ -705,7 +793,7 @@ int rd_server_run(rd_server *server) {
                 if (ret < 0) {
                     disconnected = 1;
                 } else if (ret == 0) {
-                    /* Handshake complete: send HELLO and mark connected */
+                    /* Handshake complete: send HELLO and announce connection */
                     conn->state = RD_CONN_CONNECTED;
                     rd_connection_send(conn, RD_MSG_HELLO, NULL, 0);
                     if (server->config.on_connect) {
@@ -752,52 +840,63 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
 
     socket_set_nonblocking(sock);
 
-    rd_tls_ctx *tls = calloc(1, sizeof(rd_tls_ctx));
-    if (!tls || tls_init_client(tls, config) != 0) {
-        socket_close(sock);
-        if (tls) free(tls);
-        return NULL;
+    rd_tls_ctx *tls = NULL;
+    if (config->use_tls) {
+        tls = calloc(1, sizeof(rd_tls_ctx));
+        if (!tls || tls_init_client(tls, config) != 0) {
+            socket_close(sock);
+            if (tls) {
+                tls_free(tls);
+                free(tls);
+            }
+            return NULL;
+        }
     }
 
     rd_connection *conn = connection_create(sock, tls);
     if (!conn) {
         socket_close(sock);
-        tls_free(tls);
-        free(tls);
+        if (tls) {
+            tls_free(tls);
+            free(tls);
+        }
         return NULL;
     }
 
     conn->user_data = config->user_data;
     conn->on_message = config->on_message;
     conn->callback_user_data = config->user_data;
-    conn->state = RD_CONN_HANDSHAKE;
 
-    /* Start handshake */
-    int ret = connection_do_handshake(conn);
-    if (ret < 0) {
-        rd_connection_free(conn);
-        return NULL;
-    }
-
-    /* Wait for handshake to complete (with timeout) */
-    int attempts = 50; /* 5 seconds max */
-    while (attempts-- > 0 && conn->state == RD_CONN_HANDSHAKE) {
-        ret = connection_do_handshake(conn);
+    if (tls) {
+        /* Start handshake */
+        int ret = connection_do_handshake(conn);
         if (ret < 0) {
             rd_connection_free(conn);
             return NULL;
         }
-        if (ret == 0) break;
-#ifdef _WIN32
-        Sleep(100);
-#else
-        usleep(100000);
-#endif
-    }
 
-    if (conn->state != RD_CONN_CONNECTED) {
-        rd_connection_free(conn);
-        return NULL;
+        /* Wait for handshake to complete (with timeout) */
+        int attempts = 50; /* 5 seconds max */
+        while (attempts-- > 0 && conn->state == RD_CONN_HANDSHAKE) {
+            ret = connection_do_handshake(conn);
+            if (ret < 0) {
+                rd_connection_free(conn);
+                return NULL;
+            }
+            if (ret == 0) break;
+#ifdef _WIN32
+            Sleep(100);
+#else
+            usleep(100000);
+#endif
+        }
+
+        if (conn->state != RD_CONN_CONNECTED) {
+            rd_connection_free(conn);
+            return NULL;
+        }
+    } else {
+        conn->state = RD_CONN_CONNECTED;
     }
 
     if (config->on_connect) {
@@ -809,16 +908,13 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
 
 int rd_connection_send(rd_connection *conn, rd_message_type type, const void *payload, uint32_t size) {
     if (!conn || conn->state != RD_CONN_CONNECTED) return -1;
+    if (size > 0 && !payload) return -1;
+    if (conn->tls && !conn->tls->handshake_done) return -1;
 
     rd_message_header header = {htonl(size), htons((uint16_t)type), htons(RD_PROTOCOL_VERSION)};
 
-    if (conn->tls && conn->tls->handshake_done) {
-        if (tls_send(conn->tls, &header, sizeof(header)) != sizeof(header)) return -1;
-        if (size && tls_send(conn->tls, payload, size) != (int)size) return -1;
-    } else {
-        if (send(conn->socket, (const char *)&header, sizeof(header), 0) != sizeof(header)) return -1;
-        if (size && send(conn->socket, (const char *)payload, (int)size, 0) != (int)size) return -1;
-    }
+    if (connection_send_all(conn, &header, sizeof(header)) != 0) return -1;
+    if (size > 0 && connection_send_all(conn, payload, size) != 0) return -1;
 
     return 0;
 }
@@ -826,18 +922,11 @@ int rd_connection_send(rd_connection *conn, rd_message_type type, const void *pa
 int rd_connection_poll(rd_connection *conn, int timeout_ms) {
     if (!conn) return -1;
 
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(conn->socket, &read_fds);
-
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-
-    int ret = select((int)conn->socket + 1, &read_fds, NULL, NULL, &tv);
-    if (ret <= 0) return ret;
-
     if (conn->state == RD_CONN_HANDSHAKE) {
+        int ready = socket_wait_ready(conn->socket, 0, timeout_ms);
+        if (ready < 0) return -1;
+        if (ready == 0) return 0;
+
         int hs_ret = connection_do_handshake(conn);
         if (hs_ret < 0) return -1;
         if (hs_ret == 0) {
@@ -846,6 +935,16 @@ int rd_connection_poll(rd_connection *conn, int timeout_ms) {
         return 1;
     }
 
+    if (conn->state != RD_CONN_CONNECTED) return -1;
+
+    /* TLS may already hold decrypted application bytes from a previous read. */
+    if (conn->tls && tls_pending(conn->tls) > 0) {
+        return connection_process_messages(conn);
+    }
+
+    int ready = socket_wait_ready(conn->socket, 0, timeout_ms);
+    if (ready < 0) return -1;
+    if (ready == 0) return 0;
     return connection_process_messages(conn);
 }
 
@@ -886,6 +985,7 @@ static void transport_call_on_connect(rd_connection *conn, void *user_data) {
 
 static void transport_call_on_disconnect(rd_connection *conn, void *user_data) {
     rd_transport *t = (rd_transport *)user_data;
+    if (t && t->router) rd_router_remove_connection(t->router, conn);
     if (t && t->config.on_disconnect) t->config.on_disconnect(conn, t->config.user_data);
 }
 

@@ -185,6 +185,7 @@ int rd_ui_run(rd_ui *ui) {
 
     ShowWindow(ui->hwnd, SW_SHOW);
     UpdateWindow(ui->hwnd);
+    SetTimer(ui->hwnd, 1, 20, NULL);
 
     MSG msg;
     while (ui->running && GetMessage(&msg, NULL, 0, 0)) {
@@ -192,6 +193,7 @@ int rd_ui_run(rd_ui *ui) {
         DispatchMessage(&msg);
     }
 
+    KillTimer(ui->hwnd, 1);
     return 0;
 }
 
@@ -366,8 +368,16 @@ static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_DESTROY: {
+            KillTimer(hwnd, 1);
             ui->running = 0;
             PostQuitMessage(0);
+            return 0;
+        }
+
+        case WM_TIMER: {
+            if (wparam == 1 && ui && ui->callbacks.on_tick) {
+                ui->callbacks.on_tick(ui->callbacks.user_data);
+            }
             return 0;
         }
 

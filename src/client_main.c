@@ -18,10 +18,12 @@ static rd_ui *g_ui = NULL;
 static rd_auth_ctx *g_auth_ctx = NULL;
 static rd_router g_router;
 static int g_router_ready = 0;
+static int g_auth_failed = 0;
 static char g_current_host[256] = {0};
 static uint16_t g_current_port = DEFAULT_PORT;
 
 static void release_connection(void) {
+    g_auth_failed = 0;
     if (g_transport) {
         rd_transport_destroy(g_transport);
         g_transport = NULL;
@@ -55,24 +57,11 @@ static int on_client_message(rd_connection *conn, const rd_message_header *heade
         case RD_MSG_HELLO: {
             /* Server greeted us: start the challenge-response auth flow. */
             if (!g_auth_ctx) {
-                char *hash = NULL, *salt = NULL;
-                if (rd_auth_hash_password("password123", &hash, &salt) != 0 || !hash) {
-                    free(hash);
-                    free(salt);
-                    if (g_ui) rd_ui_set_state(g_ui, RD_UI_STATE_ERROR, "Password hash failed");
-                    return -1;
-                }
                 g_auth_ctx = calloc(1, sizeof(rd_auth_ctx));
-                if (!g_auth_ctx) {
-                    free(hash);
-                    free(salt);
-                    return -1;
-                }
+                if (!g_auth_ctx) return -1;
                 rd_auth_password_config auth_config = {0};
-                auth_config.password_hash = hash;
+                auth_config.password = "password123";
                 rd_auth_init(g_auth_ctx, RD_AUTH_PASSWORD, &auth_config);
-                free(hash);
-                free(salt);
             }
 
             void *out = NULL;
@@ -93,8 +82,10 @@ static int on_client_message(rd_connection *conn, const rd_message_header *heade
                     rd_connection_send(conn, RD_MSG_AUTH, response, response_size);
                     free(response);
                 } else if (result == RD_AUTH_SUCCESS) {
+                    conn->authenticated = 1;
                     if (g_ui) rd_ui_set_state(g_ui, RD_UI_STATE_CONNECTED, "Connected");
                 } else if (result != RD_AUTH_PENDING) {
+                    g_auth_failed = 1;
                     if (g_ui) rd_ui_set_state(g_ui, RD_UI_STATE_ERROR, "Authentication failed");
                 }
                 if (result != RD_AUTH_PENDING && response) free(response);
@@ -243,7 +234,25 @@ static void on_ui_status_change(rd_ui_state state, const char *message, void *us
     printf("UI Status: %d - %s\n", state, message ? message : "");
 }
 
+/* Pump incoming transport messages from the UI thread timer. */
+static void on_ui_tick(void *user_data) {
+    (void)user_data;
+    if (!g_connection) return;
+
+    int rc = rd_connection_poll(g_connection, 0);
+    if (rc < 0) {
+        if (g_ui) rd_ui_set_state(g_ui, RD_UI_STATE_ERROR, "Connection lost");
+        release_connection();
+        return;
+    }
+    if (g_auth_failed) {
+        release_connection();
+    }
+}
+
 int main(int argc, char *argv[]) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
     printf("Remote Desktop Client - C11\n");
     printf("============================\n");
 
@@ -280,6 +289,7 @@ int main(int argc, char *argv[]) {
     ui_callbacks.on_disconnect = on_ui_disconnect;
     ui_callbacks.on_input = on_ui_input;
     ui_callbacks.on_status_change = on_ui_status_change;
+    ui_callbacks.on_tick = on_ui_tick;
 
     g_ui = rd_ui_create(&ui_config, &ui_callbacks);
     if (!g_ui) {

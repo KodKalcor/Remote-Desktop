@@ -62,6 +62,8 @@ static int host_on_auth(rd_connection *conn, const rd_message_header *header,
         free(response);
     }
     if (result == RD_AUTH_SUCCESS) {
+        conn->authenticated = 1;
+        if (conn->router) rd_router_track_connection(conn->router, conn);
         printf("Client authenticated successfully\n");
     } else if (result == RD_AUTH_FAILED) {
         printf("Client authentication failed\n");
@@ -135,11 +137,6 @@ static void host_on_connect(rd_connection *conn, void *user_data) {
 static void host_on_disconnect(rd_connection *conn, void *user_data) {
     (void)user_data;
     printf("Client disconnected: %s\n", rd_transport_get_peer_addr(conn));
-    if (g_auth_ctx) {
-        rd_auth_cleanup(g_auth_ctx);
-        free(g_auth_ctx);
-        g_auth_ctx = NULL;
-    }
 }
 
 static void host_on_error(rd_connection *conn, int error_code, void *user_data) {
@@ -213,10 +210,39 @@ static void cleanup_server_components(void) {
     }
 }
 
+static int ensure_server_cert(const char *cert_file, const char *key_file) {
+    FILE *cert = fopen(cert_file, "rb");
+    if (cert) { fclose(cert); cert = NULL; }
+    FILE *key = fopen(key_file, "rb");
+    if (key) { fclose(key); key = NULL; }
+
+    if (cert || key) {
+        if (!cert && !key) return 0;
+        fprintf(stderr, "TLS configuration incomplete: both %s and %s are required\n",
+                cert_file, key_file);
+        return -1;
+    }
+
+    printf("Generating self-signed TLS certificate (%s, %s)...\n", cert_file, key_file);
+    fflush(stdout);
+    if (rd_generate_self_signed_cert(cert_file, key_file, "RemoteDesktop") != 0) {
+        fprintf(stderr, "Failed to generate self-signed certificate\n");
+        return -1;
+    }
+    return 0;
+}
+
 static int run_server(int port) {
+    if (init_server_components() != 0) {
+        return 1;
+    }
+
     rd_router_config router_config = {0};
+    router_config.auth_ctx = g_auth_ctx;
+    router_config.require_auth = 1;
     if (rd_router_init(&g_router, &router_config) != 0) {
         fprintf(stderr, "Failed to initialize router\n");
+        cleanup_server_components();
         return 1;
     }
     rd_router_register_handler(&g_router, RD_MSG_HELLO, host_on_hello);
@@ -224,7 +250,10 @@ static int run_server(int port) {
     rd_router_register_handler(&g_router, RD_MSG_INPUT, host_on_input);
     rd_router_register_handler(&g_router, RD_MSG_AI_COMMAND, host_on_ai_command);
 
-    if (init_server_components() != 0) {
+    static const char *cert_file = "server.crt";
+    static const char *key_file = "server.key";
+    if (ensure_server_cert(cert_file, key_file) != 0) {
+        cleanup_server_components();
         rd_router_cleanup(&g_router);
         return 1;
     }
@@ -234,8 +263,8 @@ static int run_server(int port) {
     config.port = (uint16_t)port;
     config.is_server = 1;
     config.use_tls = 1;
-    config.cert_file = "server.crt";
-    config.key_file = "server.key";
+    config.cert_file = cert_file;
+    config.key_file = key_file;
     config.on_connect = host_on_connect;
     config.on_disconnect = host_on_disconnect;
     config.on_error = host_on_error;
@@ -307,6 +336,8 @@ static int preview_loop(void) {
 }
 
 int main(int argc, char *argv[]) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
     /* Running under the Service Control Manager blocks here until stop. */
     rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
     if (rd_service_run(argc, argv, service_main) == 0) {

@@ -3,22 +3,23 @@
 #include <string.h>
 #include <stdio.h>
 
-/* Global connection list for broadcast (simplified) */
-static rd_connection *g_connections[1024];
-static size_t g_connection_count = 0;
-
-static void connection_list_add(rd_connection *conn) {
-    if (g_connection_count < 1024) {
-        g_connections[g_connection_count++] = conn;
+int rd_router_track_connection(rd_router *router, rd_connection *conn) {
+    if (!router || !conn) return -1;
+    for (size_t i = 0; i < router->connection_count; i++) {
+        if (router->connections[i] == conn) return 0;
     }
+    if (router->connection_count >= RD_ROUTER_MAX_CONNECTIONS) return -1;
+    router->connections[router->connection_count++] = conn;
+    return 0;
 }
 
-static void connection_list_remove(rd_connection *conn) {
-    for (size_t i = 0; i < g_connection_count; i++) {
-        if (g_connections[i] == conn) {
-            g_connections[i] = g_connections[g_connection_count - 1];
-            g_connection_count--;
-            break;
+void rd_router_remove_connection(rd_router *router, rd_connection *conn) {
+    if (!router || !conn) return;
+    for (size_t i = 0; i < router->connection_count; i++) {
+        if (router->connections[i] == conn) {
+            router->connections[i] = router->connections[router->connection_count - 1];
+            router->connection_count--;
+            return;
         }
     }
 }
@@ -42,6 +43,8 @@ int rd_router_init(rd_router *router, const rd_router_config *config) {
 void rd_router_cleanup(rd_router *router) {
     if (!router) return;
     router->pending_auth = NULL;
+    router->connection_count = 0;
+    memset(router->connections, 0, sizeof(router->connections));
 }
 
 int rd_router_register_handler(rd_router *router, rd_message_type type, rd_message_handler_fn handler) {
@@ -55,11 +58,19 @@ int rd_router_process_message(rd_router *router, rd_connection *conn,
     if (!router || !conn || !header) return -1;
 
     rd_message_type type = (rd_message_type)header->type;
+    if (header->type >= 256) {
+        const char *err = "Unknown message type";
+        rd_router_send(router, conn, RD_MSG_ERROR, err, (uint32_t)strlen(err) + 1);
+        return -1;
+    }
+
+    /* Bind router/auth context to connection for handler use */
+    conn->router = router;
+    conn->auth_ctx = router->config.auth_ctx;
 
     /* Check authentication requirement */
     if (router->config.require_auth && type != RD_MSG_HELLO && type != RD_MSG_AUTH) {
-        rd_auth_ctx *auth = (rd_auth_ctx *)conn->user_data;
-        if (!auth || !auth->authenticated) {
+        if (!conn->authenticated) {
             /* Send error: authentication required */
             const char *err = "Authentication required";
             rd_router_send(router, conn, RD_MSG_ERROR, err, (uint32_t)strlen(err) + 1);
@@ -89,10 +100,10 @@ int rd_router_send(rd_router *router, rd_connection *conn, rd_message_type type,
 
 int rd_router_broadcast(rd_router *router, rd_message_type type,
                          const void *payload, uint32_t size) {
-    (void)router;
+    if (!router) return -1;
     int errors = 0;
-    for (size_t i = 0; i < g_connection_count; i++) {
-        rd_connection *conn = g_connections[i];
+    for (size_t i = 0; i < router->connection_count; i++) {
+        rd_connection *conn = router->connections[i];
         if (conn && conn->state == RD_CONN_CONNECTED) {
             if (rd_connection_send(conn, type, payload, size) != 0) {
                 errors++;
@@ -117,15 +128,14 @@ int rd_handler_hello(rd_connection *conn, const rd_message_header *header,
 /* Default handler: AUTH */
 int rd_handler_auth(rd_connection *conn, const rd_message_header *header,
                      const void *payload, void *user_data) {
-    (void)header; (void)user_data;
+    (void)user_data;
 
-    rd_router *router = (rd_router *)user_data;
-    if (!router || !router->config.auth_ctx) {
+    rd_auth_ctx *auth = conn ? (rd_auth_ctx *)conn->auth_ctx : NULL;
+    if (!auth) {
         printf("[ROUTER] AUTH received but no auth context configured\n");
-        return rd_connection_send(conn, RD_MSG_ERROR, "Auth not configured", 18);
+        return rd_connection_send(conn, RD_MSG_ERROR, "Auth not configured", 19);
     }
 
-    rd_auth_ctx *auth = router->config.auth_ctx;
     void *response = NULL;
     uint32_t response_size = 0;
 
@@ -140,8 +150,8 @@ int rd_handler_auth(rd_connection *conn, const rd_message_header *header,
     switch (result) {
         case RD_AUTH_SUCCESS:
             printf("[ROUTER] Authentication successful\n");
-            conn->user_data = auth;  /* Store auth context on connection */
-            connection_list_add(conn);
+            conn->authenticated = 1;
+            rd_router_track_connection(conn->router, conn);
             break;
         case RD_AUTH_PENDING:
             printf("[ROUTER] Authentication pending\n");
