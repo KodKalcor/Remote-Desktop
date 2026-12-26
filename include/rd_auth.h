@@ -25,8 +25,10 @@ typedef enum rd_auth_result {
 /* Authentication context */
 typedef struct rd_auth_ctx {
     rd_auth_method method;
-    void *method_data;
+    void *method_data;          /* For password auth: password hash */
     size_t method_data_len;
+    unsigned char challenge[32]; /* Server-side challenge */
+    int has_challenge;
     int authenticated;
     char *peer_id;
     char *session_token;

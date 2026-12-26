@@ -14,6 +14,7 @@
 #include <mbedtls/ecdh.h>
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/error.h>
+#include <mbedtls/base64.h>
 
 /* For Argon2id - using mbedTLS PBKDF2 as fallback */
 #include <mbedtls/pkcs5.h>
@@ -69,6 +70,7 @@ int rd_auth_init(rd_auth_ctx *ctx, rd_auth_method method, const void *config) {
     ctx->method = method;
     ctx->authenticated = 0;
     ctx->session_id = 0;
+    ctx->has_challenge = 0;
 
     /* Generate session ID */
     generate_random_bytes(&ctx->session_id, sizeof(ctx->session_id));
@@ -125,7 +127,7 @@ int rd_auth_hash_password(const char *password, char **hash_out, char **salt_out
 
     if ((ret = generate_random_bytes(salt, sizeof(salt))) != 0) return ret;
 
-    ret = mbedtls_pkcs5_pbkdf2_hmac(MBEDTLS_MD_SHA256,
+    ret = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                      (const unsigned char *)password, strlen(password),
                                      salt, sizeof(salt),
                                      100000,  /* iterations */
@@ -185,10 +187,10 @@ int rd_auth_verify_password(const char *password, const char *hash, const char *
 
     /* Compute hash */
     unsigned char computed_hash[32];
-    int ret = mbedtls_pkcs5_pbkdf2_hmac(MBEDTLS_MD_SHA256,
+    int ret = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                          (const unsigned char *)password, strlen(password),
                                          salt_bin, salt_len,
-                                         (int)iterations, sizeof(computed_hash), computed_hash);
+                                         (unsigned int)iterations, sizeof(computed_hash), computed_hash);
     if (ret != 0) return -1;
 
     /* Constant-time comparison */
@@ -258,7 +260,7 @@ int rd_auth_compute_session_token(const rd_auth_ctx *ctx, char *token_out, size_
         memcpy(ikm + 8, ctx->method_data, copy_len);
     }
 
-    int ret = mbedtls_hkdf(MBEDTLS_MD_SHA256,
+    int ret = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
                            NULL, 0,  /* no salt */
                            ikm, sizeof(ikm),
                            (const unsigned char *)info, strlen(info),
@@ -297,11 +299,8 @@ rd_auth_result rd_auth_server_process(rd_auth_ctx *ctx, const void *payload, uin
             }
 
             /* Store challenge for verification */
-            free(ctx->method_data);
-            ctx->method_data = malloc(sizeof(challenge));
-            if (!ctx->method_data) return RD_AUTH_FAILED;
-            memcpy(ctx->method_data, challenge, sizeof(challenge));
-            ctx->method_data_len = sizeof(challenge);
+            memcpy(ctx->challenge, challenge, sizeof(challenge));
+            ctx->has_challenge = 1;
 
             return auth_msg_serialize(RD_AUTH_MSG_CHALLENGE, challenge, sizeof(challenge),
                                       response, response_size) == 0 ? RD_AUTH_PENDING : RD_AUTH_FAILED;
@@ -321,7 +320,7 @@ rd_auth_result rd_auth_server_process(rd_auth_ctx *ctx, const void *payload, uin
                 mbedtls_md_init(&md_ctx);
                 mbedtls_md_setup(&md_ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
                 mbedtls_md_hmac_starts(&md_ctx, (const unsigned char *)stored_hash, strlen(stored_hash));
-                mbedtls_md_hmac_update(&md_ctx, ctx->method_data, ctx->method_data_len);
+                mbedtls_md_hmac_update(&md_ctx, ctx->challenge, sizeof(ctx->challenge));
                 mbedtls_md_hmac_finish(&md_ctx, expected);
                 mbedtls_md_free(&md_ctx);
 
@@ -390,21 +389,19 @@ rd_auth_result rd_auth_client_process(rd_auth_ctx *ctx, const void *payload, uin
     switch (msg_type) {
         case RD_AUTH_MSG_CHALLENGE: {
             /* Store challenge */
-            free(ctx->method_data);
-            ctx->method_data = malloc(msg_payload_len);
-            if (!ctx->method_data) return RD_AUTH_FAILED;
-            memcpy(ctx->method_data, msg_payload, msg_payload_len);
-            ctx->method_data_len = msg_payload_len;
+            if (msg_payload_len > sizeof(ctx->challenge)) return RD_AUTH_FAILED;
+            memcpy(ctx->challenge, msg_payload, msg_payload_len);
+            ctx->has_challenge = 1;
 
             if (ctx->method == RD_AUTH_PASSWORD) {
                 /* Compute HMAC(challenge, password_hash) */
-                const char *password_hash = ctx->method_data;  /* Actually stored in config */
+                const char *password_hash = (const char *)ctx->method_data;
                 unsigned char hmac[32];
                 mbedtls_md_context_t md_ctx;
                 mbedtls_md_init(&md_ctx);
                 mbedtls_md_setup(&md_ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
                 mbedtls_md_hmac_starts(&md_ctx, (const unsigned char *)password_hash, strlen(password_hash));
-                mbedtls_md_hmac_update(&md_ctx, msg_payload, msg_payload_len);
+                mbedtls_md_hmac_update(&md_ctx, ctx->challenge, msg_payload_len);
                 mbedtls_md_hmac_finish(&md_ctx, hmac);
                 mbedtls_md_free(&md_ctx);
 

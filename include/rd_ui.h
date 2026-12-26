@@ -12,6 +12,8 @@
 
 #include "rd_screen.h"
 #include "rd_transport.h"
+#include "rd_auth.h"
+#include "rd_input.h"
 #include "rd_encode.h"
 
 /* UI message types */

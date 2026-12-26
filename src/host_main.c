@@ -13,313 +13,318 @@
 #include <string.h>
 #include <signal.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #define DEFAULT_PORT 21117
 #define SERVICE_NAME "RemoteDesktopHost"
 #define DISPLAY_NAME "Remote Desktop Host Service"
 
 /* Global state */
 static rd_transport *g_transport = NULL;
-static rd_router *g_router = NULL;
-static rd_screen_capture *g_capture = NULL;
+static rd_router g_router;
+static rd_auth_ctx *g_auth_ctx = NULL;
 static rd_input_injector *g_injector = NULL;
-static rd_encoder *g_encoder = NULL;
 static rd_ai_sdk *g_ai_sdk = NULL;
 static rd_ai_session *g_ai_session = NULL;
-static int g_running = 1;
-static int g_service_mode = 0;
+static volatile int g_running = 1;
 
-/* Signal handler */
 static void signal_handler(int sig) {
     (void)sig;
     g_running = 0;
     if (g_transport) rd_transport_stop(g_transport);
 }
 
-/* Service control handler */
-static void service_ctrl_handler(int ctrl_code, void *user_data) {
-    (void)user_data;
-    switch (ctrl_code) {
-        case 0:  /* Start */
-            /* Already started in service_main */
-            break;
-        case SERVICE_CONTROL_STOP:
-        case SERVICE_CONTROL_SHUTDOWN:
-            g_running = 0;
-            if (g_transport) rd_transport_stop(g_transport);
-            break;
-    }
-}
+/* ---------------------------------------------------------------------------
+ * Server message handlers
+ * ------------------------------------------------------------------------- */
 
-/* Connection callback */
-static void on_client_connected(rd_connection *conn, void *user_data) {
-    (void)user_data;
-    printf("Client connected: %s\n", rd_transport_get_peer_addr(conn));
-    
-    /* Start screen capture and encoding for this connection */
-    if (g_capture && g_encoder) {
-        rd_frame_info info;
-        size_t buffer_size = 1920 * 1080 * 4;
-        uint8_t *buffer = malloc(buffer_size);
-        
-        while (g_running && rd_connection_is_alive(conn)) {
-            int ret = rd_screen_capture_frame(g_capture, &info, buffer, buffer_size);
-            if (ret == 0) {
-                rd_encoded_packet *packet = rd_encoder_encode(g_encoder, buffer, info.width, info.height, info.stride);
-                if (packet) {
-                    rd_message msg = {0};
-                    msg.type = RD_MSG_SCREEN_FRAME;
-                    msg.payload = packet->data;
-                    msg.payload_size = packet->size;
-                    rd_connection_send(conn, &msg);
-                    rd_encoder_packet_free(packet);
-                }
-            }
-            
-            /* Control frame rate */
-            Sleep(1000 / 30);  /* 30 FPS */
-        }
-        
-        free(buffer);
-    }
-}
-
-static void on_client_disconnected(rd_connection *conn, void *user_data) {
-    (void)conn; (void)user_data;
-    printf("Client disconnected\n");
-}
-
-static void on_client_message(rd_connection *conn, const rd_message *msg, void *user_data) {
-    (void)user_data;
-    
-    switch (msg->type) {
-        case RD_MSG_INPUT: {
-            /* Forward input to injector */
-            if (g_injector && msg->payload_size >= sizeof(rd_input_event)) {
-                rd_input_event *event = (rd_input_event *)msg->payload;
-                rd_input_inject(g_injector, event);
-            }
-            break;
-        }
-        case RD_MSG_AI_COMMAND: {
-            /* Handle AI command: natural language -> tool calls -> execute */
-            if (g_ai_sdk && g_ai_session) {
-                const char *text = (const char *)msg->payload;
-                rd_ai_nl_result nl = {0};
-                if (rd_ai_sdk_parse_natural_language(g_ai_sdk, text, &nl) == 0 && nl.tool_count > 0) {
-                    /* Execute each parsed tool call and build a combined response */
-                    size_t cap = 4096;
-                    char *combined = malloc(cap);
-                    size_t used = 0;
-                    used += (size_t)snprintf(combined + used, cap - used, "{\"results\":[");
-
-                    for (int i = 0; i < nl.tool_count; i++) {
-                        rd_ai_tool_result result = {0};
-                        rd_ai_sdk_execute_tool(g_ai_sdk, &nl.calls[i], &result);
-
-                        const char *payload = result.result ? result.result : "{}";
-                        int n = snprintf(combined + used, cap - used, "%s%s",
-                                         i ? "," : "", payload);
-                        if (n > 0 && used + (size_t)n < cap) used += (size_t)n;
-
-                        if (result.result) free(result.result);
-                        if (result.error) free(result.error);
-                    }
-
-                    used += (size_t)snprintf(combined + used, cap - used, "]}");
-
-                    rd_message resp = {0};
-                    resp.type = RD_MSG_AI_RESPONSE;
-                    resp.payload = combined;
-                    resp.payload_size = strlen(combined);
-                    rd_connection_send(conn, &resp);
-
-                    free(combined);
-                } else {
-                    /* Unable to parse: report back */
-                    const char *err = nl.explanation ? nl.explanation : "Could not parse AI command";
-                    rd_message resp = {0};
-                    resp.type = RD_MSG_AI_RESPONSE;
-                    resp.payload = (void *)err;
-                    resp.payload_size = strlen(err);
-                    rd_connection_send(conn, &resp);
-                }
-                rd_ai_nl_result_free(&nl);
-            }
-            break;
-        }
-        case RD_MSG_CLIPBOARD: {
-            /* Handle clipboard sync */
-            break;
-        }
-        case RD_MSG_FILE_TRANSFER: {
-            /* Handle file transfer */
-            break;
-        }
-    }
-}
-
-/* Generate ID */
-static void generate_id(char *buf, size_t size) {
-    static const char chars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-    LARGE_INTEGER freq, counter;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&counter);
-    srand((unsigned int)(counter.QuadPart ^ (counter.QuadPart >> 32)));
-    
-    for (size_t i = 0; i < size - 1; i++) {
-        buf[i] = chars[rand() % (sizeof(chars) - 1)];
-    }
-    buf[size - 1] = '\0';
-}
-
-/* Initialize components */
-static int init_components(void) {
-    /* Create screen capture */
-    rd_screen_config screen_config = {0};
-    rd_screen_config_default(&screen_config);
-    screen_config.use_dxgi = 1;
-    screen_config.capture_cursor = 1;
-    screen_config.target_fps = 30;
-    g_capture = rd_screen_create(&screen_config);
-    if (!g_capture) {
-        fprintf(stderr, "Failed to create screen capture\n");
-        return -1;
-    }
-    
-    /* Create input injector */
-    rd_input_config input_config = {0};
-    rd_input_config_default(&input_config);
-    input_config.enable_mouse = 1;
-    input_config.enable_keyboard = 1;
-    input_config.enable_touch = 0;
-    input_config.absolute_mouse = 1;
-    g_injector = rd_input_create(&input_config);
-    if (!g_injector) {
-        fprintf(stderr, "Failed to create input injector\n");
-        return -1;
-    }
-    
-    /* Create encoder */
-    rd_encoder_config encoder_config = {0};
-    rd_encoder_config_default(&encoder_config);
-    encoder_config.width = 1920;
-    encoder_config.height = 1080;
-    encoder_config.fps = 30;
-    encoder_config.bitrate = 5000000;
-    encoder_config.preset = RD_ENC_PRESET_ULTRAFAST;
-    encoder_config.profile = RD_ENC_PROFILE_BASELINE;
-    encoder_config.tune = RD_ENC_TUNE_ZEROLATENCY;
-    encoder_config.keyframe_interval = 30;
-    g_encoder = rd_encoder_create(&encoder_config);
-    if (!g_encoder) {
-        fprintf(stderr, "Failed to create encoder (x264 not available?)\n");
-        /* Continue without encoder for testing */
-    }
-    
-    /* Create AI SDK */
-    rd_ai_sdk_config ai_config = {0};
-    ai_config.connection = NULL;
-    ai_config.injector = g_injector;
-    ai_config.capture = g_capture;
-    ai_config.require_confirmation = 0;
-    ai_config.max_concurrent_tools = 4;
-    g_ai_sdk = rd_ai_sdk_create(&ai_config);
-    if (!g_ai_sdk) {
-        fprintf(stderr, "Failed to create AI SDK\n");
-    }
-    
-    /* Create AI session */
-    if (g_ai_sdk) {
-        g_ai_session = rd_ai_session_create(g_ai_sdk);
-    }
-    
+static int host_on_hello(rd_connection *conn, const rd_message_header *header,
+                         const void *payload, void *user_data) {
+    (void)conn; (void)header; (void)payload; (void)user_data;
+    printf("Client HELLO received\n");
     return 0;
 }
 
-/* Cleanup components */
-static void cleanup_components(void) {
-    if (g_ai_session) rd_ai_session_destroy(g_ai_session);
-    if (g_ai_sdk) rd_ai_sdk_destroy(g_ai_sdk);
-    if (g_encoder) rd_encoder_destroy(g_encoder);
-    if (g_injector) rd_input_destroy(g_injector);
-    if (g_capture) rd_screen_destroy(g_capture);
-    if (g_router) rd_router_destroy(g_router);
-    if (g_transport) rd_transport_destroy(g_transport);
+static int host_on_auth(rd_connection *conn, const rd_message_header *header,
+                        const void *payload, void *user_data) {
+    (void)user_data;
+    if (!conn || !payload || !g_auth_ctx) return -1;
+
+    void *response = NULL;
+    uint32_t response_size = 0;
+    rd_auth_result result = rd_auth_server_process(g_auth_ctx, payload,
+                                                   header->payload_size,
+                                                   &response, &response_size);
+    if (response) {
+        rd_connection_send(conn, RD_MSG_AUTH_RESPONSE, response, response_size);
+        free(response);
+    }
+    if (result == RD_AUTH_SUCCESS) {
+        printf("Client authenticated successfully\n");
+    } else if (result == RD_AUTH_FAILED) {
+        printf("Client authentication failed\n");
+    }
+    return 0;
 }
 
-/* Service main */
-static void service_main(int argc, char *argv[]) {
-    g_service_mode = 1;
-    printf("Starting Remote Desktop Host Service...\n");
-    
-    /* Set up service control handler */
-    rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
-    
-    /* Initialize components */
-    if (init_components() != 0) {
-        fprintf(stderr, "Failed to initialize components\n");
-        rd_service_report_status(RD_SERVICE_STOPPED, 1, 0);
-        return;
+static int host_on_input(rd_connection *conn, const rd_message_header *header,
+                         const void *payload, void *user_data) {
+    (void)conn; (void)user_data;
+    if (g_injector && payload && header->payload_size >= sizeof(rd_input_event)) {
+        rd_input_inject(g_injector, (const rd_input_event *)payload);
     }
-    
-    /* Create transport server */
+    return 0;
+}
+
+static int host_on_ai_command(rd_connection *conn, const rd_message_header *header,
+                              const void *payload, void *user_data) {
+    (void)user_data;
+    if (!conn || !payload || !g_ai_sdk || !g_ai_session) return -1;
+
+    char *text = malloc((size_t)header->payload_size + 1);
+    if (!text) return -1;
+    memcpy(text, payload, header->payload_size);
+    text[header->payload_size] = '\0';
+
+    rd_ai_nl_result nl = {0};
+    int rc = rd_ai_sdk_parse_natural_language(g_ai_sdk, text, &nl);
+    free(text);
+
+    if (rc == 0 && nl.tool_count > 0) {
+        size_t cap = 4096;
+        char *combined = malloc(cap);
+        if (!combined) {
+            rd_ai_nl_result_free(&nl);
+            return -1;
+        }
+        size_t used = 0;
+        used += (size_t)snprintf(combined + used, cap - used, "{\"results\":[");
+
+        for (int i = 0; i < nl.tool_count; i++) {
+            rd_ai_tool_result result = {0};
+            rd_ai_sdk_execute_tool(g_ai_sdk, &nl.calls[i], &result);
+
+            const char *payload_json = result.result ? result.result : "{}";
+            int n = snprintf(combined + used, cap - used, "%s%s",
+                             i ? "," : "", payload_json);
+            if (n > 0 && used + (size_t)n < cap) used += (size_t)n;
+
+            if (result.result) free(result.result);
+            if (result.error) free(result.error);
+        }
+
+        used += (size_t)snprintf(combined + used, cap - used, "]}");
+        rd_connection_send(conn, RD_MSG_AI_RESPONSE, combined, (uint32_t)strlen(combined));
+        free(combined);
+    } else {
+        const char *err = nl.explanation ? nl.explanation
+                                         : "Could not parse AI command";
+        rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err));
+    }
+    rd_ai_nl_result_free(&nl);
+    return 0;
+}
+
+static void host_on_connect(rd_connection *conn, void *user_data) {
+    (void)user_data;
+    printf("Client connected: %s\n", rd_transport_get_peer_addr(conn));
+}
+
+static void host_on_disconnect(rd_connection *conn, void *user_data) {
+    (void)user_data;
+    printf("Client disconnected: %s\n", rd_transport_get_peer_addr(conn));
+    if (g_auth_ctx) {
+        rd_auth_cleanup(g_auth_ctx);
+        free(g_auth_ctx);
+        g_auth_ctx = NULL;
+    }
+}
+
+static void host_on_error(rd_connection *conn, int error_code, void *user_data) {
+    (void)conn; (void)user_data;
+    fprintf(stderr, "Transport error: %d\n", error_code);
+}
+
+/* ---------------------------------------------------------------------------
+ * Server mode
+ * ------------------------------------------------------------------------- */
+
+static int init_server_components(void) {
+    /* Authentication context for demo password "password123". */
+    char *hash = NULL, *salt = NULL;
+    if (rd_auth_hash_password("password123", &hash, &salt) != 0 || !hash) {
+        fprintf(stderr, "Failed to hash demo password\n");
+        master_hash_failed:
+        free(hash);
+        free(salt);
+        return -1;
+    }
+
+    g_auth_ctx = calloc(1, sizeof(rd_auth_ctx));
+    if (!g_auth_ctx) goto master_hash_failed;
+    rd_auth_password_config auth_config = {0};
+    auth_config.password_hash = hash;
+    rd_auth_init(g_auth_ctx, RD_AUTH_PASSWORD, &auth_config);
+    free(hash);
+    free(salt);
+
+    /* Input injector */
+    rd_input_config input_config = {0};
+    input_config.enable_mouse = 1;
+    input_config.enable_keyboard = 1;
+    input_config.enable_touch = 0;
+    input_config.coordinate_mode = 0;
+    input_config.block_input = 0;
+    g_injector = rd_input_create(&input_config);
+
+    /* AI SDK */
+    rd_ai_sdk_config ai_config = {0};
+    ai_config.connection = NULL;
+    ai_config.injector = g_injector;
+    ai_config.capture = NULL;
+    ai_config.require_confirmation = 0;
+    ai_config.max_concurrent_tools = 4;
+    g_ai_sdk = rd_ai_sdk_create(&ai_config);
+    if (g_ai_sdk) {
+        g_ai_session = rd_ai_session_create(g_ai_sdk);
+    }
+    return 0;
+}
+
+static void cleanup_server_components(void) {
+    if (g_ai_session) {
+        rd_ai_session_destroy(g_ai_session);
+        g_ai_session = NULL;
+    }
+    if (g_ai_sdk) {
+        rd_ai_sdk_destroy(g_ai_sdk);
+        g_ai_sdk = NULL;
+    }
+    if (g_injector) {
+        rd_input_destroy(g_injector);
+        g_injector = NULL;
+    }
+    if (g_auth_ctx) {
+        rd_auth_cleanup(g_auth_ctx);
+        free(g_auth_ctx);
+        g_auth_ctx = NULL;
+    }
+}
+
+static int run_server(int port) {
+    rd_router_config router_config = {0};
+    if (rd_router_init(&g_router, &router_config) != 0) {
+        fprintf(stderr, "Failed to initialize router\n");
+        return 1;
+    }
+    rd_router_register_handler(&g_router, RD_MSG_HELLO, host_on_hello);
+    rd_router_register_handler(&g_router, RD_MSG_AUTH, host_on_auth);
+    rd_router_register_handler(&g_router, RD_MSG_INPUT, host_on_input);
+    rd_router_register_handler(&g_router, RD_MSG_AI_COMMAND, host_on_ai_command);
+
+    if (init_server_components() != 0) {
+        rd_router_cleanup(&g_router);
+        return 1;
+    }
+
     rd_transport_config config = {0};
     rd_transport_config_default(&config);
-    config.port = DEFAULT_PORT;
+    config.port = (uint16_t)port;
     config.is_server = 1;
     config.use_tls = 1;
     config.cert_file = "server.crt";
     config.key_file = "server.key";
-    
+    config.on_connect = host_on_connect;
+    config.on_disconnect = host_on_disconnect;
+    config.on_error = host_on_error;
+
     g_transport = rd_transport_create(&config);
     if (!g_transport) {
-        fprintf(stderr, "Failed to create transport\n");
-        cleanup_components();
-        rd_service_report_status(RD_SERVICE_STOPPED, 1, 0);
-        return;
+        fprintf(stderr, "Failed to create server transport\n");
+        cleanup_server_components();
+        rd_router_cleanup(&g_router);
+        return 1;
     }
-    
-    /* Set up router */
-    g_router = rd_router_create();
-    rd_router_set_callbacks(g_router, on_client_connected, on_client_disconnected, on_client_message, NULL);
-    
-    /* Start transport */
-    if (rd_transport_start(g_transport, g_router) != 0) {
-        fprintf(stderr, "Failed to start transport\n");
-        cleanup_components();
-        rd_service_report_status(RD_SERVICE_STOPPED, 1, 0);
-        return;
-    }
-    
-    printf("Host service running on port %d\n", DEFAULT_PORT);
-    rd_service_report_status(RD_SERVICE_RUNNING, 0, 0);
-    
-    /* Main loop */
-    while (g_running) {
-        Sleep(1000);
-    }
-    
-    /* Cleanup */
-    cleanup_components();
-    rd_service_report_status(RD_SERVICE_STOPPED, 0, 0);
-    printf("Host service stopped\n");
+
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    g_running = 1;
+
+    printf("Host running on port %d. Press Ctrl+C to stop.\n", port);
+    fflush(stdout);
+
+    rd_transport_start(g_transport, &g_router);
+    rd_transport_destroy(g_transport);
+    g_transport = NULL;
+    cleanup_server_components();
+    rd_router_cleanup(&g_router);
+    printf("Host stopped\n");
+    return 0;
 }
 
-/* Console main */
-static int console_main(int argc, char *argv[]) {
+/* ---------------------------------------------------------------------------
+ * Service mode
+ * ------------------------------------------------------------------------- */
+
+static void service_ctrl_handler(int ctrl_code, void *user_data) {
+    (void)user_data;
+    if (ctrl_code == 0) {
+        run_server(DEFAULT_PORT);
+    } else if (ctrl_code == SERVICE_CONTROL_STOP || ctrl_code == SERVICE_CONTROL_SHUTDOWN) {
+        g_running = 0;
+        if (g_transport) rd_transport_stop(g_transport);
+    }
+}
+
+static void service_main(int argc, char *argv[]) {
+    (void)argc; (void)argv;
+    rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
+}
+
+/* ---------------------------------------------------------------------------
+ * Console mode
+ * ------------------------------------------------------------------------- */
+
+static int preview_loop(void) {
     printf("Remote Desktop Host - C11\n");
-    printf("==========================\n");
-    
-    /* Parse arguments */
+    printf("Status: ready; transport and screen capture are next modules.\n");
+
+    char line[1024];
+    while (fgets(line, sizeof(line), stdin)) {
+        rd_ai_command command;
+        char result[768];
+        if (rd_ai_parse(line, &command) == 0) {
+            rd_ai_execute_preview(&command, result, sizeof(result));
+        } else {
+            snprintf(result, sizeof(result), "ERROR: unsupported AI command");
+        }
+        puts(result);
+        fflush(stdout);
+    }
+    return 0;
+}
+
+int main(int argc, char *argv[]) {
+    /* Running under the Service Control Manager blocks here until stop. */
+    rd_service_set_ctrl_handler(SERVICE_NAME, service_ctrl_handler, NULL);
+    if (rd_service_run(argc, argv, service_main) == 0) {
+        return 0;
+    }
+
     int port = DEFAULT_PORT;
+    int server_mode = 0;
     int install_service = 0;
     int uninstall_service = 0;
     int start_service = 0;
     int stop_service = 0;
-    
+
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--server") == 0) {
+            server_mode = 1;
         } else if (strcmp(argv[i], "--install") == 0) {
             install_service = 1;
         } else if (strcmp(argv[i], "--uninstall") == 0) {
@@ -331,102 +336,45 @@ static int console_main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--help") == 0) {
             printf("Usage: %s [options]\n", argv[0]);
             printf("Options:\n");
+            printf("  --server        Run the network host\n");
             printf("  --port N        Set listen port (default: %d)\n", DEFAULT_PORT);
             printf("  --install       Install as Windows service\n");
             printf("  --uninstall     Uninstall Windows service\n");
             printf("  --start         Start service\n");
             printf("  --stop          Stop service\n");
             printf("  --help          Show this help\n");
+            printf("Without options, reads AI commands as JSON lines from stdin.\n");
             return 0;
         }
     }
-    
-    /* Handle service operations */
+
     char exe_path[MAX_PATH];
     GetModuleFileNameA(NULL, exe_path, MAX_PATH);
-    
+
     if (install_service) {
-        int ret = rd_service_install(SERVICE_NAME, DISPLAY_NAME, 
+        int ret = rd_service_install(SERVICE_NAME, DISPLAY_NAME,
             "Remote Desktop Host Service", exe_path, "");
         printf("Service install: %s\n", ret == 0 ? "Success" : "Failed");
         return ret;
     }
-    
     if (uninstall_service) {
         int ret = rd_service_uninstall(SERVICE_NAME);
         printf("Service uninstall: %s\n", ret == 0 ? "Success" : "Failed");
         return ret;
     }
-    
     if (start_service) {
         int ret = rd_service_start(SERVICE_NAME);
         printf("Service start: %s\n", ret == 0 ? "Success" : "Failed");
         return ret;
     }
-    
     if (stop_service) {
         int ret = rd_service_stop(SERVICE_NAME);
         printf("Service stop: %s\n", ret == 0 ? "Success" : "Failed");
         return ret;
     }
-    
-    /* Set up signal handler */
-    signal(SIGINT, signal_handler);
-    signal(SIGTERM, signal_handler);
-    
-    /* Initialize components */
-    if (init_components() != 0) {
-        fprintf(stderr, "Failed to initialize components\n");
-        return 1;
-    }
-    
-    /* Create transport server */
-    rd_transport_config config = {0};
-    rd_transport_config_default(&config);
-    config.port = port;
-    config.is_server = 1;
-    config.use_tls = 1;
-    config.cert_file = "server.crt";
-    config.key_file = "server.key";
-    
-    g_transport = rd_transport_create(&config);
-    if (!g_transport) {
-        fprintf(stderr, "Failed to create transport\n");
-        cleanup_components();
-        return 1;
-    }
-    
-    /* Set up router */
-    g_router = rd_router_create();
-    rd_router_set_callbacks(g_router, on_client_connected, on_client_disconnected, on_client_message, NULL);
-    
-    /* Start transport */
-    if (rd_transport_start(g_transport, g_router) != 0) {
-        fprintf(stderr, "Failed to start transport\n");
-        cleanup_components();
-        return 1;
-    }
-    
-    printf("Host running on port %d. Press Ctrl+C to stop.\n", port);
-    
-    /* Main loop */
-    while (g_running) {
-        Sleep(1000);
-    }
-    
-    /* Cleanup */
-    cleanup_components();
-    printf("Host stopped\n");
-    return 0;
-}
 
-/* Main entry */
-int main(int argc, char *argv[]) {
-    /* Try running as service first */
-    if (rd_service_run(argc, argv, service_main) == 0) {
-        return 0;
+    if (server_mode) {
+        return run_server(port);
     }
-    
-    /* Fall back to console mode */
-    return console_main(argc, argv);
+    return preview_loop();
 }

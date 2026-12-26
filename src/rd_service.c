@@ -15,7 +15,7 @@ static struct {
 
 /* Forward declarations */
 static void WINAPI service_main(DWORD argc, LPSTR *argv);
-static void WINAPI service_ctrl_handler(DWORD ctrl_code, DWORD event_type, LPVOID event_data, LPVOID context);
+static DWORD WINAPI service_ctrl_handler(DWORD ctrl_code, DWORD event_type, LPVOID event_data, LPVOID context);
 static void report_status(DWORD state, DWORD exit_code, DWORD wait_hint);
 
 /* Install service */
@@ -54,7 +54,7 @@ int rd_service_install(const char *service_name, const char *display_name,
             { SC_ACTION_RESTART, 5000 },
             { SC_ACTION_RESTART, 10000 }
         };
-        SERVICE_FAILURE_ACTIONSA failure = { 0, 86400, NULL, 2, actions };
+        SERVICE_FAILURE_ACTIONSA failure = { 86400, NULL, NULL, 2, actions };
         ChangeServiceConfig2A(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failure);
 
         CloseServiceHandle(svc);
@@ -221,12 +221,12 @@ int rd_service_set_recovery(const char *service_name, int restart_on_failure) {
                 { SC_ACTION_RESTART, 5000 },
                 { SC_ACTION_RESTART, 10000 }
             };
-            SERVICE_FAILURE_ACTIONSA failure = { 0, 86400, NULL, 2, actions };
+            SERVICE_FAILURE_ACTIONSA failure = { 86400, NULL, NULL, 2, actions };
             if (!ChangeServiceConfig2A(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failure)) {
                 result = -1;
             }
         } else {
-            SERVICE_FAILURE_ACTIONSA failure = { 0, 0, NULL, 0, NULL };
+            SERVICE_FAILURE_ACTIONSA failure = { 0, NULL, NULL, 0, NULL };
             if (!ChangeServiceConfig2A(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failure)) {
                 result = -1;
             }
@@ -288,7 +288,8 @@ static void WINAPI service_main(DWORD argc, LPSTR *argv) {
 }
 
 /* Service control handler */
-static void WINAPI service_ctrl_handler(DWORD ctrl_code, DWORD event_type, LPVOID event_data, LPVOID context) {
+static DWORD WINAPI service_ctrl_handler(DWORD ctrl_code, DWORD event_type, LPVOID event_data, LPVOID context) {
+    (void)event_type; (void)event_data; (void)context;
     switch (ctrl_code) {
         case SERVICE_CONTROL_STOP:
         case SERVICE_CONTROL_SHUTDOWN:
@@ -319,6 +320,7 @@ static void WINAPI service_ctrl_handler(DWORD ctrl_code, DWORD event_type, LPVOI
             SetServiceStatus(g_service_ctx.status_handle, &g_service_ctx.status);
             break;
     }
+    return NO_ERROR;
 }
 
 /* Report service status */

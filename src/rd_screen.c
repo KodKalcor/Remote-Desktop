@@ -1,3 +1,15 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0603
+#endif
+#ifndef WINVER
+#define WINVER 0x0603
+#endif
+#endif
+
 #include "rd_screen.h"
 #include <stdlib.h>
 #include <string.h>
@@ -5,9 +17,9 @@
 #include <time.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
 
@@ -216,7 +228,7 @@ static int dxgi_init(rd_screen_capture *capture) {
         D3D_FEATURE_LEVEL_10_0
     };
     D3D_FEATURE_LEVEL fl;
-    hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0,
+    hr = D3D11CreateDevice((IDXGIAdapter *)adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0,
                            feature_levels, ARRAYSIZE(feature_levels),
                            D3D11_SDK_VERSION, &ctx->device, &fl, &ctx->context);
     if (FAILED(hr)) {

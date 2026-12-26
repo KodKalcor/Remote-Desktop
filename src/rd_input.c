@@ -1,13 +1,17 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0603  /* Windows 8.1+ for touch injection */
+#endif
+#endif
 #include "rd_input.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0603  /* Windows 8.1+ for touch injection */
-#endif
 #include <windows.h>
 
 /* Touch injection API (Win8+) loaded dynamically so older systems still run */

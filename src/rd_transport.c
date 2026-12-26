@@ -1,15 +1,27 @@
 #include "rd_transport.h"
+#include "rd_router.h"
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
+
+/* Internal transport structure */
+struct rd_transport {
+    rd_transport_config config;
+    rd_server *server;
+    rd_connection *connection;
+    rd_router *router;
+    int is_server;
+};
 
 /* mbedTLS includes */
 #include <mbedtls/ssl.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/error.h>
-#include <mbedtls/certs.h>
 #include <mbedtls/x509_crt.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/net_sockets.h>
@@ -62,6 +74,7 @@ static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls);
 static void connection_destroy(rd_connection *conn);
 static int connection_do_handshake(rd_connection *conn);
 static int connection_process_messages(rd_connection *conn);
+void rd_server_stop(rd_server *server);
 
 int rd_transport_init(void) {
     if (g_transport_initialized) return 0;
@@ -133,7 +146,7 @@ static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config) {
 
     /* Load private key */
     if (config->key_file) {
-        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL)) != 0) {
+        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL, NULL, NULL)) != 0) {
             fprintf(stderr, "mbedtls_pk_parse_keyfile failed: %d\n", ret);
             return ret;
         }
@@ -209,7 +222,7 @@ static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config) {
     }
 
     if (config->key_file) {
-        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL)) != 0) {
+        if ((ret = mbedtls_pk_parse_keyfile(&tls->pkey, config->key_file, NULL, NULL, NULL)) != 0) {
             fprintf(stderr, "mbedtls_pk_parse_keyfile failed: %d\n", ret);
             return ret;
         }
@@ -264,7 +277,7 @@ static int tls_handshake(rd_connection *conn) {
     int ret = mbedtls_ssl_handshake(&conn->tls->ssl);
     if (ret == 0) {
         conn->tls->handshake_done = 1;
-        conn->state = RD_CONN_AUTHENTICATING;
+        conn->state = RD_CONN_CONNECTED;
         return 0;
     } else if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
         return 1; /* Need more data */
@@ -344,7 +357,11 @@ static int socket_create_server(const char *bind_addr, uint16_t port) {
 
 static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock) {
     struct sockaddr_in client_addr;
+#ifdef _WIN32
+    int addr_len = (int)sizeof(client_addr);
+#else
     socklen_t addr_len = sizeof(client_addr);
+#endif
     *client_sock = accept(listen_sock, (struct sockaddr *)&client_addr, &addr_len);
     if (*client_sock == RD_SOCKET_INVALID) {
         return -1;
@@ -409,6 +426,23 @@ static void socket_close(rd_socket_t sock) {
 }
 
 /* Connection management */
+static void connection_get_peer_addr(rd_socket_t sock, char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return;
+    buf[0] = '\0';
+    struct sockaddr_in peer;
+#ifdef _WIN32
+    int len = (int)sizeof(peer);
+#else
+    socklen_t len = sizeof(peer);
+#endif
+    if (getpeername(sock, (struct sockaddr *)&peer, &len) == 0) {
+        char ip[INET_ADDRSTRLEN] = "";
+        if (inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip))) {
+            snprintf(buf, buf_size, "%s:%u", ip, (unsigned)ntohs(peer.sin_port));
+        }
+    }
+}
+
 static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls) {
     rd_connection *conn = calloc(1, sizeof(rd_connection));
     if (!conn) return NULL;
@@ -419,6 +453,7 @@ static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls) {
     conn->recv_buffer_capacity = 16384;
     conn->recv_buffer = malloc(conn->recv_buffer_capacity);
     conn->next_message_id = 1;
+    connection_get_peer_addr(sock, conn->peer_addr, sizeof(conn->peer_addr));
 
     if (!conn->recv_buffer) {
         free(conn);
@@ -522,9 +557,9 @@ static int connection_process_messages(rd_connection *conn) {
 
         /* Call message callback */
         void *payload = conn->recv_buffer + sizeof(rd_message_header);
-        if (conn->user_data) {
-            /* We need a way to get the server config... store it in connection */
-            /* For now, we'll use a simple approach */
+        int dispatch_ret = 0;
+        if (conn->on_message) {
+            dispatch_ret = conn->on_message(conn, &header, payload, conn->callback_user_data);
         }
 
         /* Move remaining data to front */
@@ -532,6 +567,8 @@ static int connection_process_messages(rd_connection *conn) {
         memmove(conn->recv_buffer, conn->recv_buffer + msg_size,
                 conn->recv_buffer_size - msg_size);
         conn->recv_buffer_size -= msg_size;
+
+        if (dispatch_ret < 0) return -1;
     }
 
     return 0;
@@ -626,6 +663,8 @@ int rd_server_run(rd_server *server) {
                     rd_connection *conn = connection_create(client_sock, tls);
                     if (conn) {
                         conn->user_data = server->config.user_data;
+                        conn->on_message = server->config.on_message;
+                        conn->callback_user_data = server->config.user_data;
                         if (server->connection_count < server->max_connections) {
                             server->connections[server->connection_count++] = *conn;
                             free(conn);
@@ -666,11 +705,9 @@ int rd_server_run(rd_server *server) {
                 if (ret < 0) {
                     disconnected = 1;
                 } else if (ret == 0) {
-                    /* Handshake complete, move to auth */
-                    conn->state = RD_CONN_AUTHENTICATING;
-                    /* Send HELLO message */
-                    rd_send_message(conn->socket, RD_MSG_HELLO, NULL, 0);
+                    /* Handshake complete: send HELLO and mark connected */
                     conn->state = RD_CONN_CONNECTED;
+                    rd_connection_send(conn, RD_MSG_HELLO, NULL, 0);
                     if (server->config.on_connect) {
                         server->config.on_connect(conn, server->config.user_data);
                     }
@@ -731,6 +768,8 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
     }
 
     conn->user_data = config->user_data;
+    conn->on_message = config->on_message;
+    conn->callback_user_data = config->user_data;
     conn->state = RD_CONN_HANDSHAKE;
 
     /* Start handshake */
@@ -834,6 +873,123 @@ void *rd_connection_get_user_data(const rd_connection *conn) {
 
 rd_connection_state rd_connection_get_state(const rd_connection *conn) {
     return conn ? conn->state : RD_CONN_DISCONNECTED;
+}
+
+/* ============================================================================
+ * High-level transport API (see rd_transport.h)
+ * ========================================================================== */
+
+static void transport_call_on_connect(rd_connection *conn, void *user_data) {
+    rd_transport *t = (rd_transport *)user_data;
+    if (t && t->config.on_connect) t->config.on_connect(conn, t->config.user_data);
+}
+
+static void transport_call_on_disconnect(rd_connection *conn, void *user_data) {
+    rd_transport *t = (rd_transport *)user_data;
+    if (t && t->config.on_disconnect) t->config.on_disconnect(conn, t->config.user_data);
+}
+
+static void transport_call_on_error(rd_connection *conn, int error_code, void *user_data) {
+    rd_transport *t = (rd_transport *)user_data;
+    if (t && t->config.on_error) t->config.on_error(conn, error_code, t->config.user_data);
+}
+
+static int transport_call_on_message(rd_connection *conn, const rd_message_header *header,
+                                     const void *payload, void *user_data) {
+    rd_transport *t = (rd_transport *)user_data;
+    if (!t) return -1;
+    if (t->router) {
+        return rd_router_process_message(t->router, conn, header, payload);
+    }
+    if (t->config.on_message) {
+        return t->config.on_message(conn, header, payload, t->config.user_data);
+    }
+    return 0;
+}
+
+void rd_transport_config_default(rd_transport_config *config) {
+    if (!config) return;
+    memset(config, 0, sizeof(*config));
+    config->port = 21117;
+    config->use_tls = 1;
+    config->verify_peer = 0;
+    config->is_server = 0;
+}
+
+rd_transport *rd_transport_create(const rd_transport_config *config) {
+    if (!config) return NULL;
+    if (rd_transport_init() != 0) return NULL;
+
+    rd_transport *t = calloc(1, sizeof(*t));
+    if (!t) return NULL;
+
+    t->config = *config;
+    t->is_server = config->is_server;
+
+    if (config->is_server) {
+        rd_transport_config sc = *config;
+        sc.on_connect = transport_call_on_connect;
+        sc.on_disconnect = transport_call_on_disconnect;
+        sc.on_message = transport_call_on_message;
+        sc.on_error = transport_call_on_error;
+        sc.user_data = t;
+        t->server = rd_server_create(&sc);
+        if (!t->server) {
+            free(t);
+            return NULL;
+        }
+    }
+
+    return t;
+}
+
+void rd_transport_destroy(rd_transport *transport) {
+    if (!transport) return;
+    if (transport->connection) {
+        rd_connection_free(transport->connection);
+        transport->connection = NULL;
+    }
+    if (transport->server) {
+        rd_server_destroy(transport->server);
+        transport->server = NULL;
+    }
+    free(transport);
+}
+
+int rd_transport_start(rd_transport *transport, rd_router *router) {
+    if (!transport) return -1;
+    transport->router = router;
+
+    if (transport->is_server) {
+        if (!transport->server) return -1;
+        return rd_server_run(transport->server);
+    }
+
+    rd_transport_config cc = transport->config;
+    cc.on_connect = transport_call_on_connect;
+    cc.on_disconnect = transport_call_on_disconnect;
+    cc.on_message = transport_call_on_message;
+    cc.on_error = transport_call_on_error;
+    cc.user_data = transport;
+
+    const char *host = transport->config.bind_address ? transport->config.bind_address : "127.0.0.1";
+    transport->connection = rd_client_connect(host, transport->config.port, &cc);
+    return transport->connection ? 0 : -1;
+}
+
+void rd_transport_stop(rd_transport *transport) {
+    if (!transport) return;
+    if (transport->server) rd_server_stop(transport->server);
+    if (transport->connection) rd_connection_close(transport->connection);
+}
+
+rd_connection *rd_transport_get_connection(rd_transport *transport) {
+    return transport ? transport->connection : NULL;
+}
+
+const char *rd_transport_get_peer_addr(rd_connection *conn) {
+    if (!conn) return "";
+    return conn->peer_addr;
 }
 
 /* Generate self-signed certificate */

@@ -10,7 +10,7 @@
 #endif
 
 /* Try to include x264 */
-#if defined(HAVE_X264) || defined(_WIN32)
+#if defined(HAVE_X264)
 #include <x264.h>
 #define USE_X264 1
 #else
@@ -18,13 +18,11 @@
 #endif
 
 /* Try to include FFmpeg for decoding */
-#if defined(HAVE_FFMPEG) || defined(_WIN32)
-extern "C" {
+#if defined(HAVE_FFMPEG)
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
-}
 #define USE_FFMPEG 1
 #else
 #define USE_FFMPEG 0
@@ -41,10 +39,11 @@ struct rd_encoder {
     int64_t frame_num;
 #else
     void *dummy_handle;
+#endif
+    /* Raw passthrough state (codec == RD_CODEC_RAW) */
     uint8_t *raw_buffer;
     size_t raw_buffer_size;
     int frame_count;
-#endif
     rd_encoder_stats stats;
     int force_keyframe;
     int initialized;
@@ -60,13 +59,14 @@ struct rd_decoder {
     struct SwsContext *sws_ctx;
     uint8_t *output_buffer;
     int output_buffer_size;
-    int initialized;
-    int first_frame;
 #else
     void *dummy_handle;
+#endif
+    /* Raw passthrough state (codec == RD_CODEC_RAW) */
     uint8_t *raw_buffer;
     size_t raw_buffer_size;
-#endif
+    int initialized;
+    int first_frame;
 };
 
 static uint64_t get_timestamp_us(void) {

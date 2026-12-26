@@ -725,16 +725,16 @@ void rd_action_validator_destroy(rd_action_validator *validator) {
  * Prompt templates
  * ========================================================================== */
 
-static const char *NL_GPT_SYSTEM =
-    "You are an AI assistant controlling a remote Windows desktop. "
-    "Given the user's natural language request, emit a JSON array of tool calls. "
-    "Use ONLY the provided tools. Do not invent tool names. Be concise.";
+#define NL_GPT_SYSTEM \
+    "You are an AI assistant controlling a remote Windows desktop. " \
+    "Given the user's natural language request, emit a JSON array of tool calls. " \
+    "Use ONLY the provided tools. Do not invent tool names. Be concise."
 
-static const char *NL_GPT_USER_FMT =
-    "Available tools:\n%s\n\nCurrent screen: %s\n\nUser request: %s";
+#define NL_GPT_USER_FMT \
+    "Available tools:\n%s\n\nCurrent screen: %s\n\nUser request: %s"
 
-static const char *NL_GPT_RESPONSE =
-    "Respond with JSON: {\"explanation\":\"...\",\"tool_calls\":[{\"type\":\"...\",\"arguments\":{...}}]}";
+#define NL_GPT_RESPONSE \
+    "Respond with JSON: {\"explanation\":\"...\",\"tool_calls\":[{\"type\":\"...\",\"arguments\":{...}}]}"
 
 const rd_prompt_template RD_PROMPT_TEMPLATE_GPT = {
     NL_GPT_SYSTEM, NL_GPT_USER_FMT, NL_GPT_RESPONSE

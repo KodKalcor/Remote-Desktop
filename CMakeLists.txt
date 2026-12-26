@@ -7,6 +7,9 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Find mbedTLS
 find_package(mbedTLS REQUIRED)
 
+# Find Tesseract (optional)
+find_package(Tesseract QUIET)
+
 # Find x264 (optional)
 find_package(x264 QUIET)
 
@@ -29,7 +32,12 @@ add_library(rd_core
     src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
-target_link_libraries(rd_core PRIVATE mbedTLS::mbedtls mbedTLS::mbedx509 mbedTLS::mbedcrypto)
+target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto)
+
+if (Tesseract_FOUND)
+    target_link_libraries(rd_core PRIVATE Tesseract::tesseract)
+    target_compile_definitions(rd_core PRIVATE HAVE_TESSERACT)
+endif()
 
 if (x264_FOUND)
     target_link_libraries(rd_core PRIVATE x264::x264)

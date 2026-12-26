@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed dirty region detection off-by-one in rd_screen.c
 - Fixed encoder stats calculation in rd_encode.c
 - Fixed input event batch processing in rd_input.c
+- **Restored clean MinGW build** - aligned the transport, router, UI, encode, input, screen, service and AI modules with their public headers (mbedTLS 3.x APIs, Win32/DXGI declarations, missing wrappers and feature guards)
+- **Fixed AI JSON parsing in rd_ai.c** - replaced the strstr-based parser with a recursive-descent JSON parser supporting nested objects and arrays, covering all 20+ tool types from rd_ai_tools.h
+- **Implemented the high-level transport API** - added `rd_transport_create/destroy/start/stop/get_connection/get_peer_addr` on top of the server/client transport and router, with peer address tracking
+- **Fixed the `rd-host` stdin preview mode** - JSON command lines piped to `rd-host.exe` once again print the documented `PREVIEW:` output
+- **Fixed callback and configuration mismatches in host/client entry points** - aligned handlers with router callback signatures and actual screen/input config fields
 
 ### Performance Improvements
 - Optimized screen capture with dirty region detection

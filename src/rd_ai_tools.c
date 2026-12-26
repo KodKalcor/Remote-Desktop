@@ -6,51 +6,116 @@
 #include <stdio.h>
 #include <time.h>
 
-/* JSON parsing - simple implementation */
-static int json_get_string(const char *json, const char *key, char *out, size_t out_size) {
-    const char *p = strstr(json, key);
-    if (!p) return -1;
-    p = strchr(p, ':');
-    if (!p) return -1;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+/* JSON parsing - tolerant flat scan that works for nested objects too.
+ * Keys are located as quoted strings ("key") so that a search for "x"
+ * does not collide with keys like "px" or with "x" inside string values.
+ * String values are decoded, so escaped quotes/backslashes survive. */
+
+/* Find the value of a quoted key anywhere in the JSON. On success *val
+ * points just past the colon. */
+static int json_find_key(const char *json, const char *key, const char **val) {
+    char quoted[64];
+    size_t klen = strlen(key);
+    if (klen + 3 >= sizeof(quoted)) return 0;
+    quoted[0] = '"';
+    memcpy(quoted + 1, key, klen);
+    quoted[klen + 1] = '"';
+    quoted[klen + 2] = '\0';
+
+    const char *p = json;
+    while ((p = strstr(p, quoted)) != NULL) {
+        const char *v = p + klen + 2;
+        while (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r') v++;
+        if (*v == ':') {
+            *val = v + 1;
+            return 1;
+        }
+        p += klen + 2; /* keep searching past this hit */
+    }
+    return 0;
+}
+
+static void json_skip_ws(const char **v) {
+    while (*v && (**v == ' ' || **v == '\t' || **v == '\n' || **v == '\r')) (*v)++;
+}
+
+/* Decode a JSON string value (must start at the opening quote) into out.
+ * Returns 0 on success, -1 if not a string. */
+static int json_decode_string(const char *p, char *out, size_t out_size) {
+    if (out_size == 0) return -1;
     if (*p != '"') return -1;
     p++;
-    const char *end = strchr(p, '"');
-    if (!end) return -1;
-    size_t len = end - p;
-    if (len >= out_size) len = out_size - 1;
-    memcpy(out, p, len);
-    out[len] = '\0';
+    size_t o = 0;
+    while (*p && *p != '"') {
+        char ch = *p++;
+        if (ch == '\\' && *p) {
+            switch (*p++) {
+            case '"':  ch = '"'; break;
+            case '\\': ch = '\\'; break;
+            case '/':  ch = '/'; break;
+            case 'n':  ch = '\n'; break;
+            case 't':  ch = '\t'; break;
+            case 'r':  ch = '\r'; break;
+            case 'b':  ch = '\b'; break;
+            case 'f':  ch = '\f'; break;
+            case 'u':  {
+                /* \uXXXX: emit the code point as one byte (BMP best effort) */
+                unsigned v = 0;
+                for (int i = 0; i < 4 && *p; i++) {
+                    char hexc = *p++;
+                    int d;
+                    if (hexc >= '0' && hexc <= '9') d = hexc - '0';
+                    else if (hexc >= 'a' && hexc <= 'f') d = hexc - 'a' + 10;
+                    else if (hexc >= 'A' && hexc <= 'F') d = hexc - 'A' + 10;
+                    else { d = 0; break; }
+                    v = v * 16 + (unsigned)d;
+                }
+                ch = (char)(v & 0xFF);
+                break;
+            }
+            default: ch = 0; break;
+            }
+        }
+        if (o + 1 < out_size) out[o++] = ch;
+    }
+    if (*p != '"') return -1;
+    out[o] = '\0';
+    return 0;
+}
+
+static int json_get_string(const char *json, const char *key, char *out, size_t out_size) {
+    const char *v = NULL;
+    if (out_size == 0) return -1;
+    if (!json || !json_find_key(json, key, &v)) return -1;
+    json_skip_ws(&v);
+    out[0] = '\0';
+    if (*v == '"') return json_decode_string(v, out, out_size);
+    /* Bare value (number/bool/null): copy raw up to the next , } ] */
+    size_t o = 0;
+    while (*v && !strchr(",}]", *v) && o + 1 < out_size) out[o++] = *v++;
+    out[o] = '\0';
     return 0;
 }
 
 static int json_get_int(const char *json, const char *key, int *out) {
-    char buf[64];
-    if (json_get_string(json, key, buf, sizeof(buf)) == 0) {
-        *out = atoi(buf);
-        return 0;
-    }
-    /* Try direct number */
-    const char *p = strstr(json, key);
-    if (!p) return -1;
-    p = strchr(p, ':');
-    if (!p) return -1;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
-    *out = atoi(p);
+    const char *v = NULL;
+    if (!json || !json_find_key(json, key, &v)) return -1;
+    json_skip_ws(&v);
+    const char *s = (*v == '"') ? v + 1 : v; /* allow "123" */
+    char *stop = NULL;
+    long num = strtol(s, &stop, 10);
+    if (stop == s) return -1;
+    *out = (int)num;
     return 0;
 }
 
 static int json_get_bool(const char *json, const char *key, int *out) {
-    const char *p = strstr(json, key);
-    if (!p) return -1;
-    p = strchr(p, ':');
-    if (!p) return -1;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
-    if (strncmp(p, "true", 4) == 0) { *out = 1; return 0; }
-    if (strncmp(p, "false", 5) == 0) { *out = 0; return 0; }
+    const char *v = NULL;
+    if (!json || !json_find_key(json, key, &v)) return -1;
+    json_skip_ws(&v);
+    if (strncmp(v, "true", 4) == 0) { *out = 1; return 0; }
+    if (strncmp(v, "false", 5) == 0) { *out = 0; return 0; }
+    if (isdigit((unsigned char)v[0])) { *out = atoi(v); return 0; }
     return -1;
 }
 
@@ -88,14 +153,7 @@ struct rd_ai_sdk {
     CRITICAL_SECTION lock;
 };
 
-struct rd_ai_session {
-    char id[64];
-    uint64_t created_at;
-    uint64_t last_activity;
-    int tool_call_count;
-    char *context;
-    rd_ai_sdk *sdk;
-};
+
 
 /* Generate random ID */
 static void generate_id(char *buf, size_t size) {
@@ -289,7 +347,7 @@ static int tool_open_app(const char *args, char **result, void *user_data) {
 
     /* Use ShellExecute to open application */
     HINSTANCE hinst = ShellExecuteA(NULL, "open", app, args_str[0] ? args_str : NULL, NULL, SW_SHOWNORMAL);
-    int success = (int)hinst > 32;
+    int success = (int)(intptr_t)hinst > 32;
 
     char *json = malloc(256);
     snprintf(json, 256, "{\"success\":%s,\"app\":\"%s\"}", success ? "true" : "false", app);
@@ -798,23 +856,23 @@ static const int default_tool_count = sizeof(default_tools) / sizeof(default_too
 /* Default tools schema JSON */
 const char *RD_AI_DEFAULT_TOOLS_SCHEMA = "["
     "{\"name\":\"view_screen\",\"description\":\"Capture current screen\",\"parameters\":{\"type\":\"object\",\"properties\":{\"region\":{\"type\":\"object\",\"description\":\"Screen region to capture\"}}}},"
-    "{\"name\":\"move_mouse\",\"description\":\"Move mouse to coordinates\",\"parameters\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"absolute\":{\"type\":\"boolean\"}}}},\"
-    "{\"name\":\"click\",\"description\":\"Click at position\",\"parameters\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"button\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}},\"
-    "{\"name\":\"type_text\",\"description\":\"Type text\",\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"press_key\",\"description\":\"Press key combination\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"open_app\",\"description\":\"Open application\",\"parameters\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"args\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"get_windows\",\"description\":\"List open windows\",\"parameters\":{\"type\":\"object\"}},\"
-    "{\"name\":\"get_processes\",\"description\":\"List running processes\",\"parameters\":{\"type\":\"object\"}},\"
-    "{\"name\":\"execute_command\",\"description\":\"Execute shell command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"read_file\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"write_file\",\"description\":\"Write file contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"list_dir\",\"description\":\"List directory contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"screenshot\",\"description\":\"Take screenshot to file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"get_clipboard\",\"description\":\"Get clipboard content\",\"parameters\":{\"type\":\"object\"}},\"
-    "{\"name\":\"set_clipboard\",\"description\":\"Set clipboard content\",\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}},\"
-    "{\"name\":\"wait\",\"description\":\"Wait for specified time\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ms\":{\"type\":\"integer\"}}}},\"
-    "{\"name\":\"find_image\",\"description\":\"Find image on screen\",\"parameters\":{\"type\":\"object\"}},\"
-    "{\"name\":\"ocr\",\"description\":\"OCR text from screen region\",\"parameters\":{\"type\":\"object\"}},\"
+    "{\"name\":\"move_mouse\",\"description\":\"Move mouse to coordinates\",\"parameters\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"absolute\":{\"type\":\"boolean\"}}}},"
+    "{\"name\":\"click\",\"description\":\"Click at position\",\"parameters\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"button\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}},"
+    "{\"name\":\"type_text\",\"description\":\"Type text\",\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"press_key\",\"description\":\"Press key combination\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"open_app\",\"description\":\"Open application\",\"parameters\":{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\"},\"args\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"get_windows\",\"description\":\"List open windows\",\"parameters\":{\"type\":\"object\"}},"
+    "{\"name\":\"get_processes\",\"description\":\"List running processes\",\"parameters\":{\"type\":\"object\"}},"
+    "{\"name\":\"execute_command\",\"description\":\"Execute shell command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"read_file\",\"description\":\"Read file contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"write_file\",\"description\":\"Write file contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"list_dir\",\"description\":\"List directory contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"screenshot\",\"description\":\"Take screenshot to file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"get_clipboard\",\"description\":\"Get clipboard content\",\"parameters\":{\"type\":\"object\"}},"
+    "{\"name\":\"set_clipboard\",\"description\":\"Set clipboard content\",\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"wait\",\"description\":\"Wait for specified time\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ms\":{\"type\":\"integer\"}}}},"
+    "{\"name\":\"find_image\",\"description\":\"Find image on screen\",\"parameters\":{\"type\":\"object\"}},"
+    "{\"name\":\"ocr\",\"description\":\"OCR text from screen region\",\"parameters\":{\"type\":\"object\"}},"
     "{\"name\":\"ui_tree\",\"description\":\"Get UI element tree\",\"parameters\":{\"type\":\"object\"}}"
     "]";
 
@@ -1121,7 +1179,6 @@ rd_ai_session *rd_ai_session_create(rd_ai_sdk *sdk) {
     session->last_activity = session->created_at;
     session->tool_call_count = 0;
     session->context = strdup("[]");
-    session->sdk = sdk;
 
     return session;
 }

@@ -22,6 +22,7 @@ typedef int rd_socket_t;
 
 /* TLS context */
 typedef struct rd_tls_ctx rd_tls_ctx;
+typedef struct rd_connection rd_connection;
 
 /* Connection state */
 typedef enum rd_connection_state {
@@ -33,8 +34,14 @@ typedef enum rd_connection_state {
     RD_CONN_ERROR
 } rd_connection_state;
 
+/* Callbacks */
+typedef void (*rd_on_connect_fn)(rd_connection *conn, void *user_data);
+typedef void (*rd_on_disconnect_fn)(rd_connection *conn, void *user_data);
+typedef int (*rd_on_message_fn)(rd_connection *conn, const rd_message_header *header, const void *payload, void *user_data);
+typedef void (*rd_on_error_fn)(rd_connection *conn, int error_code, void *user_data);
+
 /* Connection object */
-typedef struct rd_connection {
+struct rd_connection {
     rd_socket_t socket;
     rd_tls_ctx *tls;
     rd_connection_state state;
@@ -43,16 +50,18 @@ typedef struct rd_connection {
     size_t recv_buffer_capacity;
     uint32_t next_message_id;
     void *user_data;
-} rd_connection;
+
+    /* Internal transport delivery state */
+    rd_on_message_fn on_message;
+    void *callback_user_data;
+    char peer_addr[64];
+};
 
 /* Server object */
 typedef struct rd_server rd_server;
 
-/* Callbacks */
-typedef void (*rd_on_connect_fn)(rd_connection *conn, void *user_data);
-typedef void (*rd_on_disconnect_fn)(rd_connection *conn, void *user_data);
-typedef int (*rd_on_message_fn)(rd_connection *conn, const rd_message_header *header, const void *payload, void *user_data);
-typedef void (*rd_on_error_fn)(rd_connection *conn, int error_code, void *user_data);
+/* Forward declaration; full definition in rd_router.h */
+typedef struct rd_router rd_router;
 
 /* Transport configuration */
 typedef struct rd_transport_config {
@@ -73,6 +82,9 @@ typedef struct rd_transport_config {
 
 /* Default transport configuration */
 void rd_transport_config_default(rd_transport_config *config);
+
+/* Transport object (opaque)*/
+typedef struct rd_transport rd_transport;
 
 /* Create transport (client or server) */
 rd_transport *rd_transport_create(const rd_transport_config *config);

@@ -1,9 +1,17 @@
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
 #include "rd_ui.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
 #include <commctrl.h>
+#include <windowsx.h>
 
 #ifdef _WIN32
 #pragma comment(lib, "comctl32.lib")
@@ -12,6 +20,8 @@
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "dwmapi.lib")
 #endif
+
+#ifdef _WIN32
 
 /* Internal UI structure */
 struct rd_ui {
@@ -527,6 +537,20 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
     return DefWindowProc(hwnd, msg, wparam, lparam);
 }
 
+/* Center a window over its parent */
+static void ui_center_window(HWND hwnd, HWND parent) {
+    RECT rc, prc;
+    GetWindowRect(hwnd, &rc);
+    if (!parent || !GetWindowRect(parent, &prc)) {
+        SystemParametersInfo(SPI_GETWORKAREA, 0, &prc, 0);
+    }
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int x = prc.left + ((prc.right - prc.left) - w) / 2;
+    int y = prc.top + ((prc.bottom - prc.top) - h) / 2;
+    SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 /* Connection dialog procedure */
 static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     static rd_connection_info *info = NULL;
@@ -535,7 +559,7 @@ static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM wpara
         case WM_INITDIALOG: {
             info = (rd_connection_info *)lparam;
             SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)info);
-            CenterWindow(hwnd, GetParent(hwnd));
+            ui_center_window(hwnd, GetParent(hwnd));
             return TRUE;
         }
 
@@ -566,7 +590,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam,
         case WM_INITDIALOG: {
             config = (rd_ui_config *)lparam;
             SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)config);
-            CenterWindow(hwnd, GetParent(hwnd));
+            ui_center_window(hwnd, GetParent(hwnd));
 
             /* Initialize controls */
             CheckDlgButton(hwnd, 1001, config->show_toolbar ? BST_CHECKED : BST_UNCHECKED);

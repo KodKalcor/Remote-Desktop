@@ -20,10 +20,10 @@ typedef struct rd_router_config {
 } rd_router_config;
 
 /* Router context */
-typedef struct rd_router {
+struct rd_router {
     rd_router_config config;
     rd_connection *pending_auth;  /* Connection awaiting auth */
-} rd_router;
+};
 
 /* Initialize router */
 int rd_router_init(rd_router *router, const rd_router_config *config);

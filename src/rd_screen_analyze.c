@@ -25,6 +25,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef HAVE_TESSERACT
+/* Tesseract OCR - link with libtesseract and liblept */
+#include <tesseract/capi.h>
+#include <leptonica/allheaders.h>
+#endif
+
 
 /* ============================================================================
  * Windows
@@ -107,10 +113,9 @@ int rd_screen_analyze_get_processes(rd_process_info *processes, int max_count) {
             HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
                                        FALSE, pe32.th32ProcessID);
             if (hProc) {
-                PROCESS_MEMORY_COUNTERS pmc;
-                if (GetProcessMemoryInfo(hProc, &pmc, sizeof(pmc))) {
+                PROCESS_MEMORY_COUNTERS_EX pmc;
+                if (GetProcessMemoryInfo(hProc, (PPROCESS_MEMORY_COUNTERS)&pmc, sizeof(pmc))) {
                     p->working_set_kb = (uint64_t)(pmc.WorkingSetSize >> 10);
-                    p->handle_count = (uint32_t)pmc.HandleCount;
                 }
                 CloseHandle(hProc);
             }
@@ -191,7 +196,7 @@ static void record_ui_element(uatree_ctx *ctx, HWND hwnd, int depth, int child_h
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWLP_STYLE);
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 
     rd_ui_element *el = &ctx->elements[ctx->count++];
     memset(el, 0, sizeof(*el));
@@ -258,54 +263,191 @@ int rd_screen_analyze_get_ui_tree(rd_ui_element *elements, int max_elements,
 }
 
 /* ============================================================================
- * OCR (metadata stub - real WinRT Media.Ocr or Tesseract later)
+ * OCR (Tesseract 5 via C API) 
  * ========================================================================== */
 
 int rd_screen_analyze_ocr_available(void) {
-    /* Stub: treat as available on Win10+; real check via COM activation later */
-    return 1;
+#ifdef HAVE_TESSERACT
+    return 1; /* Tesseract linked */
+#else
+    return 0;
+#endif
 }
 
-static void ocr_fill_stub(rd_ocr_result *result, int width, int height) {
-    const char *mock = "OCR unavailable (stub): screen captured, text not extracted.";
-    result->full_text = (char *)malloc(strlen(mock) + 1);
-    strcpy(result->full_text, mock);
-
-    result->lines = (rd_ocr_line *)malloc(sizeof(rd_ocr_line));
-    result->lines[0].text = (char *)malloc(strlen(mock) + 1);
-    strcpy(result->lines[0].text, mock);
-    result->lines[0].x = 0;
-    result->lines[0].y = 0;
-    result->lines[0].w = (float)width;
-    result->lines[0].h = (float)height;
-    result->line_count = 1;
+#ifdef HAVE_TESSERACT
+/* Helper: run OCR on a Pix image */
+static int ocr_run_on_pix(PIX *pix, const char *language, rd_ocr_result *result, int timeout_ms) {
+    (void)timeout_ms; /* Not enforced here */
+    TessBaseAPI *api = TessBaseAPICreate();
+    if (!api) return -1;
+    
+    const char *datapath = getenv("TESSDATA_PREFIX");
+    if (!datapath) datapath = "C:\\Program Files\\Tesseract-OCR\\tessdata";
+    
+    int ret = TessBaseAPIInit3(api, datapath, language ? language : "eng");
+    if (ret != 0) {
+        TessBaseAPIDelete(api);
+        return -1;
+    }
+    
+    TessBaseAPISetImage2(api, pix);
+    TessBaseAPIRecognize(api, NULL);
+    
+    char *text = TessBaseAPIGetUTF8Text(api);
+    if (!text) {
+        TessBaseAPIDelete(api);
+        return -1;
+    }
+    
+    result->full_text = strdup(text);
+    TessDeleteText(text);
+    
+    /* Get line-level bounding boxes via iterator */
+    TessResultIterator *ri = TessBaseAPIGetIterator(api);
+    TessPageIteratorLevel level = RIL_TEXTLINE;
+    int line_count = 0;
+    rd_ocr_line *lines = NULL;
+    
+    if (ri) {
+        do {
+            const char *line_text = TessResultIteratorGetUTF8Text(ri, level);
+            if (line_text && *line_text) {
+                int x1, y1, x2, y2;
+                if (TessResultIteratorBoundingBox(ri, level, &x1, &y1, &x2, &y2)) {
+                    lines = realloc(lines, (line_count + 1) * sizeof(rd_ocr_line));
+                    lines[line_count].text = strdup(line_text);
+                    lines[line_count].x = (float)x1;
+                    lines[line_count].y = (float)y1;
+                    lines[line_count].w = (float)(x2 - x1);
+                    lines[line_count].h = (float)(y2 - y1);
+                    line_count++;
+                }
+            }
+            TessDeleteText(line_text);
+        } while (TessResultIteratorNext(ri, level));
+        TessResultIteratorDelete(ri);
+    }
+    
+    result->lines = lines;
+    result->line_count = line_count;
+    
+    TessBaseAPIDelete(api);
+    return 0;
 }
 
 int rd_screen_analyze_ocr(const rd_analyze_region *region, const char *language,
                           rd_ocr_result *result, int timeout_ms) {
-    (void)language; (void)timeout_ms;
     if (!result) return -1;
     memset(result, 0, sizeof(*result));
 
+    /* Capture the screen region */
     int width = 1920, height = 1080;
     if (region) {
         width = region->width > 0 ? region->width : width;
         height = region->height > 0 ? region->height : height;
     }
-    ocr_fill_stub(result, width, height);
-    return 0;
+    
+    /* For now, capture full screen via GDI (same as DXGI fallback) */
+    HDC hdcScreen = GetDC(NULL);
+    HDC hdcMem = CreateCompatibleDC(hdcScreen);
+    HBITMAP hBitmap = CreateCompatibleBitmap(hdcScreen, width, height);
+    HBITMAP hOld = SelectObject(hdcMem, hBitmap);
+    
+    int srcX = region ? region->x : 0;
+    int srcY = region ? region->y : 0;
+    BitBlt(hdcMem, 0, 0, width, height, hdcScreen, srcX, srcY, SRCCOPY);
+    
+    /* Convert to 32bpp DIB for Leptonica */
+    BITMAPINFOHEADER bi = {0};
+    bi.biSize = sizeof(bi);
+    bi.biWidth = width;
+    bi.biHeight = -height;  /* top-down */
+    bi.biPlanes = 1;
+    bi.biBitCount = 32;
+    bi.biCompression = BI_RGB;
+    
+    size_t rowBytes = ((width * 32 + 31) / 32) * 4;
+    uint8_t *pixels = malloc(rowBytes * height);
+    GetDIBits(hdcMem, hBitmap, 0, height, pixels, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    
+    SelectObject(hdcMem, hOld);
+    DeleteObject(hBitmap);
+    DeleteDC(hdcMem);
+    ReleaseDC(NULL, hdcScreen);
+    
+    /* Create Leptonica Pix from BGRA buffer (Tesseract wants RGB) */
+    PIX *pix = pixCreate(width, height, 32);
+    uint32_t *dst = (uint32_t *)pixGetData(pix);
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            uint8_t b = pixels[(y * rowBytes) + x * 4 + 0];
+            uint8_t g = pixels[(y * rowBytes) + x * 4 + 1];
+            uint8_t r = pixels[(y * rowBytes) + x * 4 + 2];
+            dst[y * width + x] = (r << 16) | (g << 8) | b | 0xFF000000;
+        }
+    }
+    free(pixels);
+    
+    int ret = ocr_run_on_pix(pix, language, result, timeout_ms);
+    pixDestroy(&pix);
+    return ret;
 }
 
 int rd_screen_analyze_ocr_buffer(const uint8_t *bgra, int width, int height,
                                  const char *language, rd_ocr_result *result,
                                  int timeout_ms) {
     (void)language; (void)timeout_ms;
-    (void)bgra;
+    if (!result || !bgra) return -1;
+    memset(result, 0, sizeof(*result));
+    
+    /* Create Leptonica Pix from BGRA buffer */
+    PIX *pix = pixCreate(width, height, 32);
+    uint32_t *dst = (uint32_t *)pixGetData(pix);
+    size_t rowBytes = ((width * 32 + 31) / 32) * 4;
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            uint8_t b = bgra[(y * rowBytes) + x * 4 + 0];
+            uint8_t g = bgra[(y * rowBytes) + x * 4 + 1];
+            uint8_t r = bgra[(y * rowBytes) + x * 4 + 2];
+            dst[y * width + x] = (r << 16) | (g << 8) | b | 0xFF000000;
+        }
+    }
+    
+    int ret = ocr_run_on_pix(pix, language, result, timeout_ms);
+    pixDestroy(&pix);
+    return ret;
+}
+#else /* !HAVE_TESSERACT */
+
+int rd_screen_analyze_ocr(const rd_analyze_region *region, const char *language,
+                          rd_ocr_result *result, int timeout_ms) {
+    (void)region; (void)language; (void)timeout_ms;
     if (!result) return -1;
     memset(result, 0, sizeof(*result));
-    ocr_fill_stub(result, width, height);
+    
+    int width = 1920, height = 1080;
+    if (region) {
+        width = region->width > 0 ? region->width : width;
+        height = region->height > 0 ? region->height : height;
+    }
+    const char *mock = "OCR unavailable (Tesseract not linked)";
+    result->full_text = strdup(mock);
+    result->lines = calloc(1, sizeof(rd_ocr_line));
+    result->lines[0].text = strdup(mock);
+    result->lines[0].x = result->lines[0].y = 0;
+    result->lines[0].w = (float)width;
+    result->lines[0].h = (float)height;
+    result->line_count = 1;
     return 0;
 }
+
+int rd_screen_analyze_ocr_buffer(const uint8_t *bgra, int width, int height,
+                                 const char *language, rd_ocr_result *result,
+                                 int timeout_ms) {
+    (void)bgra; (void)language; (void)timeout_ms;
+    return rd_screen_analyze_ocr(NULL, language, result, timeout_ms);
+}
+#endif
 
 void rd_screen_analyze_ocr_result_free(rd_ocr_result *result) {
     if (!result) return;
@@ -378,8 +520,7 @@ int rd_screen_analyze_summary(const rd_analyze_region *region, rd_screen_summary
                 json_escape_into(name_e, sizeof(name_e), els[i].name);
                 char cls_e[256] = "";
                 json_escape_into(cls_e, sizeof(cls_e), els[i].class_name);
-                p += sprintf(p, "%s{""name":"%s","class":"%s","type":"%s","
-                             ""rect":[%d,%d,%d,%d],"enabled":%s,"visible":%s,"children":%d}"
+                p += sprintf(p, "%s{\"name\":\"%s\",\"class\":\"%s\",\"type\":\"%s\",\"rect\":[%d,%d,%d,%d],\"enabled\":%s,\"visible\":%s,\"children\":%d}"
                              , i ? "," : "",
                              name_e, cls_e, els[i].control_type,
                              els[i].x, els[i].y, els[i].width, els[i].height,
@@ -404,8 +545,7 @@ int rd_screen_analyze_summary(const rd_analyze_region *region, rd_screen_summary
             for (int i = 0; i < w_count && (size_t)(p - buf) + 256 < cap; i++) {
                 char title_e[512] = "";
                 json_escape_into(title_e, sizeof(title_e), wins[i].title);
-                p += sprintf(p, "%s{""title":"%s","pid":%u,"rect":[%d,%d,%d,%d],"
-                             ""foreground":%s}"
+                p += sprintf(p, "%s{\"title\":\"%s\",\"pid\":%u,\"rect\":[%d,%d,%d,%d],\"foreground\":%s}"
                              , i ? "," : "",
                              title_e, wins[i].pid,
                              wins[i].x, wins[i].y, wins[i].width, wins[i].height,
