@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- Experimental SDL clients for Linux, macOS, Android and iOS, built by GitHub Actions.
+- Optional Windows authenticator enrollment, six-digit challenges and replay prevention for incoming sessions.
+- PDF print jobs and opt-in administration tools for the Windows printer queue, failed logons, firewall and Defender.
+
+### Changed
+- The Windows home screen has a connection bar, a centered ID and recent device cards. Incoming sessions show permissions alongside chat and file transfers.
+- Viewers select the remote monitor by number and resolution during an approved session. The host starts on its primary monitor.
+- Endpoints try both relays in parallel. Windows uses socket notifications and a bounded queue of unacknowledged frames.
+
 ## [0.2.2] - 2026-12-27
 
 ### Changed

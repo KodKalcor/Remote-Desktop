@@ -3,6 +3,7 @@
 #include "rd_audio.h"
 #include "rd_design.h"
 #include "rd_identity.h"
+#include "rd_otp.h"
 #include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,10 +44,9 @@ typedef struct sharing {
     unsigned char access;
     unsigned char held[256], buttons[3];
     ULONGLONG last_seen, last_frame, last_display_check;
-    uint32_t seq, waiting_ack;
+    uint32_t seq, acked, switch_seq, in_flight[3];
     int changing;
-    ULONGLONG last_display_request;
-    int quality, fps, stopped, files_only;
+    int quality, fps, stopped, files_only, otp_pending;
     int width, height;
     rd_call approved;
     uint32_t ticket;
@@ -62,11 +62,83 @@ static sharing session;
 
 
 static int embedded;
+static int file_tab;
+static ULONGLONG session_since;
+static void show_control(int id,int visible) {
+    ShowWindow(GetDlgItem(panel,id),visible?SW_SHOWNA:SW_HIDE);
+}
+static void arrange_embedded(int w,int h) {
+    int paired=session.peer&&session.peer->authenticated;
+    int request=session.peer&&!paired;
+    int incoming=!!session.peer;
+    int x=w/2;
+    int perms[]={1105,1106,1107,1117,1123};
+    for(size_t i=0;i<ARRAYSIZE(perms);i++)show_control(perms[i],incoming&&!session.files_only);
+    show_control(1110,request||!accepting);
+    show_control(1111,accepting);
+    show_control(1118,accepting&&!incoming);
+    show_control(1119,!incoming);
+    show_control(1120,!incoming&&session.server);
+    show_control(1116,!incoming);
+    show_control(1121,!incoming);
+    show_control(1115,paired);
+    show_control(1114,paired);
+    show_control(1122,paired);
+    show_control(1112,paired&&file_tab&&!session.files_only);
+    show_control(1113,paired&&file_tab);
+    show_control(1124,paired&&file_tab);
+    show_control(1125,paired&&file_tab&&!session.files_only);
+    if(!incoming) {
+        rd_place(panel,1119,x-328,10,160,40);
+        rd_place(panel,1118,x+168,12,175,38);
+        rd_place(panel,1120,x+115,57,120,29);
+        rd_place(panel,1116,24,102,168,34);
+        rd_place(panel,1121,202,102,131,34);
+        rd_place(panel,1111,w-139,102,115,34);
+        rd_place(panel,1110,w-222,102,198,34);
+        rd_place(panel,1108,25,147,w-50,31);
+        return;
+    }
+    int split=350;
+    rd_place(panel,1123,23,193,304,162);
+    rd_place(panel,1105,23,231,141,29);
+    rd_place(panel,1106,170,231,157,29);
+    rd_place(panel,1117,23,264,141,29);
+    rd_place(panel,1107,170,264,157,29);
+    rd_place(panel,1108,23,311,302,78);
+    rd_place(panel,1110,23,h-88,145,42);
+    rd_place(panel,1111,request?177:23,h-88,request?150:304,42);
+    rd_place(panel,1115,23,h-38,306,25);
+    int width=w-split;
+    int half=width/2;
+    rd_place(panel,1114,split,0,half,44);
+    rd_place(panel,1122,split+half,0,width-half,44);
+    rd_style(GetDlgItem(panel,1114),!file_tab?RD_SELECTED:RD_TAB,0xe8bd,PAPER);
+    rd_style(GetDlgItem(panel,1122),file_tab?RD_SELECTED:RD_TAB,0xe8a5,PAPER);
+    rd_place(panel,1113,split+24,83,145,38);
+    rd_place(panel,1112,split+176,83,134,38);
+    rd_place(panel,1125,split+316,83,138,38);
+    rd_place(panel,1124,split+24,150,width-50,h-180);
+    if(paired) {
+        HWND chat=rd_chat_dock(panel,session.peer);
+        if(chat) {
+            rd_place(panel,1126,split+1,46,width-2,h-48);
+            show_control(1126,!file_tab);
+        }
+    }
+}
 static HWND root(void) { return GetAncestor(panel,GA_ROOT); }
 static void arrange(void) {
     RECT rc;
     GetClientRect(panel,&rc);
     int w=rd_units(panel,rc.right),h=rd_units(panel,rc.bottom);
+    if(embedded) {
+        arrange_embedded(w,h);
+        InvalidateRect(panel,NULL,FALSE);
+        return;
+    }
+    show_control(1121,!session.peer);
+    for(int id=1122;id<=1125;id++)show_control(id,0);
     int left=22, span=w-44,half=(span-8)/2;
     int active=session.server!=NULL,paired=session.peer&&session.peer->authenticated;
     int request=session.peer&&!paired;
@@ -82,8 +154,8 @@ static void arrange(void) {
     ShowWindow(GetDlgItem(panel,1110),!accepting||request?SW_SHOWNA:SW_HIDE);
     ShowWindow(GetDlgItem(panel,1118),accepting&&!session.peer?SW_SHOWNA:SW_HIDE);
     ShowWindow(GetDlgItem(panel,1111),accepting?SW_SHOWNA:SW_HIDE);
-    rd_place(panel,1103,left,288+offset,span,185);
-    rd_place(panel,1116,left,320+offset,span,31);
+    rd_place(panel,1116,left,320+offset,span-116,31);
+    rd_place(panel,1121,left+span-112,320+offset,112,31);
     rd_place(panel,1105,left,392+offset,half,27);
     rd_place(panel,1106,left+half+6,392+offset,half+2,27);
     rd_place(panel,1117,left,422+offset,half,27);
@@ -101,6 +173,55 @@ static void paint_share(void) {
     rd_paint p;
     rd_begin(&p,panel);
     int w=p.w,span=w-44,y=p.h<536?-15:0;
+    if(embedded) {
+        wchar_t label[16];
+        rd_id_label(label,device_id);
+        rd_box(&p,0,0,w+1,p.h+1,0,PAPER,PAPER);
+        if(!session.peer) {
+            rd_label(&p,w/2-163,0,326,58,label,43,500,rd_dark?DANGER:RGB(225,53,64),DT_CENTER);
+            wchar_t password[48]={0};
+            GetDlgItemTextW(panel,1104,password,48);
+            rd_label(&p,w/2-226,58,114,27,L"Пароль",14,500,MUTED,DT_RIGHT);
+            rd_label(&p,w/2-104,58,217,27,*password?password:accepting?L"Подключение…":L"Приём отключён",16,600,INK,DT_CENTER);
+            SecureZeroMemory(password,sizeof(password));
+            rd_box(&p,24,94,w-48,1,0,LINE,LINE);
+        } else {
+            int paired=session.peer->authenticated;
+            rd_box(&p,349,0,1,p.h,0,LINE,LINE);
+            rd_box(&p,23,24,75,75,9,BLUE,BLUE);
+            rd_glyph(&p,43,44,35,0xe77b,RGB(255,255,255));
+            rd_label(&p,112,21,222,24,paired?L"Подключено":L"Запрос доступа",17,600,paired?GREEN:INK,0);
+            wchar_t title[72];
+            swprintf(title,72,L"Ваш ID   %ls",label);
+            rd_label(&p,112,47,222,24,title,14,400,MUTED,0);
+            unsigned elapsed=(unsigned)((GetTickCount64()-session_since)/1000);
+            swprintf(title,72,L"%02u:%02u:%02u",elapsed/3600,elapsed/60%60,elapsed%60);
+            rd_label(&p,112,74,222,22,title,14,500,INK,0);
+            if(!session.files_only) {
+                wchar_t current[90];
+                if(paired)swprintf(current,90,L"Экран %d из %d  ·  %d × %d",session.monitor.index+1,
+                      monitor_count,session.monitor.width,session.monitor.height);
+                else swprintf(current,90,L"Доступных экранов  ·  %d",monitor_count);
+                rd_label(&p,23,105,310,23,current,14,600,INK,0);
+                rd_label(&p,23,130,315,23,L"Участник может переключать экраны",14,400,MUTED,0);
+                rd_label(&p,23,165,260,23,L"Профиль доступа",14,600,INK,0);
+            }
+            if(session.files_only) {
+                rd_box(&p,23,137,302,1,0,LINE,LINE);
+                rd_glyph(&p,24,164,22,0xe8a5,BRAND);
+                rd_label(&p,58,158,265,30,L"Файлы и чат",17,600,INK,0);
+                rd_label(&p,23,203,308,24,L"Экран и управление отключены.",14,400,MUTED,0);
+                rd_label(&p,23,231,308,24,L"Приём каждого файла можно отклонить.",14,400,MUTED,0);
+            }
+            if(!paired) {
+                rd_glyph(&p,350+(w-350)/2-25,p.h/2-85,50,0xe72e,BRAND);
+                rd_label(&p,350,p.h/2-16,w-350,31,L"Входящее подключение",22,600,INK,DT_CENTER);
+                rd_label(&p,350,p.h/2+20,w-350,31,L"Отклоните запрос, если вы его не ждали.",15,400,MUTED,DT_CENTER);
+            }
+        }
+        rd_end(&p);
+        return;
+    }
     rd_box(&p,0,0,w+2,p.h+2,0,SIDE,SIDE);
     rd_box(&p,w-1,0,1,p.h,0,LINE,LINE);
     rd_label(&p,22,17+y/2,span-28,32,L"Ваш компьютер",21,600,INK,0);
@@ -125,12 +246,27 @@ static void paint_share(void) {
         rd_label(&p,22,157+y,span,35,!accepting?L"Приём отключён":
             (retry_after>GetTickCount64()?L"Нет соединения":L"Подключение…"),17,500,MUTED,0);
     }
-    rd_label(&p,22,261+y,span,21,L"Экран для показа",14,600,MUTED,0);
+    if(!session.files_only) {
+        rd_label(&p,22,261+y,span,21,L"Участник может переключать экраны",14,600,MUTED,0);
+        if(session.peer && session.peer->authenticated) {
+            swprintf(label,16,L"Экран %d из %d",session.monitor.index+1,monitor_count);
+            rd_label(&p,22,286+y,span,21,label,14,500,INK,0);
+        }
+    }
     rd_box(&p,22,354+y,span,1,0,LINE,LINE);
     rd_label(&p,22,362+y,span,25,L"Разрешения",16,600,INK,0);
     rd_end(&p);
 }
 static void style_share(void) {
+    rd_style(GetDlgItem(panel,1121),RD_PLAIN,0xea18,PAPER);
+    rd_style(GetDlgItem(panel,1125),RD_SECONDARY,0xe749,PAPER);
+    const wchar_t *profiles[]={L"Только просмотр",L"Управление",L"Просмотр и обмен файлами",L"Свои разрешения"};
+    for(int i=0;i<4;i++)SendDlgItemMessageW(panel,1123,CB_ADDSTRING,0,(LPARAM)profiles[i]);
+    SendDlgItemMessageW(panel,1123,CB_SETCURSEL,0,0);
+    if(embedded) {
+        SetDlgItemTextW(panel,1118,L"Пригласить");
+        SetDlgItemTextW(panel,1119,L"Ваш ID");
+    }
     if (!embedded) {
         rd_brand_window(panel);
         RECT r={0,0,rd_px(panel,354),rd_px(panel,590)};
@@ -144,7 +280,8 @@ static void style_share(void) {
     rd_style(GetDlgItem(panel,1119),RD_QUIET,0xe8c8,SIDE);
     rd_style(GetDlgItem(panel,1120),RD_QUIET,0xe72c,SIDE);
     rd_style(GetDlgItem(panel,1116),RD_PLAIN,0xe774,SIDE);
-    rd_textfont(GetDlgItem(panel,1103),15,400);
+    rd_textfont(GetDlgItem(panel,1123),15,400);
+    rd_textfont(GetDlgItem(panel,1124),15,400);
     rd_textfont(GetDlgItem(panel,1108),13,400);
     rd_textfont(GetDlgItem(panel,1115),13,400);
     rd_style(GetDlgItem(panel,1110),RD_PRIMARY,0xe710,SIDE);
@@ -159,6 +296,7 @@ static void style_share(void) {
 
 static void status(const wchar_t *s) {
     SetDlgItemTextW(panel,1108,s);
+    if(embedded && session.peer)SetDlgItemTextW(panel,1124,s);
 }
 
 static void enable(int id, int yes) {
@@ -170,8 +308,6 @@ static void controls(void) {
     if (embedded && !closing) SendMessageW(root(),RD_SHARING,session.peer!=NULL,0);
     arrange();
     int paired = session.peer && session.peer->authenticated;
-    enable(1103,!session.peer);
-    if(paired && !session.files_only && monitor_count>1) enable(1103,1);
     enable(1116,!session.peer);
     enable(1118,active && !session.peer);
     enable(1119,*device_id!=0);
@@ -179,7 +315,9 @@ static void controls(void) {
     enable(1105,!session.files_only);
     enable(1106,!session.files_only);
     enable(1117,!session.files_only);
-    enable(1110,(!accepting&&*device_id) || (session.peer && !paired));
+    enable(1110,!session.otp_pending && ((!accepting&&*device_id) || (session.peer && !paired)));
+    enable(1121,!session.peer && *device_id);
+    enable(1125,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1111,accepting);
     enable(1112,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1113,paired && (session.access & RD_ACCESS_EXCHANGE));
@@ -213,8 +351,18 @@ static void stop_session(const wchar_t *reason) {
     status(reason);
 }
 
+static int send_displays(void) {
+    rd_displays list={.count=monitor_count,.active=session.monitor.index+1};
+    for(int i=0;i<monitor_count;i++) {
+        list.width[i]=monitors[i].width;list.height[i]=monitors[i].height;
+    }
+    uint8_t bytes[66];
+    int n=rd_displays_pack(bytes,&list);
+    return n<0?-1:rd_connection_send(session.peer,RD_MSG_DISPLAYS,bytes,n);
+}
 static void grant_access(void) {
-    if (!session.peer || session.stopped) return;
+    if (!session.peer || session.stopped || session.otp_pending) return;
+    int first=!session.peer->authenticated;
     if(!session.peer->authenticated && !session.files_only && prepare_view()) {
         stop_session(L"Не удалось открыть выбранный экран.");return;
     }
@@ -235,7 +383,8 @@ static void grant_access(void) {
     }
     session.peer->authenticated = 1;
     session.last_seen = GetTickCount64();
-    if (rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1)) {
+    if (rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1) ||
+        (first&&!session.files_only&&rd_connection_displays(session.peer)&&send_displays())) {
         stop_session(L"Соединение прервано.");
         return;
     }
@@ -249,14 +398,22 @@ static void grant_access(void) {
 static void connected(rd_connection *c, void *ctx) {
     (void)ctx;
     session.peer = c;
+    monitor_count=rd_screen_get_monitors(monitors,RD_DISPLAY_LIMIT);
+    file_tab=0;
+    session_since=GetTickCount64();
+    WSAAsyncSelect(c->socket,panel,RD_SOCKET_EVENT,FD_READ|FD_WRITE|FD_CLOSE);
     session.last_seen = GetTickCount64();
     SetDlgItemTextW(panel,1104,L"");
     SecureZeroMemory(registration.password,sizeof(registration.password));
     SetDlgItemTextW(panel,1115,RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12)?
         L"Ctrl + Alt + F12     Завершить показ":L"Для отключения закройте это окно.");
-    wchar_t text[196];
-    wcscpy(text,L"Пароль подтверждён. Разрешить показ выбранного экрана?");
-    status(text);
+    session.otp_pending=rd_otp_enabled();
+    if(session.otp_pending<0 || (session.otp_pending && rd_connection_send(c,RD_MSG_TOTP_REQUEST,NULL,0))) {
+        stop_session(L"Не удалось проверить настройки защиты. Вход заблокирован.");
+        return;
+    }
+    status(session.otp_pending?L"Ожидание кода из приложения-аутентификатора.":
+           L"Разрешить показ с возможностью переключать мониторы?");
     controls();
     if (IsIconic(root())) ShowWindow(root(),SW_RESTORE);
     SetForegroundWindow(root());
@@ -308,7 +465,19 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         controls();
         wchar_t request[190];
         wcscpy(request,L"Разрешить обмен файлами и сообщениями без показа экрана?");
-        status(request);
+        if(!session.otp_pending)status(request);
+        return 0;
+    }
+    if(!c->authenticated && session.otp_pending==1 && h->type==RD_MSG_TOTP_CODE) {
+        if(h->payload_size!=6 || rd_otp_verify(data)) {
+            stop_session(L"Код не принят. Вход заблокирован.");
+            return -1;
+        }
+        session.otp_pending=0;
+        session.last_seen=GetTickCount64();
+        controls();
+        status(session.files_only?L"Код подтверждён. Разрешить только файлы и чат?":
+               L"Код подтверждён. Разрешить показ с переключением мониторов?");
         return 0;
     }
     if (!c->authenticated) return -1;
@@ -318,20 +487,10 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     const uint8_t *p = data;
     switch (h->type) {
     case RD_MSG_SELECT_DISPLAY: {
-        if(h->payload_size)return -1;
+        if(h->payload_size>1 || !monitor_count)return -1;
+        int next=h->payload_size?(int)p[0]-1:(session.monitor.index+1)%monitor_count;
+        if(next!=session.monitor.index && monitor_count>1 && !swap_monitor(next))return 0;
         uint8_t denied=0;
-        ULONGLONG now=GetTickCount64();
-        if(monitor_count>1 && !session.changing &&
-           (!session.last_display_request || now-session.last_display_request>=10000)) {
-            release_input();
-            session.last_display_request=now;
-            int next=(session.monitor.index+1)%monitor_count;
-            wchar_t prompt[175];
-            swprintf(prompt,175,L"Показать участнику экран %d (%d × %d)? Доступ Codex к снимкам будет отключён.",
-                     next+1,monitors[next].width,monitors[next].height);
-            if(MessageBoxW(root(),prompt,L"Смена монитора",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES &&
-               !session.stopped && !swap_monitor(next))return 0;
-        }
         return rd_connection_send(c,RD_MSG_DISPLAY_CHANGED,&denied,1);
     }
     case RD_MSG_SOUND_REQUEST:
@@ -408,9 +567,11 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         uint32_t seq;
         if (h->payload_size!=sizeof(seq)) return -1;
         memcpy(&seq,data,sizeof(seq));
-        if (ntohl(seq)==session.seq) {
-            session.waiting_ack=0;
-            if(session.changing && session.width && session.height) session.changing=0;
+        seq=ntohl(seq);
+        if(seq-session.acked==1 && session.seq!=session.acked) {
+            session.acked=seq;
+            session.in_flight[seq%3]=0;
+            if(session.changing && seq==session.switch_seq)session.changing=0;
         }
         return 0;
     }
@@ -486,8 +647,8 @@ static int swap_monitor(int index) {
     session.monitor=*m;
     session.width=session.height=0;
     session.changing=1;
+    session.switch_seq=session.seq+1;
     session.prev_len=0;
-    SendDlgItemMessageW(panel,1103,CB_SETCURSEL,index,0);
     grant_access();
     uint8_t display=(uint8_t)(index+1);
     if(rd_connection_send(session.peer,RD_MSG_DISPLAY_CHANGED,&display,1))
@@ -517,11 +678,13 @@ static void host_on_tick(void) {
         grant_access();
         status(L"Передача звука остановлена.");
     }
-    if (session.waiting_ack || now-session.last_frame < (unsigned)(1000/session.fps)) return;
+    if(session.seq-session.acked>=3 || session.peer->queued ||
+       session.in_flight[0]+session.in_flight[1]+session.in_flight[2]>=196608 ||
+       now-session.last_frame < (unsigned)(1000/session.fps))return;
     if (now-session.last_display_check>1000) {
         session.last_display_check=now;
         if (!same_monitor()) {
-            stop_session(L"Изменились параметры экрана. Выберите монитор заново.");
+            stop_session(L"Изменились параметры экрана. Подключитесь заново.");
             return;
         }
     }
@@ -554,7 +717,7 @@ static void host_on_tick(void) {
         stop_session(L"Соединение прервано.");
         return;
     }
-    session.waiting_ack=1;
+    session.in_flight[session.seq%3]=(uint32_t)n;
     session.width=(int)w;
     session.height=(int)h;
     return;
@@ -562,22 +725,9 @@ fail:
     stop_session(L"Не удалось подготовить кадр.");
 }
 
-static void list_monitors(void) {
-    HWND box=GetDlgItem(panel,1103);
-    SendMessageW(box,CB_RESETCONTENT,0,0);
-    monitor_count=rd_screen_get_monitors(monitors,16);
-    int primary=0;
-    for (int i=0;i<monitor_count;++i) {
-        wchar_t label[64];
-        swprintf(label,64,L"%d   ·   %d × %d",i+1,monitors[i].width,monitors[i].height);
-        SendMessageW(box,CB_ADDSTRING,0,(LPARAM)label);
-        if (monitors[i].is_primary) primary=i;
-    }
-    SendMessageW(box,CB_SETCURSEL,primary,0);
-}
-
 static int prepare_view(void) {
-    int index=(int)SendDlgItemMessageW(panel,1103,CB_GETCURSEL,0,0);
+    int index=0;
+    for(int i=0;i<monitor_count;i++)if(monitors[i].is_primary)index=i;
     if(index<0||index>=monitor_count)return -1;
     session.monitor=monitors[index];
     rd_screen_config capture={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
@@ -610,6 +760,7 @@ static void destroy_server(void) {
     SetDlgItemTextW(panel,1104,L"");
     if(used) {
         for(int i=1105;i<=1107;i++)CheckDlgButton(panel,i,BST_UNCHECKED);
+        SendDlgItemMessageW(panel,1123,CB_SETCURSEL,0,0);
         CheckDlgButton(panel,1117,BST_UNCHECKED);
     }
     controls();
@@ -789,7 +940,6 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         embedded=!!(GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_CHILD);
         style_share();
         listen_port=(uint16_t)l;
-        list_monitors();
         if(rd_transport_init() || rd_id_load(device_id)) {
             device_id[0]=0;
             status(L"Не удалось получить ID. Проверьте доступ к локальному профилю.");
@@ -805,7 +955,13 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         SetTimer(hwnd,42,16,NULL);
         return TRUE;
     }
-    if(msg==WM_TIMER && w==42) {
+    if((msg==WM_TIMER && w==42) || (msg==RD_SOCKET_EVENT && session.peer && w==session.peer->socket)) {
+        static ULONGLONG second;
+        if(embedded && session.peer && second!=GetTickCount64()/1000) {
+            second=GetTickCount64()/1000;
+            RECT r={0,0,rd_px(panel,345),rd_px(panel,104)};
+            InvalidateRect(panel,&r,FALSE);
+        }
         if(!ticking && (session.peer || IsWindowEnabled(root()))) {
             ticking=1;
             registration_tick();
@@ -831,7 +987,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_PAINT) { paint_share();return TRUE; }
     if (msg==WM_SIZE && panel && GetDlgItem(hwnd,1101)) arrange();
     if (msg==WM_ERASEBKGND) return TRUE;
-    INT_PTR color=rd_colors(msg,w,l,SIDE);
+    INT_PTR color=rd_colors(msg,w,l,embedded?PAPER:SIDE);
     if (color) return color;
     if (msg==WM_HOTKEY && session.server) { stop_session(L"Сеанс остановлен."); return TRUE; }
     if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {
@@ -844,14 +1000,24 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     }
     if (msg==WM_COMMAND) {
         int id=LOWORD(w);
-        if(id==1103 && HIWORD(w)==CBN_SELCHANGE && session.peer && session.peer->authenticated) {
-            int index=(int)SendDlgItemMessageW(hwnd,1103,CB_GETCURSEL,0,0);
-            if(index!=session.monitor.index && swap_monitor(index)) {
-                SendDlgItemMessageW(hwnd,1103,CB_SETCURSEL,session.monitor.index,0);
-                status(L"Не удалось сменить монитор. Проверьте параметры экрана.");
+        if(id==1123 && HIWORD(w)==CBN_SELCHANGE) {
+            int profile=(int)SendDlgItemMessageW(panel,1123,CB_GETCURSEL,0,0);
+            if(profile>=0&&profile<3) {
+                CheckDlgButton(panel,1105,profile==1?BST_CHECKED:BST_UNCHECKED);
+                CheckDlgButton(panel,1106,profile==2?BST_CHECKED:BST_UNCHECKED);
+                CheckDlgButton(panel,1107,BST_UNCHECKED);
+                CheckDlgButton(panel,1117,BST_UNCHECKED);
+                if(session.peer && session.peer->authenticated)grant_access();
+                controls();
             }
             return TRUE;
         }
+        if(embedded && session.peer && session.peer->authenticated && (id==1114||id==1122)) {
+            file_tab=id==1122;
+            arrange();
+            return TRUE;
+        }
+
 
         if(id==1119 || (id==1118 && session.server && !session.peer)) {
             wchar_t invite[80],label[16];
@@ -861,6 +1027,17 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             status(rd_clip_set(root(),invite)?L"Не удалось скопировать данные.":
                    id==1119?L"ID скопирован":L"ID и пароль скопированы. Передайте их личным сообщением.");
             SecureZeroMemory(invite,sizeof(invite));
+            return TRUE;
+        }
+        if(id==1121 && !session.peer && !ticking && *device_id) {
+            ticking=1;
+            int ok=rd_otp_configure(root(),device_id);
+            ticking=0;
+            if(ok>0) {
+                retire(1);
+                status(rd_otp_enabled()==1?L"Двухфакторная аутентификация включена.":
+                       L"Двухфакторная аутентификация отключена.");
+            } else if(ok<0) status(L"Не удалось открыть настройки защиты.");
             return TRUE;
         }
         if(id==1120 && session.server && !session.peer && !ticking) {
@@ -896,11 +1073,20 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             return TRUE;
         }
         if ((id>=1105 && id<=1107) || id==1117) {
+            SendDlgItemMessageW(panel,1123,CB_SETCURSEL,3,0);
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
             if (id==1107 && IsDlgButtonChecked(hwnd,1107))
                 status(L"Codex сможет получать снимки экрана. Действия требуют подтверждения.");
             controls();
+            return TRUE;
+        }
+        if(id==1125 && !session.files_only && session.peer && session.peer->authenticated &&
+            (session.access&RD_ACCESS_EXCHANGE) && !ticking) {
+            ticking=1;
+            release_input();
+            rd_print_offer(&session.file,root(),session.peer,status);
+            ticking=0;
             return TRUE;
         }
         if (id>=1112 && id<=1114 && session.peer && session.peer->authenticated) {

@@ -187,7 +187,16 @@ static void paint_button(HWND w,face *f) {
     int tab=selected||f->style==RD_TAB;
     COLORREF base=f->side?SIDE:PAPER,fg=INK,bg=base,border=bg;
     rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
-    if (f->check) {
+    if(f->style==RD_DEVICE) {
+        int j=(GetDlgCtrlID(w)-3100)%3;
+        COLORREF fill=j==0?RGB(16,91,174):j==1?RGB(18,112,119):RGB(89,79,167);
+        COLORREF glow=j==0?RGB(49,135,222):j==1?RGB(32,152,145):RGB(122,111,203);
+        rd_box(&p,0,0,p.w,p.h,7,hot?glow:fill,hot?BRAND:fill);
+        rd_box(&p,p.w-114,8,102,70,25,glow,glow);
+        rd_glyph(&p,p.w-86,20,45,0xe7f4,RGB(212,235,255));
+        rd_glyph(&p,14,14,16,f->icon,RGB(255,255,255));
+        rd_label(&p,14,p.h-37,p.w-26,28,text,15,600,RGB(255,255,255),0);
+    } else if (f->check) {
         int on=flags&BST_CHECKED, y=(p.h-17)/2;
         COLORREF fill=on ? BRAND:PAPER;
         if(!enabled) fill=on?RGB(177,197,225):SIDE;

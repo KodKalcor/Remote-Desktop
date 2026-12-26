@@ -14,7 +14,8 @@ static int random_bytes(void *buf,ULONG size) {
     return BCryptGenRandom(NULL,buf,size,BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0;
 }
 
-static int local_path(wchar_t path[MAX_PATH],const wchar_t *file) {
+int rd_profile_path(wchar_t path[MAX_PATH],const wchar_t *file) {
+    if(!file || wcslen(file)>24)return -1;
     DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,MAX_PATH);
     if (!n || n>=MAX_PATH-48)return -1;
     wcscat(path,L"\\RemoteDesktop");
@@ -36,7 +37,7 @@ int rd_id_parse(const char *text,char id[10]) {
 
 int rd_id_load(char id[10]) {
     wchar_t path[MAX_PATH];
-    if(local_path(path,L"device.id"))return -1;
+    if(rd_profile_path(path,L"device.id"))return -1;
     for(int attempt=0;attempt<8;attempt++) {
         HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
         DWORD bytes=0;
@@ -159,17 +160,17 @@ void rd_network_format(const rd_network *net,wchar_t value[544]) {
     swprintf(value,544,L"%ls%ls",first,second);
 }
 
-/* The host and viewer prefer opposite ends of the same relay pair. If one
- * node goes down, both can still rendezvous on the surviving node. */
+/* Keep the same fallback order on both sides. Transport measures the TCP
+ * connection time of both nodes independently on each computer. */
 int rd_network_route(const rd_network *net,const char *id,int host,int loopback,rd_transport_config *cfg) {
     if(!*net->relay || strlen(id)!=RD_ID_LEN)return -1;
     if(loopback && (strcmp(net->relay,"127.0.0.1") ||
        (*net->second && strcmp(net->second,"127.0.0.1"))))return -1;
-    int reverse=*net->second && (((id[RD_ID_LEN-1]-'0')&1) ^ !host);
-    cfg->bind_address=reverse?net->second:net->relay;
-    cfg->port=reverse?net->second_port:net->port;
-    cfg->alternate_relay=*net->second?(reverse?net->relay:net->second):NULL;
-    cfg->alternate_port=reverse?net->port:net->second_port;
+    (void)host;
+    cfg->bind_address=net->relay;
+    cfg->port=net->port;
+    cfg->alternate_relay=*net->second?net->second:NULL;
+    cfg->alternate_port=net->second_port;
     return 0;
 }
 static int read_relay(const wchar_t *path, char text[544]) {
@@ -196,7 +197,7 @@ int rd_network_default(rd_network *network) {
 int rd_network_personal(rd_network *network) {
     wchar_t path[MAX_PATH];
     char text[544];
-    if(local_path(path,L"network.ini")||read_relay(path,text))return -1;
+    if(rd_profile_path(path,L"network.ini")||read_relay(path,text))return -1;
     if(!*text)return RD_NETWORK_MISSING;
     return rd_network_parse(!strcmp(text,"@lan")?"":text,network);
 }
@@ -206,7 +207,7 @@ int rd_network_load(rd_network *network) {
 }
 int rd_network_save(const rd_network *network) {
     wchar_t path[MAX_PATH],value[544]=L"@lan";
-    if(local_path(path,L"network.ini"))return -1;
+    if(rd_profile_path(path,L"network.ini"))return -1;
     if(network && *network->relay)rd_network_format(network,value);
     return WritePrivateProfileStringW(L"connection",L"relay",network?value:NULL,path)?0:-1;
 }

@@ -8,17 +8,23 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. The app runs on Windows x64 and is written in C11. The current interface is in Russian.
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Download the builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.3.0).
+
+The Windows x64 client includes chat, file transfers, audio and Codex. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in a locally selected app. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
+
+<p align="center"><img src="../res/windows-home.png" alt="Remote Desktop on Windows" width="900"></p>
 
 ## Connect
 
 Run `bin/rd-client.exe` on both computers and wait for **Сервер ID подключён** (Connected to ID server). They can be on different networks. If the package has no server yet, [configure it once before distribution](#relay).
 
-1. **On the computer that needs help**, select a monitor. Share the nine-digit **Ваш ID** (Your ID) and **Временный пароль** (Temporary password) from the left panel through a private channel.
+1. **On the computer that needs help**, share the nine-digit ID and temporary password at the top of the window through a private channel.
 2. **On the second computer**, enter the ID and click **Подключиться** (Connect). Enter the password when prompted. Spaces in the ID and hyphens in the password are optional.
 3. **The owner** reviews the request, selects permissions and clicks **Разрешить** (Allow). Screen sharing starts after approval.
 
-**Копировать ID и пароль** copies an invitation. Click **Вставить** (Paste) on the other computer and verify the ID. The password changes after five minutes of waiting, at the end of a session, after a declined request or when the owner clicks **Обновить** (Refresh). The ID stays the same when restarting the app in the same Windows profile.
+**Пригласить** copies an invitation. Click **Вставить** (Paste) on the other computer and verify the ID. The password changes after five minutes of waiting, at the end of a session, after a declined request or when the owner clicks **Обновить** (Refresh). The ID stays the same when restarting the app in the same Windows profile.
+
+On Windows, open **Защита** to enroll an authenticator app. After the password, enter a fresh six-digit code before the owner can approve a session. The optional [Windows components](../windows/README.md) include a separate PDF printer queue, logon monitoring, firewall blocks and Defender folder protection. The owner chooses which PDF to send. The recipient can save it and open the print dialog in a PDF viewer.
 
 > [!TIP]
 > Select **Передача файлов** (File transfer) to exchange files without sharing the screen. For an incoming-only window, run `rd-host.exe`.
@@ -37,14 +43,14 @@ By default, the other person can view the selected screen and send messages. The
 - **Запомнить ID** saves the computer to the recent list. You can rename computers and add favorites in the address book. Passwords are never saved there.
 - **Настройки** controls the light or dark theme, image quality and frame rate.
 - **F11** toggles full screen. Select **100 %** for native image size.
-- **Ещё** (More) lets you save a screenshot, record silent AVI video or request another monitor. Changing the shared monitor requires owner approval and stops recording and Codex access.
+- The viewer starts on the primary display. Use the numbered monitor button to select a screen by number and resolution. Switching requires no extra prompt and stops recording and Codex access. **Ещё** (More) also offers screenshots and silent AVI recording.
 - **Отключить** ends the current session. **Стоп** stops accepting requests in this window.
 
 ## Relay
 
 Both computers make outbound connections to the ID servers. Home routers need no port forwarding. Relays see the ID and network addresses, match the two parties and forward the encrypted stream. The desktop apps establish TLS with each other. The owner approves each session.
 
-When configured with a pair, the host registers its ID on one server and the viewer connects to the other. If either server is unavailable, both computers can start a new session through the surviving server. An interrupted session requires a fresh connection.
+The release builds include two linked ID servers. Each endpoint tries both and uses the first responsive TCP connection. The servers forward requests between them when needed. An interrupted session requires a fresh connection. Relay addresses are hidden in the interface and remain visible in network traffic and binaries.
 
 **For administrators.** The source distribution has no public server configured. Run one instance with a publicly reachable TCP port. To use Docker on Linux, run these commands from the project root.
 

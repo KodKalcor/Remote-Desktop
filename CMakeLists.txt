@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.2.2 LANGUAGES C)
+project(remote_desktop VERSION 0.3.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -12,6 +12,8 @@ if(NOT WIN32)
 endif()
 
 enable_language(RC)
+set_property(SOURCE res/desktop.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/share.inc" "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.manifest")
 target_link_libraries(rd-relay PRIVATE ws2_32)
 if(MINGW)
     target_link_options(rd-relay PRIVATE -static -static-libgcc)
@@ -28,6 +30,10 @@ FetchContent_Declare(yyjson
     URL https://codeload.github.com/ibireme/yyjson/tar.gz/refs/tags/0.13.0
     URL_HASH SHA256=34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae)
 FetchContent_MakeAvailable(yyjson)
+FetchContent_Declare(qr
+    URL https://codeload.github.com/nayuki/QR-Code-generator/tar.gz/refs/tags/v1.8.0
+    URL_HASH SHA256=2ec0a4d33d6f521c942eeaf473d42d5fe139abcfa57d2beffe10c5cf7d34ae60)
+FetchContent_MakeAvailable(qr)
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:C>:/utf-8>)
 endif()
@@ -42,6 +48,8 @@ find_package(x264 QUIET)
 find_package(FFmpeg QUIET)
 
 add_library(rd_core
+    src/rd_otp.c
+    ${qr_SOURCE_DIR}/c/qrcodegen.c
     src/rd_protocol.c
     src/rd_session.c
     src/rd_identity.c
@@ -69,6 +77,7 @@ add_library(rd_core
     src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
+target_include_directories(rd_core PRIVATE ${qr_SOURCE_DIR}/c)
 set(RD_DEFAULT_RELAY "" CACHE STRING "One or two ID servers separated by a comma")
 if(RD_DEFAULT_RELAY MATCHES ";|^,|,$|,.*,")
     message(FATAL_ERROR "Use one or two comma-separated ID servers")
@@ -141,6 +150,11 @@ if (BUILD_TESTING)
     add_test(NAME rd_core_tests COMMAND rd_tests)
     rd_desktop_app(rd_session_tests tests/test_session.c)
     add_test(NAME session COMMAND rd_session_tests)
+    find_program(RD_POWERSHELL NAMES pwsh powershell)
+    if(RD_POWERSHELL)
+        add_test(NAME protection_policy COMMAND "${RD_POWERSHELL}" -NoProfile -NonInteractive
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_protection.ps1")
+    endif()
     option(RD_TEST_GUI "Run loopback GUI tests on an isolated Windows desktop" OFF)
     if(RD_TEST_GUI)
         rd_desktop_app(rd-test-host src/host_main.c)
@@ -156,10 +170,13 @@ endif()
 install(TARGETS rd-host rd-client rd-relay rd-codex RUNTIME DESTINATION bin COMPONENT desktop)
 install(FILES res/rd-server.ini.example DESTINATION bin COMPONENT desktop)
 install(FILES deploy/rd-relay.service DESTINATION deploy COMPONENT desktop)
+install(FILES windows/Setup-RemoteDesktop.ps1 windows/README.md DESTINATION Windows COMPONENT desktop)
 install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
-install(FILES res/logo-header.svg DESTINATION res COMPONENT desktop)
+install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
+install(FILES res/logo-header.svg res/windows-home.png DESTINATION res COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
+install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)
 if(MINGW)
     get_filename_component(RD_CC_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
     foreach(pkg libjpeg-turbo mbedtls libgcc)

@@ -88,3 +88,29 @@ BEGIN
  PUSHBUTTON "Отмена",IDCANCEL,113,168,80,22,WS_GROUP
  DEFPUSHBUTTON "Применить",IDOK,200,168,90,22
 END
+
+109 DIALOGEX 0,0,320,262
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Защита входящих подключений"
+FONT 10, "Segoe UI"
+BEGIN
+ LTEXT "Двухфакторная аутентификация",1700,12,10,296,16
+ CONTROL "",1701,"STATIC",SS_OWNERDRAW,10,32,144,141
+ LTEXT "Отсканируйте QR-код в приложении-аутентификаторе и введите шесть цифр.",1702,161,39,145,60
+ LTEXT "Одноразовый код",1703,161,109,144,16
+ EDITTEXT 1704,161,126,140,21,ES_NUMBER | ES_PASSWORD
+ LTEXT "",1705,12,172,296,23
+ LTEXT "Принтер и защита Windows настраиваются отдельно. Инструкция находится в папке Windows рядом с программой.",-1,12,195,296,29
+ PUSHBUTTON "Отмена",IDCANCEL,126,230,82,22
+ DEFPUSHBUTTON "Включить",IDOK,216,230,90,22
+END
+110 DIALOGEX 0,0,246,116
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Подтверждение входа"
+FONT 10,"Segoe UI"
+BEGIN
+ LTEXT "Введите шестизначный код из приложения-аутентификатора.",-1,12,10,222,28
+ EDITTEXT 1704,12,43,222,21,ES_NUMBER | ES_PASSWORD
+ PUSHBUTTON "Отмена",IDCANCEL,50,80,82,22
+ DEFPUSHBUTTON "Отправить",IDOK,140,80,94,22
+END

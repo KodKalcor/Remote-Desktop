@@ -3,6 +3,9 @@
 #include "rd_ui.h"
 #include "rd_session.h"
 #include "rd_identity.h"
+#include "rd_otp.h"
+#include <time.h>
+#include <bcrypt.h>
 #include <stdio.h>
 
 static wchar_t desktop_name[80];
@@ -45,29 +48,29 @@ static int dialog_file(HWND dlg,const wchar_t *path) {
     return 1;
 }
 
-static int file_round_trip(void) {
+static int file_round_trip(int printing) {
     wchar_t dir[MAX_PATH],src[MAX_PATH],dst[MAX_PATH];
     DWORD len=GetTempPathW(MAX_PATH,dir);
     if (!len || len>=MAX_PATH-50) return 0;
-    swprintf(src,MAX_PATH,L"%lsrd-%lu-%llu-in.bin",dir,GetCurrentProcessId(),GetTickCount64());
-    swprintf(dst,MAX_PATH,L"%lsrd-%lu-%llu-out.bin",dir,GetCurrentProcessId(),GetTickCount64());
+    swprintf(src,MAX_PATH,L"%lsrd-%lu-%llu-in.%ls",dir,GetCurrentProcessId(),GetTickCount64(),printing?L"pdf":L"bin");
+    swprintf(dst,MAX_PATH,L"%lsrd-%lu-%llu-out.%ls",dir,GetCurrentProcessId(),GetTickCount64(),printing?L"pdf":L"bin");
     if (GetFileAttributesW(dst)!=INVALID_FILE_ATTRIBUTES) return 0;
     HANDLE f=CreateFileW(src,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if (f==INVALID_HANDLE_VALUE) return 0;
     unsigned char data[65536],actual[65536];
     DWORD n;
     for (size_t j=0;j<sizeof(data);++j) data[j]=(unsigned char)(j*31);
-    int chunks=live?4:145;
+    int chunks=printing?1:live?4:145;
     for (int i=0;i<chunks;++i) {
-        data[0]=(unsigned char)i;
+        if(printing)memcpy(data,"%PDF-1.7",8);else data[0]=(unsigned char)i;
         if (!WriteFile(f,data,sizeof(data),&n,NULL) || n!=sizeof(data)) { CloseHandle(f); return 0; }
     }
     CloseHandle(f);
-    PostMessageW(window,WM_COMMAND,RD_UI_BTN_FILE_XFER,0);
-    if (!dialog_file(prompt_for(client.dwProcessId,NULL),src)) {
+    PostMessageW(printing?panel:window,WM_COMMAND,printing?1125:RD_UI_BTN_FILE_XFER,0);
+    if (!dialog_file(printing?prompt_for(server.dwProcessId,panel):prompt_for(client.dwProcessId,NULL),src)) {
         fprintf(stderr,"File picker missing\n"); DeleteFileW(src); return 0;
     }
-    if (!dialog_file(prompt_for(server.dwProcessId,panel),dst)) {
+    if (!dialog_file(printing?prompt_for(client.dwProcessId,NULL):prompt_for(server.dwProcessId,panel),dst)) {
         fprintf(stderr,"Save dialog missing\n"); DeleteFileW(src); return 0;
     }
     for (int i=0;i<400 && GetFileAttributesW(dst)==INVALID_FILE_ATTRIBUTES;++i) {
@@ -87,8 +90,17 @@ static int file_round_trip(void) {
         return 0;
     }
     int ok=1;
+    if(printing) {
+        HWND choice=prompt_for(client.dwProcessId,NULL);
+        if(!choice||!GetDlgItem(choice,IDNO))ok=0;
+        else {
+            PostMessageW(choice,WM_COMMAND,IDNO,0);
+            for(int i=0;i<100 && IsWindow(choice);i++)Sleep(20);
+            if(IsWindow(choice)||!IsWindowEnabled(window))ok=0;
+        }
+    }
     for (int i=0;i<chunks;++i) {
-        data[0]=(unsigned char)i;
+        if(!printing)data[0]=(unsigned char)i;
         if (!ReadFile(f,actual,sizeof(actual),&n,NULL) || n!=sizeof(data) || memcmp(data,actual,n)) ok=0;
     }
     if (!ReadFile(f,actual,1,&n,NULL) || n) ok=0;
@@ -202,16 +214,32 @@ static int frame(int expected) {
     }
     return 0;
 }
+static int select_screen(int index,int width) {
+    PostMessageW(window,WM_COMMAND,RD_UI_DISPLAY_BASE+index,0);
+    for(int i=0;i<180;i++) {
+        wchar_t label[8]={0};
+        SendDlgItemMessageW(window,RD_UI_BTN_DISPLAY,WM_GETTEXT,8,(LPARAM)label);
+        if(_wtoi(label)==index+1 && SendMessageW(window,RD_UI_FRAME_WIDTH,0,0)==width &&
+            IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_DISPLAY)))return 1;
+        Sleep(40);
+    }
+    return 0;
+}
 static int chat_round_trip(void) {
     PostMessageW(window,WM_COMMAND,RD_UI_BTN_CHAT,0);
     HWND chat=prompt_for(client.dwProcessId,NULL);
     if(!chat || !GetDlgItem(chat,1402))return 0;
     SendDlgItemMessageW(chat,1402,WM_SETTEXT,0,(LPARAM)L"client-to-host");
     PostMessageW(chat,WM_COMMAND,IDOK,0);
-    HWND host_chat=prompt_for(server.dwProcessId,panel);
+    HWND host_chat=GetDlgItem(panel,1126);
+    if(!host_chat)host_chat=prompt_for(server.dwProcessId,panel);
     if(!host_chat || !GetDlgItem(host_chat,1401))return 0;
     wchar_t text[512]={0};
-    SendDlgItemMessageW(host_chat,1401,WM_GETTEXT,512,(LPARAM)text);
+    for(int i=0;i<100;i++) {
+        SendDlgItemMessageW(host_chat,1401,WM_GETTEXT,512,(LPARAM)text);
+        if(wcsstr(text,L"client-to-host"))break;
+        Sleep(40);
+    }
     if (!wcsstr(text,L"client-to-host"))return 0;
     SendDlgItemMessageW(host_chat,1402,WM_SETTEXT,0,(LPARAM)L"host-to-client");
     PostMessageW(host_chat,WM_COMMAND,IDOK,0);
@@ -264,7 +292,7 @@ static int use_package(const wchar_t *path,unsigned port) {
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
-    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat"};
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key"};
     wchar_t name[MAX_PATH];
     for(size_t i=0;i<ARRAYSIZE(files);i++) {
         swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
@@ -316,6 +344,8 @@ int main(int argc,char **argv) {
     CHECK(desktop && SetThreadDesktop(desktop));
     CHECK(make_profile(host_path,L'H') && make_profile(client_path,L'C'));
     CHECK(!rd_transport_init());
+    unsigned char seed[20];
+    char totp[7];
     for (int run=live?1:0;run<4;run+=live?2:1) {
         if(run>0) {
             close_child(&server,panel);
@@ -332,6 +362,10 @@ int main(int argc,char **argv) {
         }
         {
             CHECK(run==3&&!live?use_package(host_path,port):use_profile(host_path,run==2?port:0));
+            if(run==3) {
+                CHECK(!BCryptGenRandom(NULL,seed,sizeof(seed),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+                CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30-1,totp) && !rd_otp_enroll(seed,totp));
+            }
             if(live && run==3)swprintf(cmd,128,L".\\rd-client.exe");
             else if(live)swprintf(cmd,128,L".\\rd-test-host.exe --server");
             else if(run==3)swprintf(cmd,ARRAYSIZE(cmd),L"\"%ls\\rd-client.exe\" --loopback",host_path);
@@ -343,6 +377,7 @@ int main(int argc,char **argv) {
                 panel=GetDlgItem(main_host,3300);
             } else panel=find_window(server.dwProcessId,L"#32770");
             CHECK(panel&&GetDlgItem(panel,1110));
+            CHECK(!GetDlgItem(panel,1103));
         }
         CHECK(issued(code,previous));
         if(run>=2 && !live) {
@@ -435,6 +470,18 @@ int main(int argc,char **argv) {
         strcpy(previous,code);
         SecureZeroMemory(code,sizeof(code));
         PostMessageW(password,WM_COMMAND,IDOK,0);
+        if(run==3) {
+            HWND confirm=prompt_for(client.dwProcessId,password);
+            if(!confirm)confirm=prompt_for(client.dwProcessId,NULL);
+            CHECK(confirm && GetDlgItem(confirm,1704));
+            CHECK(!IsWindowEnabled(GetDlgItem(panel,1110)));
+            PostMessageW(panel,WM_COMMAND,1110,0);
+            CHECK(frame(0)&&!IsWindowEnabled(GetDlgItem(panel,1113)));
+            CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30,totp));
+            CHECK(SendDlgItemMessageA(confirm,1704,WM_SETTEXT,0,(LPARAM)totp));
+            PostMessageW(confirm,WM_COMMAND,IDOK,0);
+            puts("Second factor required before owner consent and file access");
+        }
         CHECK(wait_flag(panel,1110,1));
         CHECK(!IsWindowEnabled(GetDlgItem(panel,1114)) && frame(0));
         if (!run) {
@@ -448,7 +495,7 @@ int main(int argc,char **argv) {
             CHECK(wait_flag(panel,1113,1));
             CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
             CHECK(frame(0)&&IsWindowVisible(GetDlgItem(window,RD_UI_BTN_OFFER)));
-            CHECK(file_round_trip()&&frame(0));
+            CHECK(file_round_trip(0)&&frame(0));
             CHECK(chat_round_trip() && frame(0));
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
@@ -457,6 +504,17 @@ int main(int argc,char **argv) {
             PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1114,1));
             CHECK(frame(1));
+            CHECK(SendMessageW(window,RD_UI_FRAME_WIDTH,0,0)==800);
+            CHECK(select_screen(1,640)&&select_screen(0,800));
+            puts("Viewer switched 1 -> 2 -> 1 with matching frame sizes and no host dialog");
+            if(live) {
+                for(int sample=0;sample<4;sample++) {
+                    Sleep(1600);
+                    long ms=(long)SendMessageW(window,RD_UI_LATENCY,0,0);
+                    printf("Application RTT %ld ms\n",ms);
+                    CHECK(ms>0 && frame(1));
+                }
+            }
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1112)));
             SendDlgItemMessageW(panel,1106,BM_CLICK,0,0);
             CHECK(wait_flag(panel,1112,1));
@@ -467,7 +525,12 @@ int main(int argc,char **argv) {
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
                 CHECK(frame(1) && GetDlgItem(window,1090));
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
-                CHECK(file_round_trip());
+                CHECK(file_round_trip(0));
+                if(!live) {
+                    Sleep(250);
+                    CHECK(file_round_trip(1));
+                    puts("Print job saved byte for byte, PDF opening declined");
+                }
                 puts(live?"Internet session, 256 KiB matched byte for byte":"9 MiB + 64 KiB transfer matched byte for byte");
                 CHECK(chat_round_trip());
                 puts("Bidirectional chat passed");

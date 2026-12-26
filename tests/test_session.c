@@ -1,5 +1,7 @@
 #include "rd_session.h"
 #include "rd_identity.h"
+#include "rd_otp.h"
+#include <time.h>
 #include "rd_codex.h"
 #include "rd_audio.h"
 #include "rd_record.h"
@@ -18,6 +20,33 @@ static int record(rd_input_event *event) {
 }
 
 int main(void) {
+    rd_displays screens={.count=2,.active=2,.width={1280,1920},.height={800,1080}},roundtrip;
+    uint8_t list[66];
+    CHECK(rd_displays_pack(list,&screens)==10);
+    CHECK(!rd_displays_unpack(&roundtrip,list,10) && roundtrip.active==2 && roundtrip.width[1]==1920);
+    CHECK(rd_displays_unpack(&roundtrip,list,9)<0);
+    list[1]=0;
+    CHECK(rd_displays_unpack(&roundtrip,list,10)<0);
+    list[1]=3;
+    CHECK(rd_displays_unpack(&roundtrip,list,10)<0);
+    const unsigned char seed[]="12345678901234567890";
+    char otp[7];
+    CHECK(!rd_otp_value(seed,59/30,otp) && !strcmp(otp,"287082"));
+    CHECK(!rd_otp_value(seed,1111111109/30,otp) && !strcmp(otp,"081804"));
+    wchar_t scratch[MAX_PATH],dir[MAX_PATH],old_profile[MAX_PATH],key_path[MAX_PATH];
+    CHECK(GetEnvironmentVariableW(L"LOCALAPPDATA",old_profile,MAX_PATH)<MAX_PATH);
+    CHECK(GetTempPathW(MAX_PATH,scratch) && GetTempFileNameW(scratch,L"otp",0,dir));
+    CHECK(DeleteFileW(dir)&&CreateDirectoryW(dir,NULL)&&SetEnvironmentVariableW(L"LOCALAPPDATA",dir));
+    CHECK(!rd_otp_enabled());
+    uint64_t step=(uint64_t)time(NULL)/30;
+    CHECK(!rd_otp_value(seed,step,otp) && !rd_otp_enroll(seed,otp));
+    CHECK(rd_otp_enabled()==1 && rd_otp_verify(otp) && rd_otp_verify("123x56"));
+    CHECK(!rd_otp_value(seed,step+1,otp) && !rd_otp_verify(otp) && rd_otp_verify(otp));
+    CHECK(!rd_profile_path(key_path,L"otp.key") && DeleteFileW(key_path));
+    HANDLE bad_key=CreateFileW(key_path,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
+    CHECK(bad_key!=INVALID_HANDLE_VALUE && CloseHandle(bad_key) && rd_otp_enabled()<0 && DeleteFileW(key_path));
+    CHECK(!rd_profile_path(key_path,L"") && RemoveDirectoryW(key_path) && RemoveDirectoryW(dir));
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",old_profile));
     unsigned char key[16], parsed[16];
     char id[10],pass[20],room_id[9];
     wchar_t shown[16];
@@ -42,9 +71,9 @@ int main(void) {
     CHECK(!rd_network_parse("one.test:30001, two.test",&net));
     rd_transport_config host={0},viewer={0};
     CHECK(!rd_network_route(&net,"100000000",1,0,&host) && !rd_network_route(&net,"100000000",0,0,&viewer));
-    CHECK(!strcmp(host.bind_address,"one.test") && host.port==30001 && viewer.port==21118);
-    CHECK(!strcmp(host.alternate_relay,viewer.bind_address) && host.port==viewer.alternate_port);
-    CHECK(!rd_network_route(&net,"100000001",1,0,&host) && host.port==21118);
+    CHECK(!strcmp(host.bind_address,"one.test") && host.port==30001 && viewer.port==30001);
+    CHECK(!strcmp(host.alternate_relay,viewer.alternate_relay) && viewer.alternate_port==21118);
+    CHECK(!rd_network_route(&net,"100000001",1,0,&host) && host.port==30001);
     CHECK(!rd_network_parse("127.0.0.1,two.test",&net) && rd_network_route(&net,"100000000",1,1,&host));
     wchar_t routes[544];
     rd_network_format(&net,routes);

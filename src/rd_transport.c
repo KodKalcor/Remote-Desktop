@@ -116,6 +116,8 @@ void rd_transport_cleanup(void) {
 /* A fresh high-entropy invitation authenticates both peers during TLS.
  * Never negotiate certificate-only or plaintext fallback in this mode. */
 static int tls_pair(rd_tls_ctx *tls, const unsigned char *key) {
+    static const char *protocols[]={RD_DISPLAY_PROTOCOL,NULL};
+    if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols))return -1;
     static const unsigned char id[] = "RemoteDesktop-v2";
     static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
     mbedtls_ssl_conf_min_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -123,6 +125,10 @@ static int tls_pair(rd_tls_ctx *tls, const unsigned char *key) {
     mbedtls_ssl_conf_ciphersuites(&tls->conf, suites);
     if (mbedtls_ssl_conf_psk(&tls->conf, key, 16, id, sizeof(id)-1) != 0) return -1;
     return mbedtls_ssl_setup(&tls->ssl, &tls->conf);
+}
+
+int rd_connection_displays(const rd_connection *conn) {
+    return conn && conn->tls && mbedtls_ssl_get_alpn_protocol(&conn->tls->ssl)!=NULL;
 }
 
 /* TLS Server initialization */
@@ -688,10 +694,10 @@ static int connection_process_messages(rd_connection *conn) {
 
 /* The relay only sees a role and room number. The TLS handshake runs
  * between the two desktop apps once the relay acknowledges the pairing. */
-static rd_socket_t relay_try(const rd_transport_config *cfg, char role) {
-    rd_socket_t sock;
-    if (!cfg->pairing_key || !cfg->bind_address || strlen(cfg->relay_room)!=8 ||
-        socket_connect(cfg->bind_address,cfg->port,&sock)) return RD_SOCKET_INVALID;
+static rd_socket_t relay_try(const rd_transport_config *cfg,char role,rd_socket_t sock) {
+    if(sock==RD_SOCKET_INVALID && socket_connect(cfg->bind_address,cfg->port,&sock))return RD_SOCKET_INVALID;
+    int one=1;
+    setsockopt(sock,IPPROTO_TCP,TCP_NODELAY,(char *)&one,sizeof(one));
     int registering=role=='H' && cfg->register_id;
     char hello[12]={'R','D','2',registering?'I':role};
     memcpy(hello+4,cfg->relay_room,8);
@@ -710,13 +716,74 @@ static rd_socket_t relay_try(const rd_transport_config *cfg, char role) {
     return sock;
 }
 
+/* Race only the TCP handshakes. Sending an ID to both ports would consume
+ * two registrations or create two simultaneous requests for one session. */
+static int first_relay(const rd_transport_config routes[2],rd_socket_t *winner) {
+    SOCKET sockets[2]={INVALID_SOCKET,INVALID_SOCKET};
+    struct addrinfo hints={0},*addresses[2]={0};
+    hints.ai_family=AF_UNSPEC;
+    hints.ai_socktype=SOCK_STREAM;
+    hints.ai_protocol=IPPROTO_TCP;
+    for(int i=0;i<2;++i) {
+        char port[6];
+        snprintf(port,sizeof(port),"%u",routes[i].port);
+        if(getaddrinfo(routes[i].bind_address,port,&hints,addresses+i))addresses[i]=NULL;
+    }
+    int best=-1;
+    for(int i=0;i<2;++i) {
+        struct addrinfo *a=addresses[i];
+        if(!a)continue;
+        SOCKET s=socket(a->ai_family,a->ai_socktype,a->ai_protocol);
+        if(s==INVALID_SOCKET)continue;
+        if(socket_set_nonblocking(s)) {socket_close(s);continue;}
+        sockets[i]=s;
+        if(!connect(s,a->ai_addr,(int)a->ai_addrlen)){best=i;break;}
+        int err=WSAGetLastError();
+        if(err!=WSAEWOULDBLOCK && err!=WSAEINPROGRESS) {
+            socket_close(s);sockets[i]=INVALID_SOCKET;
+        }
+    }
+    ULONGLONG until=GetTickCount64()+2200;
+    while(best<0) {
+        fd_set writes,errors;
+        FD_ZERO(&writes);
+        for(int i=0;i<2;i++)if(sockets[i]!=INVALID_SOCKET)FD_SET(sockets[i],&writes);
+        ULONGLONG now=GetTickCount64();
+        if(!writes.fd_count || now>=until)break;
+        errors=writes;
+        long left=(long)(until-now);
+        struct timeval tv={left/1000,(left%1000)*1000};
+        if(select(0,NULL,&writes,&errors,&tv)<=0)break;
+        for(int i=0;i<2;i++) {
+            SOCKET s=sockets[i];
+            if(s==INVALID_SOCKET || (!FD_ISSET(s,&writes)&&!FD_ISSET(s,&errors)))continue;
+            int err=0,len=sizeof(err);
+            if(!FD_ISSET(s,&errors) && !getsockopt(s,SOL_SOCKET,SO_ERROR,(char*)&err,&len) && !err) {
+                best=i;break;
+            }
+            socket_close(s);sockets[i]=INVALID_SOCKET;
+        }
+    }
+    for(int i=0;i<2;i++) {
+        if(addresses[i])freeaddrinfo(addresses[i]);
+        if(best==i)*winner=sockets[i];
+        else if(sockets[i]!=INVALID_SOCKET)socket_close(sockets[i]);
+    }
+    return best;
+}
+
 static rd_socket_t relay_connect(const rd_transport_config *cfg,char role) {
-    rd_socket_t s=relay_try(cfg,role);
-    if(s!=RD_SOCKET_INVALID || !cfg->alternate_relay)return s;
-    rd_transport_config alternate=*cfg;
-    alternate.bind_address=cfg->alternate_relay;
-    alternate.port=cfg->alternate_port;
-    return relay_try(&alternate,role);
+    if(!cfg->pairing_key || !cfg->bind_address || strlen(cfg->relay_room)!=8)return RD_SOCKET_INVALID;
+    if(!cfg->alternate_relay)return relay_try(cfg,role,RD_SOCKET_INVALID);
+    rd_transport_config routes[2]={*cfg,*cfg};
+    routes[1].bind_address=cfg->alternate_relay;
+    routes[1].port=cfg->alternate_port;
+    rd_socket_t s=RD_SOCKET_INVALID;
+    int chosen=first_relay(routes,&s);
+    if(chosen<0)chosen=0;
+    s=relay_try(&routes[chosen],role,s);
+    if(s!=RD_SOCKET_INVALID)return s;
+    return relay_try(&routes[1-chosen],role,RD_SOCKET_INVALID);
 }
 
 /* Server implementation */

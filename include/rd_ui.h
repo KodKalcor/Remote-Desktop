@@ -25,6 +25,8 @@
 #define RD_UI_CONNECTION_STATUS  (RD_UI_MSG_BASE + 4)
 #define RD_UI_ERROR              (RD_UI_MSG_BASE + 5)
 #define RD_UI_STATS_UPDATE       (RD_UI_MSG_BASE + 6)
+#define RD_UI_LATENCY            (RD_UI_MSG_BASE + 7)
+#define RD_UI_FRAME_WIDTH        (RD_UI_MSG_BASE + 8)
 
 /* Connection info for UI */
 typedef struct rd_connection_info {
@@ -150,6 +152,7 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_MORE        1016
 #define RD_UI_BTN_RECORD      1017
 #define RD_UI_BTN_DISPLAY     1018
+#define RD_UI_DISPLAY_BASE    4100
 
 /* Status bar parts */
 #define RD_UI_STATUS_CONNECTION 0

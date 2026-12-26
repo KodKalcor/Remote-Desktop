@@ -1,5 +1,6 @@
 #include "rd_session.h"
 #include "rd_identity.h"
+#include "rd_otp.h"
 #include "rd_design.h"
 #include "rd_codex.h"
 #include "rd_audio.h"
@@ -17,6 +18,9 @@ static rd_transport *transport;
 static rd_connection *peer;
 static rd_image image;
 static unsigned char access;
+static int otp_requested;
+static rd_displays displays;
+static int switching;
 static unsigned char quality[]={80,20};
 static ULONGLONG started, last_ping, last_packet;
 static rd_connection_info address;
@@ -95,11 +99,28 @@ static void remember_address(void) {
     rd_ui_add_connection(ui,&address);
 }
 
+static void display_label(void) {
+    wchar_t current[4]={0};
+    if(displays.active)swprintf(current,4,L"%u",(unsigned)displays.active);
+    HWND button=GetDlgItem(rd_ui_get_window(ui),RD_UI_BTN_DISPLAY);
+    SetWindowTextW(button,current);
+    EnableWindow(button,!switching&&displays.count!=1);
+}
 static int receive_message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
     (void)ctx;
     const unsigned char *p=data;
     last_packet=GetTickCount64();
     if (h->type==RD_MSG_HELLO) return c->authenticated || h->payload_size ? -1 : 0;
+    if(h->type==RD_MSG_TOTP_REQUEST) {
+        if(c->authenticated||otp_requested||h->payload_size)return -1;
+        otp_requested=1;
+        char code[7]={0};
+        int rc=rd_otp_prompt(rd_ui_get_window(ui),code);
+        if(!rc)rc=rd_connection_send(c,RD_MSG_TOTP_CODE,code,6);
+        SecureZeroMemory(code,sizeof(code));
+        started=last_packet=GetTickCount64();
+        return rc;
+    }
     if (h->type==RD_MSG_ACCESS) {
         if (h->payload_size!=1 || (address.files_only ?
             p[0]!=(RD_ACCESS_FILES_ONLY|RD_ACCESS_EXCHANGE) : (!(p[0]&RD_ACCESS_VIEW)||p[0]>31))) return -1;
@@ -144,12 +165,17 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         if (ticket==bridge.ticket) rd_bridge_answer(&bridge,p[4]);
         return 0;
     }
+    case RD_MSG_DISPLAYS:
+        if(!rd_connection_displays(c)||rd_displays_unpack(&displays,data,h->payload_size))return -1;
+        display_label();
+        return 0;
     case RD_MSG_DISPLAY_CHANGED:
-        if(h->payload_size!=1 || p[0]>16)return -1;
-        if(!p[0]) {report(L"Смена монитора недоступна или отклонена");return 0;}
+        if(h->payload_size!=1 || p[0]>16 || (displays.count && p[0]>displays.count))return -1;
+        if(!p[0]) {switching=0;display_label();report(L"Смена монитора недоступна");return 0;}
         end_recording(L"Запись завершена при смене монитора");
+        displays.active=p[0];switching=2;display_label();
         frame_width=frame_height=0;
-        report(L"Владелец сменил монитор");
+        report(L"Переключение монитора…");
         return 0;
     case RD_MSG_SCREEN_FRAME: {
         rd_frame_info info;
@@ -157,6 +183,12 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         rd_ui_update_frame(ui,&info,image.pixels);
         frame_width=(int)info.width;
         frame_height=(int)info.height;
+        if(switching==2) {
+            switching=0;display_label();
+            wchar_t message[64];
+            swprintf(message,64,L"Монитор %u  ·  %d × %d",(unsigned)displays.active,frame_width,frame_height);
+            report(message);
+        }
         if(recording && rd_record_write(recording,p+RD_FRAME_WIRE_HEADER_SIZE,h->payload_size-RD_FRAME_WIRE_HEADER_SIZE,
                                         info.width,info.height,last_packet))
             end_recording(L"Запись завершена · изменился формат кадра");
@@ -176,6 +208,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         uint32_t seq=htonl(info.frame_number);
         return rd_connection_send(c,RD_MSG_ACK,&seq,sizeof(seq));
     }
+    case RD_MSG_PRINT_JOB:
     case RD_MSG_FILE_TRANSFER:
     case RD_MSG_FILE_STATE:
     case RD_MSG_FILE_DATA:
@@ -208,6 +241,8 @@ static void finish(const char *text) {
     if (transport) rd_transport_destroy(transport);
     transport=NULL;
     peer=NULL;
+    displays=(rd_displays){0};switching=0;
+    if(IsWindow(rd_ui_get_window(ui)))display_label();
     disable_codex();
     frame_width=frame_height=0;
     access=0;
@@ -274,7 +309,7 @@ static void disconnect(void *ctx) {
 
 static void input(const rd_input_event *e,void *ctx) {
     (void)ctx;
-    if (dialing || !peer || !peer->authenticated || !(access & RD_ACCESS_CONTROL)) return;
+    if (dialing || !peer || !peer->authenticated || switching || !(access & RD_ACCESS_CONTROL)) return;
     uint8_t bytes[RD_INPUT_SIZE];
     rd_input_pack(bytes,e);
     rd_connection_send(peer,RD_MSG_INPUT,bytes,sizeof(bytes));
@@ -284,8 +319,30 @@ static void action(int id,void *ctx) {
     (void)ctx;
     if (dialing || !peer || !peer->authenticated) return;
     if(id==RD_UI_BTN_RECORD && !address.files_only) {toggle_recording();return;}
-    if(id==RD_UI_BTN_DISPLAY && !address.files_only) {
-        if(!rd_connection_send(peer,RD_MSG_SELECT_DISPLAY,NULL,0))report(L"Запрос отправлен владельцу");
+    if(id==RD_UI_BTN_DISPLAY || (id>=RD_UI_DISPLAY_BASE&&id<RD_UI_DISPLAY_BASE+RD_DISPLAY_LIMIT)) {
+        if(address.files_only||switching||displays.count==1)return;
+        HWND owner=rd_ui_get_window(ui);
+        if(id==RD_UI_BTN_DISPLAY && displays.count) {
+            HMENU menu=CreatePopupMenu();
+            if(!menu)return;
+            for(int i=0;i<displays.count;i++) {
+                wchar_t label[80];
+                swprintf(label,80,L"Монитор %d     %u × %u",i+1,(unsigned)displays.width[i],(unsigned)displays.height[i]);
+                AppendMenuW(menu,MF_STRING|(displays.active==i+1?MF_CHECKED:0),RD_UI_DISPLAY_BASE+i,label);
+            }
+            RECT r;
+            GetWindowRect(GetDlgItem(owner,RD_UI_BTN_DISPLAY),&r);
+            id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN,r.right,r.bottom,0,owner,NULL);
+            DestroyMenu(menu);
+            if(!id)return;
+        }
+        int index=id-RD_UI_DISPLAY_BASE;
+        if(id!=RD_UI_BTN_DISPLAY && (index<0||index>=displays.count||index+1==displays.active))return;
+        uint8_t selected=(uint8_t)(index+1);
+        if(!rd_connection_send(peer,RD_MSG_RELEASE,NULL,0)&&
+           !rd_connection_send(peer,RD_MSG_SELECT_DISPLAY,displays.count?&selected:NULL,displays.count?1:0)) {
+            switching=1;display_label();report(L"Переключение монитора…");
+        }
         return;
     }
     if (id==RD_UI_BTN_AI && (access & RD_ACCESS_AI)) {
@@ -337,11 +394,14 @@ static void tick(void *ctx) {
             finish(cancelled ? "Подключение отменено" : dial_error);
             return;
         }
+        otp_requested=0;
         if(address.files_only && rd_connection_send(peer,RD_MSG_FILE_SESSION,NULL,0)) {
             finish("Не удалось запросить передачу файлов");
             return;
         }
-        started=last_ping=last_packet=now;
+        WSAAsyncSelect(peer->socket,rd_ui_get_window(ui),RD_SOCKET_EVENT,FD_READ|FD_WRITE|FD_CLOSE);
+        started=last_packet=now;
+        last_ping=0;
         rd_ui_set_state(ui,RD_UI_STATE_AUTHENTICATING,"Ожидание разрешения владельца");
     }
     if (!peer) return;
@@ -358,7 +418,8 @@ static void tick(void *ctx) {
         }
         if (!rc) break;
     }
-    if (peer->authenticated && now-last_ping>2500) {
+    now=GetTickCount64();
+    if (peer->authenticated && now-last_ping>1500) {
         last_ping=now;
         rd_connection_send(peer,RD_MSG_PING,&now,sizeof(now));
     }

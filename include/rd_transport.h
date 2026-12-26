@@ -7,6 +7,7 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#define RD_SOCKET_EVENT (WM_APP+137)
 typedef SOCKET rd_socket_t;
 #define RD_SOCKET_INVALID INVALID_SOCKET
 #define RD_SOCKET_ERROR SOCKET_ERROR
@@ -125,6 +126,7 @@ int rd_connection_send(rd_connection *conn, rd_message_type type, const void *pa
 
 /* Receive and process messages (non-blocking, call in loop) */
 int rd_connection_poll(rd_connection *conn, int timeout_ms);
+int rd_connection_displays(const rd_connection *conn);
 
 /* Close connection gracefully */
 void rd_connection_close(rd_connection *conn);

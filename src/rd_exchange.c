@@ -63,6 +63,7 @@ int rd_clip_set(HWND owner, const wchar_t *text) {
 
 static HWND chat;
 static rd_connection *chat_peer;
+static int docked;
 static void append_line(const wchar_t *author,const wchar_t *line) {
     HWND h=GetDlgItem(chat,1401);
     SYSTEMTIME now;
@@ -116,6 +117,7 @@ static INT_PTR CALLBACK chat_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     INT_PTR color=rd_colors(m,a,b,PAPER);
     if(color)return color;
     if(m==WM_CLOSE || (m==WM_COMMAND&&LOWORD(a)==IDCANCEL)) {
+        if(docked)return TRUE;
         ShowWindow(w,SW_HIDE);
         return TRUE;
     }
@@ -140,10 +142,27 @@ static INT_PTR CALLBACK chat_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
 void rd_chat_close(void) {
     if(chat)DestroyWindow(chat);
     chat=NULL;
+    docked=0;
     chat_peer=NULL;
 }
 int rd_chat_route(MSG *msg) {
     return chat&&IsWindowVisible(chat)&&IsDialogMessageW(chat,msg);
+}
+HWND rd_chat_dock(HWND parent,rd_connection *peer) {
+    if(!peer || !peer->authenticated)return NULL;
+    if(!chat) {
+        chat=CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(106),parent,chat_proc,0);
+        if(!chat)return NULL;
+        SetWindowLongPtrW(chat,GWL_STYLE,WS_CHILD|WS_CLIPCHILDREN|DS_CONTROL);
+        SetWindowLongPtrW(chat,GWL_EXSTYLE,WS_EX_CONTROLPARENT);
+        SetParent(chat,parent);
+        SetWindowLongPtrW(chat,GWLP_ID,1126);
+        SetWindowPos(chat,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);
+        chat_peer=peer;
+        docked=1;
+        append_line(L"Система",L"Сеанс начат");
+    }
+    return chat;
 }
 static int show_chat(HWND owner,rd_connection *peer,const wchar_t *line) {
     if(!chat) {
@@ -158,6 +177,11 @@ static int show_chat(HWND owner,rd_connection *peer,const wchar_t *line) {
         int y=min(r.top+44,mi.rcWork.bottom-(area.bottom-area.top));
         SetWindowPos(chat,NULL,max(x,mi.rcWork.left),max(y,mi.rcWork.top),0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
         chat_peer=peer;
+    }
+    if(docked) {
+        if(line)append_line(L"Собеседник",line);
+        else SetFocus(GetDlgItem(chat,1402));
+        return 0;
     }
     if(line) {
         append_line(L"Собеседник",line);

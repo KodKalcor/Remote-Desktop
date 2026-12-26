@@ -40,17 +40,19 @@ int rd_exchange_send(HWND owner, rd_connection *peer, rd_message_type type);
 int rd_exchange_receive(HWND owner, rd_connection *peer, rd_message_type type, const void *payload, uint32_t size);
 int rd_chat_route(MSG *msg);
 void rd_chat_close(void);
+HWND rd_chat_dock(HWND parent,rd_connection *peer);
 int rd_clip_set(HWND owner, const wchar_t *text);
 
 typedef struct rd_transfer {
     HANDLE file;
     uint64_t size, offset;
-    int receiving;
+    int receiving,printing;
     wchar_t path[MAX_PATH], partial[MAX_PATH];
 } rd_transfer;
 
 typedef void (*rd_report)(const wchar_t *);
 int rd_file_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report);
+int rd_print_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report);
 int rd_file_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_type type,
                     const void *payload,uint32_t bytes,rd_report report);
 void rd_file_close(rd_transfer *t);

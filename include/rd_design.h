@@ -15,7 +15,7 @@ extern int rd_dark;
 #define DANGER (rd_dark?RGB(255,150,155):RGB(197,50,62))
 #define GREEN (rd_dark?RGB(57,208,161):RGB(13,139,102))
 
-enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT };
+enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT, RD_DEVICE };
 typedef struct rd_paint {
     HWND window;
     PAINTSTRUCT ps;

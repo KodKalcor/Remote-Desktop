@@ -55,7 +55,10 @@ void rd_ui_config_default(rd_ui_config *c) {
 
 typedef struct {int id,width;const wchar_t *label;wchar_t icon;} action_button;
 static const action_button actions[]={
-    {RD_UI_BTN_FULLSCREEN,119,L"Экран  F11",0xe740},
+    {RD_UI_BTN_DISPLAY,54,L"Выбрать монитор",0xe7f4},
+    {RD_UI_BTN_FULLSCREEN,34,L"Во весь экран · F11",0xe740},
+    {RD_UI_BTN_SNAPSHOT,34,L"Сохранить снимок",0xe722},
+    {RD_UI_BTN_RECORD,34,L"Начать или завершить запись",0xe7c8},
     {RD_UI_BTN_CHAT,79,L"Чат",0xe8bd},
     {RD_UI_BTN_CLIPBOARD,93,L"Буфер",0xe77f},
     {RD_UI_BTN_FILE_XFER,93,L"Файл",0xe8a5},
@@ -74,7 +77,7 @@ static void ui_layout(rd_ui *u) {
     int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
     int files=on&&u->files_only;
     rd_home_layout(u,width,h);
-    int x=12;
+    int x=width-10-(on?(files?108:416):36);
     for(size_t i=0;i<ARRAYSIZE(actions);i++) {
         const action_button *a=&actions[i];
         HWND b=GetDlgItem(w,a->id);
@@ -82,29 +85,23 @@ static void ui_layout(rd_ui *u) {
         int show=!home&&(quit||(on&&(!files||a->id==RD_UI_BTN_CHAT||a->id==RD_UI_BTN_FILE_XFER)));
         ShowWindow(b,show?SW_SHOWNA:SW_HIDE);
         if(!show) continue;
-        int bw=a->width;
-        if(!quit && width<1020)bw-=10;
-        if(quit) {
-            rd_place(w,a->id,width-157,10,145,36);
-            SetWindowTextW(b,on?L"Отключиться":L"Отменить");
-        } else {
-            rd_place(w,a->id,x,10,bw,36);
-            x+=bw+3;
-        }
+        int size=a->id==RD_UI_BTN_DISPLAY?54:34;
+        rd_place(w,a->id,x,43,size,31);
+        x+=size+2;
         if(a->id==RD_UI_BTN_AI)EnableWindow(b,!!(u->access&RD_ACCESS_AI));
         if(a->id==RD_UI_BTN_FILE_XFER||a->id==RD_UI_BTN_CLIPBOARD)
             EnableWindow(b,!!(u->access&RD_ACCESS_EXCHANGE));
     }
     if(!home) {
         HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
-        SetWindowTextW(settings,width<1020?L"":L"Настройки");
-        rd_place(w,RD_UI_BTN_SETTINGS,width-(width<1020?204:285),10,width<1020?40:122,36);
+        SetWindowTextW(settings,L"Настройки");
+        rd_place(w,RD_UI_BTN_SETTINGS,width-145,3,133,31);
     } else SetDlgItemTextW(w,RD_UI_BTN_SETTINGS,L"Настройки");
     ShowWindow(GetDlgItem(w,RD_UI_BTN_OFFER),files?SW_SHOWNA:SW_HIDE);
     if(files)rd_place(w,RD_UI_BTN_OFFER,(width-226)/2,h/2+57,226,43);
     int bottom=u->config.show_statusbar?32:0;
     ShowWindow(u->hwnd_video,on&&!files?SW_SHOWNA:SW_HIDE);
-    if(on&&!files)rd_place(w,1090,0,56,width,h-56-bottom);
+    if(on&&!files)rd_place(w,1090,0,80,width,h-80-bottom);
     InvalidateRect(w,NULL,FALSE);
 }
 static void paint_window(rd_ui *u) {
@@ -114,7 +111,17 @@ static void paint_window(rd_ui *u) {
     if(home) rd_home_paint(u,&p);
     else {
         rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
-        rd_box(&p,0,55,p.w,1,0,LINE,LINE);
+        rd_box(&p,0,0,p.w,38,0,SIDE,SIDE);
+        rd_logo(&p,10,6);
+        rd_label(&p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
+        rd_box(&p,187,4,202,34,5,PAPER,LINE);
+        rd_glyph(&p,201,13,16,0xe7f4,BRAND);
+        rd_label(&p,228,4,155,33,u->target,14,500,INK,0);
+        rd_glyph(&p,14,50,17,on?0xe73e:0xe823,on?GREEN:MUTED);
+        rd_glyph(&p,43,50,17,0xe72e,on?GREEN:MUTED);
+        rd_label(&p,76,39,160,40,u->target,15,600,INK,0);
+        rd_label(&p,232,39,p.w-660,40,!on?L"Подключение…":u->files_only?L"Файлы":(u->access&RD_ACCESS_CONTROL)?L"Управление":L"Просмотр",14,400,MUTED,0);
+        rd_box(&p,0,79,p.w,1,0,LINE,LINE);
         if(!on||u->files_only) {
             int y=p.h/2;
             rd_box(&p,p.w/2-36,y-105,72,72,32,SOFT,SOFT);
@@ -172,9 +179,14 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     ui_load_connections(ui);
     rd_home_init(ui);
     if(!ui->share){rd_ui_destroy(ui);return NULL;}
+    HWND tips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+        CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,w,NULL,ui->hinstance,NULL);
     for(size_t i=0;i<ARRAYSIZE(actions);i++){
         const action_button *a=&actions[i];
-        rd_button(w,a->id,a->label,a->id==RD_UI_BTN_DISCONNECT?RD_DANGER:RD_PLAIN,a->icon);
+        HWND child=rd_button(w,a->id,L"",a->id==RD_UI_BTN_DISCONNECT?RD_DANGER:RD_PLAIN,a->icon);
+        TOOLINFOW t={.cbSize=sizeof(t),.uFlags=TTF_IDISHWND|TTF_SUBCLASS,
+            .hwnd=w,.uId=(UINT_PTR)child,.lpszText=(LPWSTR)a->label};
+        SendMessageW(tips,TTM_ADDTOOLW,0,(LPARAM)&t);
     }
     rd_button(w,RD_UI_BTN_OFFER,L"Отправить файл",RD_PRIMARY,0xe8a5);
     ui->hwnd_video=CreateWindowExW(0,VIDEO_CLASS_NAME,NULL,WS_CHILD|WS_CLIPSIBLINGS,
@@ -255,9 +267,8 @@ void rd_ui_status(rd_ui *u,const wchar_t *message) {
 void rd_ui_ping(rd_ui *u,unsigned latency) { u->current_latency=(int)latency;invalidate_footer(u); }
 void rd_ui_recording(rd_ui *u,int active) {
     u->recording=active;
-    HWND b=GetDlgItem(u->hwnd,RD_UI_BTN_MORE);
-    SetWindowTextW(b,active?L"Запись":L"Ещё");
-    rd_style(b,active?RD_DANGER:RD_PLAIN,active?0xe7c8:0xe712,PAPER);
+    HWND b=GetDlgItem(u->hwnd,RD_UI_BTN_RECORD);
+    rd_style(b,active?RD_DANGER:RD_PLAIN,active?0xe71a:0xe7c8,PAPER);
 }
 void rd_ui_set_access(rd_ui *u,unsigned mode) {
     u->access=mode;
@@ -277,7 +288,7 @@ void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
         u->frame_width=u->frame_height=u->fps_counter=u->current_latency=0;
         u->current_fps=0;u->fps_last_time=GetTickCount64();
         u->mode=0;
-        SetDlgItemTextW(u->hwnd,RD_UI_BTN_ZOOM,L"100 %");
+        rd_style(GetDlgItem(u->hwnd,RD_UI_BTN_ZOOM),RD_PLAIN,0xe8a3,PAPER);
         InvalidateRect(u->hwnd_video,NULL,FALSE);
     }
     wchar_t text[256]={0};
@@ -538,8 +549,11 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         KillTimer(w,1);u->running=0;PostQuitMessage(0);return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:paint_window(u);return 0;
+    case RD_UI_LATENCY:return u->current_latency;
+    case RD_UI_FRAME_WIDTH:return u->frame_bitmap?u->frame_width:0;
+    case RD_SOCKET_EVENT:
     case WM_TIMER:
-        if(a==1 && !u->busy && u->callbacks.on_tick) {
+        if((m==RD_SOCKET_EVENT||a==1) && !u->busy && u->callbacks.on_tick) {
             u->busy=1;u->callbacks.on_tick(u->callbacks.user_data);u->busy=0;
         }
         return 0;
@@ -562,6 +576,14 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return rd_colors(m,a,b,PAPER);
     case WM_COMMAND: {
         int id=LOWORD(a);
+        if(id>=RD_UI_DISPLAY_BASE&&id<RD_UI_DISPLAY_BASE+RD_DISPLAY_LIMIT) {
+            if(!u->busy && u->state==RD_UI_STATE_CONNECTED && !u->files_only && u->callbacks.on_action) {
+                u->busy=1;
+                u->callbacks.on_action(id,u->callbacks.user_data);
+                u->busy=0;
+            }
+            return 0;
+        }
         if(rd_home_command(u,id,HIWORD(a))) return 0;
         switch(id) {
         case RD_UI_BTN_DISCONNECT:
@@ -570,7 +592,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         case RD_UI_BTN_FULLSCREEN:if(u->state==RD_UI_STATE_CONNECTED&&!u->files_only)fullscreen(u);break;
         case RD_UI_BTN_ZOOM:
             u->mode=!u->mode;
-            SetDlgItemTextW(w,id,u->mode?L"Вписать":L"100 %");
+            rd_style(GetDlgItem(w,id),u->mode?RD_TINT:RD_PLAIN,0xe8a3,PAPER);
             scrollbars(u);InvalidateRect(u->hwnd_video,NULL,FALSE);break;
         case RD_UI_BTN_SETTINGS:
             u->busy=1;
@@ -587,7 +609,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             HMENU menu=CreatePopupMenu();
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_SNAPSHOT,L"Сохранить снимок экрана…");
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_RECORD,u->recording?L"Завершить запись":L"Записать видео…");
-            AppendMenuW(menu,MF_STRING,RD_UI_BTN_DISPLAY,L"Запросить следующий монитор");
+            AppendMenuW(menu,MF_STRING,RD_UI_BTN_DISPLAY,L"Выбрать монитор…");
             RECT r;
             GetWindowRect(GetDlgItem(w,id),&r);
             int command=TrackPopupMenu(menu,TPM_RETURNCMD,r.left,r.bottom,0,w,NULL);

@@ -8,8 +8,8 @@
 #include <wchar.h>
 #include <time.h>
 
-#define LEFT (RD_SHARE_WIDTH+34)
-#define TOP 56
+#define LEFT 24
+#define TOP 88
 static HWND part(rd_ui *u,int id) { return GetDlgItem(u->hwnd,id); }
 static void visible(rd_ui *u,int id,int yes) {
     ShowWindow(part(u,id),yes?SW_SHOWNA:SW_HIDE);
@@ -45,8 +45,8 @@ void rd_home_init(rd_ui *u) {
     if(u->share) SetWindowLongPtrW(u->share,GWLP_ID,H_HOST);
     rd_button(w,H_NEW,L"Новое окно",RD_QUIET,0xe710);
     rd_button(w,RD_UI_BTN_SETTINGS,L"Настройки",RD_PLAIN,0xe713);
-    input(u,H_ADDRESS,L"Введите ID",25,0);
-    rd_textfont(part(u,H_ADDRESS),21,500);
+    input(u,H_ADDRESS,L"Введите ID удалённого компьютера",25,0);
+    rd_textfont(part(u,H_ADDRESS),16,400);
     rd_button(w,H_PASTE,L"Вставить",RD_QUIET,0xe77f);
     HWND remember=CreateWindowExW(0,L"BUTTON",L"Запомнить ID",WS_CHILD|WS_TABSTOP|WS_VISIBLE|BS_AUTOCHECKBOX,
         0,0,0,0,w,(HMENU)H_REMEMBER,u->hinstance,NULL);
@@ -189,112 +189,115 @@ static int match(rd_ui *u,const rd_connection_info *c,const wchar_t *needle) {
     swprintf(text,416,L"%ls %hs",name,c->id);
     return FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,FIND_FROMSTART|NORM_IGNORECASE,text,-1,needle,-1,NULL,NULL,NULL,0)>=0;
 }
-static int right_width(int w) {return w-LEFT-32;}
-static int list_top(int h) {return h<645?365:393;}
-static void paint_list(rd_ui *u,rd_paint *p) {
-    int w=right_width(p->w),y=list_top(p->h),height=p->h-y-34;
-    if(!u->config.show_connection_bar) return;
-    rd_box(p,LEFT,y-103,w,1,0,LINE,LINE);
-    rd_box(p,LEFT,y-52,w,1,0,LINE,LINE);
-    rd_field(p,H_FILTER,LEFT,y-42,w-129,33);
-    rd_glyph(p,LEFT+11,y-34,16,0xe721,MUTED);
-    if (u->visible_count) {
-        for(int i=1;i<u->visible_count;i++)rd_box(p,LEFT,y+45*i,w,1,0,LINE,LINE);
-        return;
-    }
-    const wchar_t *title[]={L"Здесь появятся недавние подключения",L"В избранном пока нет компьютеров",L"Адресная книга пуста"};
-    const wchar_t *desc[]={L"При подключении выберите «Запомнить ID».",L"Добавьте компьютер в избранное через меню компьютера.",L"Введите ID выше и нажмите «Добавить»."};
-    int mid=y+height/2;
-    if (height>=129) {
-        int x=LEFT+w/2;
-        rd_box(p,x-26,mid-57,52,52,26,SIDE,SIDE);
-        rd_glyph(p,x-12,mid-43,24,u->searching?0xe721:u->tab==0?0xe81c:u->tab==1?0xe734:0xe8d4,BRAND);
-        mid+=27;
-    }
-    rd_label(p,LEFT,mid-24,w,23,u->searching?L"Компьютер не найден":title[u->tab],15,600,MUTED,DT_CENTER);
-    if(height>=59)rd_label(p,LEFT,mid+1,w,21,u->searching?L"Попробуйте другое имя или ID.":desc[u->tab],13,400,MUTED,DT_CENTER);
-}
+static int list_top(int height) { return height<640?340:364; }
+static int tiles(int w) {return min(6,max(1,(w-36)/234));}
 void rd_home_paint(rd_ui *u,rd_paint *p) {
-    int w=right_width(p->w),x=LEFT,small=p->h<645,off=small?-19:0;
-    rd_box(p,0,0,p->w+1,p->h+1,0,PAPER,PAPER);
-    rd_logo(p,21,15);
-    rd_label(p,64,0,245,54,L"Remote Desktop",18,600,INK,0);
-    rd_box(p,0,55,p->w,1,0,LINE,LINE);
-    rd_label(p,x,TOP+22+off/2,w,34,L"Управление удалённым компьютером",22,600,INK,0);
-    rd_field(p,H_ADDRESS,x,TOP+78+off,w,57);
-    rd_glyph(p,x+17,TOP+96+off,21,0xe7f4,MUTED);
-    rd_box(p,x+w-127,TOP+92+off,1,29,0,LINE,LINE);
-    paint_list(u,p);
+    int w=p->w,h=p->h,y=list_top(h);
+    rd_box(p,0,0,w+1,h+1,0,PAPER,PAPER);
+    rd_box(p,0,0,w,38,0,SIDE,SIDE);
+    rd_logo(p,10,6);
+    rd_label(p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
+    rd_box(p,187,4,202,34,5,PAPER,LINE);
+    rd_glyph(p,201,13,16,0xe7f4,BRAND);
+    rd_label(p,228,4,159,33,u->sharing?L"Входящий сеанс":L"Новое подключение",14,500,INK,0);
+    if(u->sharing)return;
+    COLORREF state=IsWindowEnabled(GetDlgItem(u->share,1118))?GREEN:MUTED;
+    rd_box(p,16,57,12,12,6,state,state);
+    rd_field(p,H_ADDRESS,39,44,w-486,38);
+    if(!u->config.show_connection_bar)return;
+    rd_box(p,LEFT,y-16,w-48,1,0,LINE,LINE);
+    rd_field(p,H_FILTER,w-452,y-59,245,34);
+    rd_glyph(p,w-441,y-50,16,0xe721,MUTED);
+    if(!u->visible_count) {
+        const wchar_t *title=u->searching?L"Компьютер не найден":u->tab==0?L"Недавние сеансы":u->tab==1?L"Избранные компьютеры":L"Адресная книга";
+        rd_label(p,LEFT,y,w-48,27,title,15,600,MUTED,0);
+        const wchar_t *labels[]={L"Подключение по ID",L"Доступ к этому ПК",L"Передача файлов"};
+        const wchar_t *line1[]={L"Введите ID в верхней строке.",L"Нажмите «Пригласить».",L"Для обмена без показа экрана"};
+        const wchar_t *line2[]={L"Затем укажите пароль.",L"Отправьте данные лично.",L"нажмите «Передача файлов»."};
+        int bw=(w-76)/3;
+        for(int i=0;i<3;i++) {
+            int x=LEFT+i*(bw+14);
+            COLORREF shade=i==0?RGB(207,53,60):i==1?PAPER:RGB(48,103,179);
+            COLORREF fg=i==1?INK:RGB(255,255,255);
+            rd_box(p,x,y+38,bw,144,6,shade,i==1?LINE:shade);
+            rd_glyph(p,x+18,y+54,22,i==0?0xe7f4:i==1?0xe72e:0xe8b7,fg);
+            rd_label(p,x+18,y+86,bw-32,26,labels[i],17,600,fg,0);
+            rd_label(p,x+18,y+118,bw-29,23,line1[i],14,400,fg,0);
+            rd_label(p,x+18,y+140,bw-29,23,line2[i],14,400,fg,0);
+        }
+    }
 }
 
 static void position_rows(rd_ui *u,int w,int h) {
     HWND win=u->hwnd;
-    int x=LEFT,y=list_top(h),width=right_width(w);
+    int y=list_top(h),cols=tiles(w),tw=(w-36)/cols;
     int show=u->config.show_connection_bar;
-    int rows=min(9,max(1,(h-y-34)/45));
+    int rows=min(9,cols*max(1,(h-y-34)/155));
     int n=0;
     wchar_t search[81]={0};
     GetDlgItemTextW(win,H_FILTER,search,81);
     u->searching=!!*search;
-    for (int i=0;i<u->connection_count;i++) if (match(u,u->connections+i,search)) n++;
+    for(int i=0;i<u->connection_count;i++)if(match(u,u->connections+i,search))n++;
     u->page=min(u->page,n?(n-1)/rows:0);
-    int pages=n>rows;
-    rd_place(win,H_BACK,x+width-78,y-96,35,34);
-    rd_place(win,H_NEXT,x+width-37,y-96,35,34);
-    for (int id=H_RECENT;id<=H_ADD;id++)visible(u,id,show);
-    visible(u,H_BACK,show&&pages);visible(u,H_NEXT,show&&pages);
+    rd_place(win,H_BACK,w-97,y-59,34,34);
+    rd_place(win,H_NEXT,w-58,y-59,34,34);
+    for(int id=H_RECENT;id<=H_ADD;id++)visible(u,id,show);
+    visible(u,H_BACK,show&&n>rows);visible(u,H_NEXT,show&&n>rows);
     EnableWindow(part(u,H_BACK),u->page>0);
     EnableWindow(part(u,H_NEXT),n>rows*(u->page+1));
     int skip=rows*u->page;
     u->visible_count=0;
-    for (int i=0;i<u->connection_count && u->visible_count<rows;i++) {
+    for(int i=0;i<u->connection_count && u->visible_count<rows;i++) {
         rd_connection_info *c=u->connections+i;
-        if(!match(u,c,search) || skip-->0) continue;
+        if(!match(u,c,search) || skip-->0)continue;
         int j=u->visible_count++;
         u->visible[j]=i;
-        wchar_t label[450],name[129]={0},host[280];
+        wchar_t label[150],name[129]={0},host[16];
         MultiByteToWideChar(CP_UTF8,0,c->name,-1,name,129);
         rd_id_label(host,c->id);
-        if(!*name || !strcmp(c->name,c->id)) wcscpy(label,host);
-        else swprintf(label,450,L"%ls     ·     %ls",name,host);
+        if(!*name || !strcmp(c->name,c->id))wcscpy(label,host);
+        else swprintf(label,150,L"%ls · %.20ls",host,name);
+        int x=LEFT+(j%cols)*tw,top=y+(j/cols)*155;
         SetDlgItemTextW(win,H_ITEM+j,label);
-        rd_style(part(u,H_ITEM+j),RD_PLAIN,c->favorite?0xe735:0xe7f4,PAPER);
-        rd_place(win,H_ITEM+j,x,y+45*j+1,width-46,42);
-        rd_place(win,H_MORE+j,x+width-41,y+45*j+3,39,37);
+        rd_style(part(u,H_ITEM+j),RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
+        rd_place(win,H_ITEM+j,x,top,tw-12,112);
+        rd_place(win,H_MORE+j,x+tw-49,top+113,36,28);
     }
-    for (int i=0;i<9;i++) {
+    for(int i=0;i<9;i++) {
         visible(u,H_ITEM+i,show&&i<u->visible_count);
         visible(u,H_MORE+i,show&&i<u->visible_count);
     }
 }
 void rd_home_layout(rd_ui *u,int w,int h) {
     HWND win=u->hwnd;
-    int on=u->state==RD_UI_STATE_DISCONNECTED||u->state==RD_UI_STATE_ERROR;
+    int home=u->state==RD_UI_STATE_DISCONNECTED||u->state==RD_UI_STATE_ERROR;
+    int on=home&&!u->sharing;
     for(int id=H_ADDRESS;id<H_LAST;id++)if(part(u,id))visible(u,id,on);
     visible(u,RD_UI_BTN_CONNECT,on);
-    ShowWindow(u->share,on?SW_SHOWNA:SW_HIDE);
+    visible(u,H_NEW,1);
+    rd_place(win,H_NEW,396,3,132,31);
+    ShowWindow(u->share,home?SW_SHOWNA:SW_HIDE);
+    if(home) {
+        rd_place(win,H_HOST,0,u->sharing?39:TOP,w,u->sharing?h-72:183);
+        rd_place(win,RD_UI_BTN_SETTINGS,w-141,3,125,31);
+    }
     if(!on) {
         for(int i=0;i<9;i++) {visible(u,H_ITEM+i,0);visible(u,H_MORE+i,0);}
         return;
     }
-    int x=LEFT,d=TOP+(h<645?-19:0),width=right_width(w),y=list_top(h);
-    rd_place(win,H_HOST,0,TOP,RD_SHARE_WIDTH,h-TOP-32);
-    rd_place(win,H_NEW,w-287,10,135,35);
-    rd_place(win,RD_UI_BTN_SETTINGS,w-146,10,127,35);
-    rd_place(win,H_ADDRESS,x+54,d+92,width-193,31);
-    rd_place(win,H_PASTE,x+width-117,d+89,108,35);
-    rd_place(win,H_REMEMBER,x,d+165,145,30);
-    rd_place(win,H_FILES,x+width-353,d+159,177,41);
-    rd_place(win,RD_UI_BTN_CONNECT,x+width-165,d+159,165,41);
-    rd_place(win,H_RECENT,x,y-102,112,50);
-    rd_place(win,H_STARS,x+125,y-102,122,50);
-    rd_place(win,H_BOOK,x+258,y-102,155,50);
-    rd_place(win,H_FILTER,x+36,y-36,width-177,21);
-    rd_place(win,H_ADD,x+width-116,y-42,116,33);
+    int y=list_top(h);
+    rd_place(win,H_ADDRESS,50,51,w-509,24);
+    rd_place(win,H_PASTE,w-441,45,103,36);
+    rd_place(win,H_FILES,w-334,45,157,36);
+    rd_place(win,RD_UI_BTN_CONNECT,w-171,45,148,36);
+    rd_place(win,H_REMEMBER,w-305,5,148,27);
+    rd_place(win,H_RECENT,17,y-66,120,49);
+    rd_place(win,H_STARS,140,y-66,124,49);
+    rd_place(win,H_BOOK,265,y-66,152,49);
+    rd_place(win,H_FILTER,w-418,y-53,198,21);
+    rd_place(win,H_ADD,w-201,y-59,101,34);
     const wchar_t icons[]={0xe81c,0xe734,0xe8d4};
-    for(int i=0;i<3;i++) rd_style(part(u,H_RECENT+i),i==u->tab?RD_SELECTED:RD_TAB,icons[i],PAPER);
-    EnableWindow(part(u,H_FILES),!u->sharing);
-    EnableWindow(part(u,RD_UI_BTN_CONNECT),!u->sharing);
+    for(int i=0;i<3;i++)rd_style(part(u,H_RECENT+i),i==u->tab?RD_SELECTED:RD_TAB,icons[i],PAPER);
     position_rows(u,w,h);
 }
 void rd_home_refresh(rd_ui *u) {
@@ -341,9 +344,9 @@ static void entry_menu(rd_ui *u,int index,int button) {
 }
 int rd_home_command(rd_ui *u,int id,int event) {
     HWND w=u->hwnd;
+    if(id==H_NEW) {new_window(u);return 1;}
     if(u->state!=RD_UI_STATE_DISCONNECTED && u->state!=RD_UI_STATE_ERROR) return 0;
-    if(id==H_NEW) new_window(u);
-    else if(id==H_FILTER && event==EN_CHANGE) {
+    if(id==H_FILTER && event==EN_CHANGE) {
         u->page=0;rd_home_refresh(u);
     } else if(id==H_PASTE) paste(u);
     else if(id==H_FILES || id==RD_UI_BTN_CONNECT) connect_to(u,id==H_FILES,NULL);
