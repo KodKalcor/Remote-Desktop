@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Added CTest suite** (`tests/test_core.c`) covering the documented preview outputs, nested tool-call parsing, password hashing, and the full challenge-response handshake
 - **Persisted UI connections and settings** - connection list is saved to/loaded from `%APPDATA%\RemoteDesktop\connections.dat`, and `rd_ui_save_settings` / `rd_ui_load_settings` now read and write the UI configuration and apply theme/layout changes
 - **Implemented routed AI command handling** - the default `RD_MSG_AI_COMMAND` handler parses JSON commands and replies with an `RD_MSG_AI_RESPONSE` preview or a structured error instead of ignoring them
+- **Hardened host input/AI request handling** - input payloads are validated for exact event size and valid type before injection, and AI responses are assembled in a dynamically grown buffer instead of risking truncation/overflow on large tool results
 - **Eliminated compiler warnings** - replaced deprecated `mbedtls_x509write_crt_set_serial` with raw serial bytes, fixed include order for winsock2, guarded MSVC `#pragma comment` with `_MSC_VER`, and cleaned unused variables
 
 ### Performance Improvements

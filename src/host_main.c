@@ -74,9 +74,40 @@ static int host_on_auth(rd_connection *conn, const rd_message_header *header,
 static int host_on_input(rd_connection *conn, const rd_message_header *header,
                          const void *payload, void *user_data) {
     (void)conn; (void)user_data;
-    if (g_injector && payload && header->payload_size >= sizeof(rd_input_event)) {
-        rd_input_inject(g_injector, (const rd_input_event *)payload);
+    if (!g_injector || !payload) return 0;
+
+    /* The wire payload is one rd_input_event; reject truncated or oversized data. */
+    if (header->payload_size != sizeof(rd_input_event)) {
+        fprintf(stderr, "[HOST] Ignoring malformed input event (%u bytes)\n",
+                header->payload_size);
+        return 0;
     }
+
+    rd_input_event event;
+    memcpy(&event, payload, sizeof(event));
+    if ((unsigned)event.type > (unsigned)RD_INPUT_TOUCH_MOVE) {
+        fprintf(stderr, "[HOST] Ignoring unknown input event type %d\n", (int)event.type);
+        return 0;
+    }
+    if (rd_input_inject(g_injector, &event) != 0) {
+        fprintf(stderr, "[HOST] Input injection failed for type %d\n", (int)event.type);
+    }
+    return 0;
+}
+
+/* Append a string to the growing JSON response buffer. */
+static int ai_response_append(char **buf, size_t *used, size_t *cap, const char *text) {
+    size_t n = strlen(text);
+    if (*used + n + 1 > *cap) {
+        size_t new_cap = *cap;
+        while (*used + n + 1 > new_cap) new_cap *= 2;
+        char *grown = realloc(*buf, new_cap);
+        if (!grown) return -1;
+        *buf = grown;
+        *cap = new_cap;
+    }
+    memcpy(*buf + *used, text, n + 1);
+    *used += n;
     return 0;
 }
 
@@ -96,34 +127,40 @@ static int host_on_ai_command(rd_connection *conn, const rd_message_header *head
 
     if (rc == 0 && nl.tool_count > 0) {
         size_t cap = 4096;
+        size_t used = 0;
         char *combined = malloc(cap);
         if (!combined) {
             rd_ai_nl_result_free(&nl);
             return -1;
         }
-        size_t used = 0;
-        used += (size_t)snprintf(combined + used, cap - used, "{\"results\":[");
+        combined[0] = '\0';
 
-        for (int i = 0; i < nl.tool_count; i++) {
+        int append_failed = ai_response_append(&combined, &used, &cap, "{\"results\":[");
+        for (int i = 0; i < nl.tool_count && !append_failed; i++) {
             rd_ai_tool_result result = {0};
             rd_ai_sdk_execute_tool(g_ai_sdk, &nl.calls[i], &result);
 
             const char *payload_json = result.result ? result.result : "{}";
-            int n = snprintf(combined + used, cap - used, "%s%s",
-                             i ? "," : "", payload_json);
-            if (n > 0 && used + (size_t)n < cap) used += (size_t)n;
+            append_failed = ai_response_append(&combined, &used, &cap, i ? "," : "") ||
+                            ai_response_append(&combined, &used, &cap, payload_json);
 
             if (result.result) free(result.result);
             if (result.error) free(result.error);
         }
-
-        used += (size_t)snprintf(combined + used, cap - used, "]}");
-        rd_connection_send(conn, RD_MSG_AI_RESPONSE, combined, (uint32_t)strlen(combined));
+        if (!append_failed) {
+            append_failed = ai_response_append(&combined, &used, &cap, "]}");
+        }
+        if (!append_failed) {
+            rd_connection_send(conn, RD_MSG_AI_RESPONSE, combined, (uint32_t)strlen(combined) + 1);
+        } else {
+            const char *err = "AI response too large";
+            rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err) + 1);
+        }
         free(combined);
     } else {
         const char *err = nl.explanation ? nl.explanation
                                          : "Could not parse AI command";
-        rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err));
+        rd_connection_send(conn, RD_MSG_AI_RESPONSE, err, (uint32_t)strlen(err) + 1);
     }
     rd_ai_nl_result_free(&nl);
     return 0;
