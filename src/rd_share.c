@@ -716,17 +716,17 @@ static void registration_tick(void) {
         retry_after=now+(rotate?1400:800);
     }
 }
-static void display_server(HWND w,const rd_network *net) {
-    wchar_t address[544];
-    rd_network_format(net,address);
-    SetDlgItemTextW(w,1601,address);
-}
+enum { NET_LAN=1603, NET_AUTO=1604, NET_CUSTOM=1605 };
 static void network_mode(HWND w) {
-    int lan=IsDlgButtonChecked(w,1603)==BST_CHECKED;
-    EnableWindow(GetDlgItem(w,1601),!lan);
-    EnableWindow(GetDlgItem(w,1604),!lan);
-    SetDlgItemTextW(w,1602,lan?L"Поиск по ID будет работать только в одной сети.":
-                              L"Можно указать два связанных сервера через запятую.");
+    int custom=IsDlgButtonChecked(w,NET_CUSTOM)==BST_CHECKED;
+    int saved=GetWindowLongPtrW(w,DWLP_USER)==NET_CUSTOM;
+    ShowWindow(GetDlgItem(w,1601),custom?SW_SHOW:SW_HIDE);
+    EnableWindow(GetDlgItem(w,1601),custom);
+    SetDlgItemTextW(w,1602,custom?
+        (saved?L"Адреса скрыты. Оставьте поле пустым, чтобы сохранить текущие настройки.":
+               L"Вставьте адрес сервера или два адреса через запятую. Ввод скрыт."):
+        IsDlgButtonChecked(w,NET_LAN)?L"Поиск по ID будет работать только в одной сети.":
+            L"Программа сама выберет доступный сервер. Для подключения нужны ID и пароль.");
 }
 static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     INT_PTR color=rd_colors(m,a,b,PAPER);
@@ -737,24 +737,22 @@ static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
         SendDlgItemMessageW(w,1601,EM_SETLIMITTEXT,528,0);
-        SendDlgItemMessageW(w,1601,EM_SETCUEBANNER,TRUE,(LPARAM)L"Имя сервера ID");
+        SendDlgItemMessageW(w,1601,EM_SETCUEBANNER,TRUE,(LPARAM)L"Новый адрес сервера");
+        /* Saved endpoints stay out of edit controls, including their undo buffers. */
         rd_network net;
-        if(!rd_network_default(&net)) {
-            rd_style(GetDlgItem(w,1604),RD_QUIET,0,PAPER);
-            display_server(w,&net);
-        } else ShowWindow(GetDlgItem(w,1604),SW_HIDE);
-        if(!rd_network_load(&net)) {
-            if(*net.relay)display_server(w,&net);
-            else CheckDlgButton(w,1603,BST_CHECKED);
-        }
+        int bundled=!rd_network_default(&net);
+        int rc=rd_network_personal(&net);
+        int current=!rc?(*net.relay?NET_CUSTOM:NET_LAN):
+                    rc==RD_NETWORK_MISSING && bundled?NET_AUTO:0;
+        int selected=current?current:NET_CUSTOM;
+        SetWindowLongPtrW(w,DWLP_USER,current);
+        EnableWindow(GetDlgItem(w,NET_AUTO),bundled);
+        CheckDlgButton(w,selected,BST_CHECKED);
         network_mode(w);
-        SetFocus(GetDlgItem(w,IsWindowEnabled(GetDlgItem(w,1601))?1601:1603));
+        SetFocus(GetDlgItem(w,selected==NET_CUSTOM?1601:selected));
         return FALSE;
     }
-    if(m==WM_COMMAND && LOWORD(a)==1603) { network_mode(w); return TRUE; }
-    if(m==WM_COMMAND && LOWORD(a)==1604) {
-        rd_network net;
-        if(!rd_network_default(&net))display_server(w,&net);
+    if(m==WM_COMMAND && LOWORD(a)>=NET_LAN && LOWORD(a)<=NET_CUSTOM) {
         network_mode(w);
         return TRUE;
     }
@@ -762,19 +760,21 @@ static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         EndDialog(w,IDCANCEL);return TRUE;
     }
     if(m==WM_COMMAND && LOWORD(a)==IDOK) {
-        int lan=IsDlgButtonChecked(w,1603)==BST_CHECKED;
+        int mode=IsDlgButtonChecked(w,NET_LAN)?NET_LAN:
+                 IsDlgButtonChecked(w,NET_AUTO)?NET_AUTO:NET_CUSTOM;
         char address[544]={0};
-        if(!lan)GetDlgItemTextA(w,1601,address,sizeof(address));
-        rd_network net,bundled;
-        if((!lan && !*address)||rd_network_parse(address,&net)) {
-            SetDlgItemTextW(w,1602,L"Укажите имя сервера ID. После имени можно добавить порт.");
+        if(mode==NET_CUSTOM)GetDlgItemTextA(w,1601,address,sizeof(address));
+        if(!*address && GetWindowLongPtrW(w,DWLP_USER)==mode) {
+            EndDialog(w,IDCANCEL);
+            return TRUE;
+        }
+        rd_network net={0};
+        if(mode==NET_CUSTOM && (!*address || rd_network_parse(address,&net))) {
+            SetDlgItemTextW(w,1602,L"Проверьте адрес сервера. Два адреса разделите запятой.");
             SetFocus(GetDlgItem(w,1601));
             return TRUE;
         }
-        int use_default=!lan && !rd_network_default(&bundled) &&
-            !_stricmp(bundled.relay,net.relay) && net.port==bundled.port &&
-            !_stricmp(bundled.second,net.second) && net.second_port==bundled.second_port;
-        if(rd_network_save(use_default?NULL:&net)) {
+        if(rd_network_save(mode==NET_AUTO?NULL:&net)) {
             SetDlgItemTextW(w,1602,L"Не удалось сохранить настройки сервера.");
             return TRUE;
         }

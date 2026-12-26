@@ -171,7 +171,9 @@ static HWND find_window(DWORD pid,const wchar_t *cls) {
 static int wait_flag(HWND h,int id,int expected) {
     wchar_t last[256]={0};
     for (int i=0;i<(live?500:140);++i) {
-        if (!!IsWindowEnabled(GetDlgItem(h,id))==expected) return 1;
+        HWND child=GetDlgItem(h,id);
+        if (child && !!IsWindowEnabled(child)==expected &&
+            (h!=window || !expected || IsWindowVisible(child)))return 1;
         if(h==panel) {
             wchar_t status[256]={0};
             SendDlgItemMessageW(panel,1108,WM_GETTEXT,256,(LPARAM)status);
@@ -348,24 +350,33 @@ int main(int argc,char **argv) {
             CHECK(probe!=INVALID_SOCKET);
             closesocket(probe);
         }
-        if(run==3 && !live) {
+        if((run==2 || run==3) && !live) {
             PostMessageW(panel,WM_COMMAND,1116,0);
-            HWND settings=prompt_for(server.dwProcessId,NULL);
+            HWND settings=prompt_for(server.dwProcessId,panel);
             CHECK(settings && GetDlgItem(settings,1603) && IsWindowVisible(GetDlgItem(settings,1604)));
-            wchar_t entered[64],expected[64];
-            swprintf(expected,64,L"127.0.0.1:%u",port);
-            CHECK(SendDlgItemMessageW(settings,1601,WM_GETTEXT,64,(LPARAM)entered));
-            CHECK(!wcscmp(expected,entered) && IsWindowEnabled(GetDlgItem(settings,1601)));
+            CHECK(IsDlgButtonChecked(settings,run==2?1605:1604)==BST_CHECKED);
+            CHECK(!SendDlgItemMessageW(settings,1601,WM_GETTEXTLENGTH,0,0));
+            CHECK(!!IsWindowVisible(GetDlgItem(settings,1601))==(run==2));
+            CHECK(GetWindowLongPtrW(GetDlgItem(settings,1601),GWL_STYLE)&ES_PASSWORD);
             SendDlgItemMessageW(settings,1603,BM_CLICK,0,0);
             CHECK(!IsWindowEnabled(GetDlgItem(settings,1601)));
-            SendDlgItemMessageW(settings,1603,BM_CLICK,0,0);
-            CHECK(SendDlgItemMessageW(settings,1601,WM_SETTEXT,0,(LPARAM)L""));
-            SendMessageW(settings,WM_COMMAND,IDOK,0);
-            CHECK(IsWindowVisible(settings));
-            SendDlgItemMessageW(settings,1604,BM_CLICK,0,0);
-            CHECK(SendDlgItemMessageW(settings,1601,WM_GETTEXT,64,(LPARAM)entered));
-            CHECK(!wcscmp(expected,entered));
-            PostMessageW(settings,WM_COMMAND,IDCANCEL,0);
+            SendDlgItemMessageW(settings,1605,BM_CLICK,0,0);
+            CHECK(IsWindowVisible(GetDlgItem(settings,1601)));
+            CHECK(!SendDlgItemMessageW(settings,1601,WM_GETTEXTLENGTH,0,0));
+            if(run==3) {
+                SendMessageW(settings,WM_COMMAND,IDOK,0);
+                CHECK(IsWindowVisible(settings));
+                SendDlgItemMessageW(settings,1604,BM_CLICK,0,0);
+                CHECK(!IsWindowVisible(GetDlgItem(settings,1601)));
+                CHECK(!SendDlgItemMessageW(settings,1601,WM_GETTEXTLENGTH,0,0));
+            }
+            PostMessageW(settings,WM_COMMAND,IDOK,0);
+            for(int i=0;i<50 && IsWindow(settings);++i)Sleep(30);
+            CHECK(!IsWindow(settings));
+            CHECK(IsWindowEnabled(GetDlgItem(panel,1118)));
+            puts("Network settings keep server addresses out of controls and preserve existing registration");
+        }
+        if(run==3 && !live) {
             CHECK(TerminateProcess(relay.hProcess,0));
             close_child(&relay,NULL);
             relay=(PROCESS_INFORMATION){0};
@@ -435,7 +446,7 @@ int main(int argc,char **argv) {
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1107)));
             PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1113,1));
-            Sleep(300);
+            CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
             CHECK(frame(0)&&IsWindowVisible(GetDlgItem(window,RD_UI_BTN_OFFER)));
             CHECK(file_round_trip()&&frame(0));
             CHECK(chat_round_trip() && frame(0));
@@ -450,7 +461,9 @@ int main(int argc,char **argv) {
             SendDlgItemMessageW(panel,1106,BM_CLICK,0,0);
             CHECK(wait_flag(panel,1112,1));
             if (run==1) {
-                Sleep(200);
+                /* The host may grant access before the relay delivers the
+                   permission update to the viewer. */
+                CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
                 CHECK(frame(1) && GetDlgItem(window,1090));
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);

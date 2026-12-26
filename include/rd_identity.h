@@ -27,6 +27,7 @@ int rd_network_route(const rd_network *net,const char *id,int host,int loopback,
 /* An unconfigured Internet build must never open a LAN listener. */
 #define RD_NETWORK_MISSING 1
 int rd_network_default(rd_network *network);
+int rd_network_personal(rd_network *network);
 int rd_network_load(rd_network *network);
 /* NULL restores the package default. An empty relay explicitly selects LAN. */
 int rd_network_save(const rd_network *network);

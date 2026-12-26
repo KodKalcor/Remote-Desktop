@@ -64,7 +64,9 @@ Copy `bin/rd-server.ini.example` to `bin/rd-server.ini`, replace the example hos
 relay=one.example.org:21118,two.example.org:21118
 ```
 
-To embed one or two endpoints at [build time](#build-for-windows), add `"-DRD_DEFAULT_RELAY=one.example.org,two.example.org"`. Personal **Настройки сети** (Network settings) take priority over `rd-server.ini`, followed by the built-in addresses. Select **Сервер из сборки** to restore the package default.
+To embed one or two endpoints at [build time](#build-for-windows), add `"-DRD_DEFAULT_RELAY=one.example.org,two.example.org"`. In **Настройки сети** (Network settings), **Через интернет · автоматически** uses the addresses in `rd-server.ini` or the built-in addresses if the file is absent.
+
+Select **Через свой сервер** to override the defaults. The input is masked and the app never fills the field with saved addresses. Leave it empty to keep an existing override. This protects on-screen privacy. Addresses remain visible in system settings and network connections.
 
 **Только локальная сеть** (LAN only) explicitly enables discovery over UDP `21119` and an automatically selected TCP session port. If the ID server goes offline, the app retries registration without switching to LAN discovery.
 

@@ -193,12 +193,16 @@ int rd_network_default(rd_network *network) {
     return rd_network_parse(address,network);
 }
 
-int rd_network_load(rd_network *network) {
+int rd_network_personal(rd_network *network) {
     wchar_t path[MAX_PATH];
     char text[544];
     if(local_path(path,L"network.ini")||read_relay(path,text))return -1;
-    if(!*text)return rd_network_default(network);
+    if(!*text)return RD_NETWORK_MISSING;
     return rd_network_parse(!strcmp(text,"@lan")?"":text,network);
+}
+int rd_network_load(rd_network *network) {
+    int rc=rd_network_personal(network);
+    return rc==RD_NETWORK_MISSING?rd_network_default(network):rc;
 }
 int rd_network_save(const rd_network *network) {
     wchar_t path[MAX_PATH],value[544]=L"@lan";
