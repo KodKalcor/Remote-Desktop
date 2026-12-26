@@ -54,6 +54,12 @@ typedef enum rd_message_type {
     RD_MSG_PONG = 15,
     RD_MSG_CHAT = 16,
     RD_MSG_ACK = 17,
+    RD_MSG_AI_CONFIRM = 18,
+    RD_MSG_AI_COMMIT = 19,
+    RD_MSG_FILE_STATE = 20,
+    RD_MSG_FILE_DATA = 21,
+    RD_MSG_SOUND = 22,
+    RD_MSG_SOUND_REQUEST = 23,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

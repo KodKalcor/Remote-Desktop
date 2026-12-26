@@ -50,6 +50,8 @@ struct rd_connection {
     uint8_t *recv_buffer;
     size_t recv_buffer_size;
     size_t recv_buffer_capacity;
+    struct rd_packet *head, *tail;
+    size_t queued;
     uint32_t next_message_id;
     void *user_data;
 

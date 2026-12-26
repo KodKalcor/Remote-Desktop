@@ -9,6 +9,7 @@
 #define RD_ACCESS_CONTROL 2
 #define RD_ACCESS_AI 4
 #define RD_ACCESS_EXCHANGE 8
+#define RD_ACCESS_SOUND 16
 #define RD_MAX_DIM 2560
 #define RD_INPUT_SIZE 20
 #define RD_CODE_SIZE 40
@@ -37,5 +38,18 @@ int rd_prompt(HWND owner, const wchar_t *title, const wchar_t *label, wchar_t *t
 int rd_exchange_send(HWND owner, rd_connection *peer, rd_message_type type);
 int rd_exchange_receive(HWND owner, rd_message_type type, const void *payload, uint32_t size);
 int rd_clip_set(HWND owner, const wchar_t *text);
+
+typedef struct rd_transfer {
+    HANDLE file;
+    uint64_t size, offset;
+    int receiving;
+    wchar_t path[MAX_PATH], partial[MAX_PATH];
+} rd_transfer;
+
+typedef void (*rd_report)(const wchar_t *);
+int rd_file_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report);
+int rd_file_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_type type,
+                    const void *payload,uint32_t bytes,rd_report report);
+void rd_file_close(rd_transfer *t);
 
 #endif

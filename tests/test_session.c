@@ -1,8 +1,18 @@
 #include "rd_session.h"
+#include "rd_codex.h"
+#include "rd_audio.h"
 #include <stdio.h>
 #include <string.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x); return 1; } } while (0)
+
+static rd_input_event trace[32];
+static int used;
+static int record(rd_input_event *event) {
+    if (used>=32) return -1;
+    trace[used++]=*event;
+    return 0;
+}
 
 int main(void) {
     unsigned char key[16], parsed[16];
@@ -52,6 +62,33 @@ int main(void) {
     CHECK(rd_frame_decode(&dec,enc.pixels,n,&info));
     rd_image_free(&enc);
     rd_image_free(&dec);
+    rd_call c;
+#define CALL(s) rd_parse_call(s,strlen(s),1280,720,&c)
+    CHECK(!CALL("{\"name\":\"type_text\",\"arguments\":{\"text\":\"\\u0410\\u0411\"}}"));
+    CHECK(strlen(c.argument)==4);
+    CHECK(!CALL("{\"name\":\"shortcut\",\"arguments\":{\"keys\":\"Ctrl+S\"}}"));
+    CHECK(!CALL("{\"name\":\"click\",\"arguments\":{\"x\":1279,\"y\":719}}"));
+    rd_input_injector *input=rd_input_create(NULL);
+    CHECK(input && !rd_call_execute(&c,input,1280,720,record));
+    CHECK(used==3 && trace[0].data.mouse.x==65535 && trace[0].data.mouse.y==65535);
+    CHECK(trace[1].type==RD_INPUT_MOUSE_DOWN && trace[2].type==RD_INPUT_MOUSE_UP);
+    CHECK(!CALL("{\"name\":\"drag\",\"arguments\":{\"x\":10,\"y\":20,\"to_x\":0,\"to_y\":0}}"));
+    used=0;
+    CHECK(!rd_call_execute(&c,input,1280,720,record));
+    CHECK(used==19 && trace[18].type==RD_INPUT_MOUSE_UP && trace[18].data.mouse.x==0);
+    rd_input_destroy(input);
+    rd_sound *audio=NULL;
+    uint8_t invalid[8]={0};
+    CHECK(rd_sound_play(&audio,invalid,sizeof(invalid))<0);
+    CHECK(rd_sound_play(&audio,invalid,7)<0 && !audio);
+    CHECK(CALL("{\"name\":\"type_text\",\"arguments\":{\"text\":\"a\\u0000b\"}}"));
+    CHECK(CALL("{\"name\":\"click\",\"arguments\":{\"x\":1280,\"y\":0}}"));
+    CHECK(CALL("{\"name\":\"click\",\"arguments\":{\"x\":3,\"x\":4,\"y\":0}}"));
+    CHECK(CALL("{\"name\":\"scroll\",\"arguments\":{\"x\":12,\"y\":0,\"steps\":200}}"));
+    CHECK(CALL("{\"name\":\"press_key\",\"arguments\":{\"key\":\"Unknown\"}}"));
+    CHECK(CALL("{\"name\":\"open_app\",\"arguments\":{\"app\":\"other.exe\"}}"));
+    CHECK(CALL("{\"name\":\"read_file\",\"arguments\":{}}"));
+    CHECK(CALL("{\"name\":\"type_text\",\"arguments\":{\"text\":\"a\\nb\"}}"));
     puts("Pairing, coordinates, input and frame tests passed");
     return 0;
 }

@@ -1,4 +1,6 @@
 #include "rd_session.h"
+#include "rd_codex.h"
+#include "rd_audio.h"
 #include "rd_ai.h"
 #include "rd_service.h"
 #include <iphlpapi.h>
@@ -31,9 +33,16 @@ typedef struct sharing {
     ULONGLONG started, last_seen, last_frame, last_display_check;
     uint32_t seq, waiting_ack;
     int quality, fps, stopped;
+    int width, height;
+    rd_call approved;
+    uint32_t ticket;
+    ULONGLONG approved_until;
+    HWND approved_target;
     uint8_t *pixels, *scaled, *previous;
     size_t pixel_cap, scaled_cap, prev_cap, prev_len;
     rd_image jpeg;
+    rd_transfer file;
+    rd_sound *audio;
 } sharing;
 static sharing session;
 
@@ -93,14 +102,22 @@ static void grant_access(void) {
         if (IsDlgButtonChecked(panel,1107)==BST_CHECKED) mode |= RD_ACCESS_AI;
     } else release_input();
     if (IsDlgButtonChecked(panel,1106)==BST_CHECKED) mode |= RD_ACCESS_EXCHANGE;
+    if (IsDlgButtonChecked(panel,1117)==BST_CHECKED) mode |= RD_ACCESS_SOUND;
+    else rd_sound_close(&session.audio);
     session.access = mode;
+    if (!(mode & RD_ACCESS_EXCHANGE)) rd_file_close(&session.file);
+    if (!(mode & RD_ACCESS_AI)) {
+        session.approved_until=0;
+        SecureZeroMemory(&session.approved,sizeof(session.approved));
+    }
     session.peer->authenticated = 1;
     session.last_seen = GetTickCount64();
     if (rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1)) {
         stop_session(L"Соединение прервано.");
         return;
     }
-    status(mode & RD_ACCESS_CONTROL ? L"Экран виден участнику. Доступны мышь и клавиатура."
+    status(mode & RD_ACCESS_AI ? L"Codex может получать снимки экрана. Каждое действие требует вашего подтверждения."
+           : mode & RD_ACCESS_CONTROL ? L"Экран виден участнику. Доступны мышь и клавиатура."
                                     : L"Идёт показ экрана. Управление отключено.");
     controls();
 }
@@ -160,6 +177,61 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     session.last_seen = GetTickCount64();
     const uint8_t *p = data;
     switch (h->type) {
+    case RD_MSG_SOUND_REQUEST:
+        if (h->payload_size!=1 || p[0]>1) return -1;
+        if (!p[0]) rd_sound_close(&session.audio);
+        else if (!session.audio && (session.access & RD_ACCESS_SOUND)) {
+            session.audio=rd_sound_open();
+            if (!session.audio) {
+                CheckDlgButton(panel,1117,BST_UNCHECKED);
+                grant_access();
+                status(L"Звук недоступен. Проверьте устройство воспроизведения.");
+            }
+        }
+        return 0;
+    case RD_MSG_AI_COMMAND: {
+        if (h->payload_size<=4) return -1;
+        uint8_t reply[5]={0};
+        memcpy(reply,data,4);
+        session.approved_until=0;
+        rd_call call;
+        if ((session.access & RD_ACCESS_AI) && session.width && session.height &&
+            !rd_parse_call(p+4,h->payload_size-4,session.width,session.height,&call) &&
+            call.tool>RD_SCREENSHOT) {
+            release_input();
+            if (rd_call_confirm(panel,&call) && !session.stopped && (session.access & RD_ACCESS_AI)) {
+                session.approved=call;
+                memcpy(&session.ticket,p,4);
+                session.approved_target=GetForegroundWindow();
+                session.approved_until=GetTickCount64()+3500;
+                return rd_connection_send(c,RD_MSG_AI_CONFIRM,reply,5);
+            }
+            status(L"Запрос Codex отклонён.");
+        }
+        return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
+    }
+    case RD_MSG_AI_COMMIT: {
+        if (h->payload_size!=5) return -1;
+        uint8_t reply[5]={0};
+        memcpy(reply,p,4);
+        if (session.approved_until && !memcmp(&session.ticket,p,4)) {
+            int current=session.approved_until>=GetTickCount64() &&
+                session.approved_target==GetForegroundWindow();
+            session.approved_until=0;
+            if (current && p[4]==1 && (session.access & RD_ACCESS_AI)) {
+                release_input();
+                reply[4]=!rd_call_execute(&session.approved,session.input,session.width,session.height,apply_input);
+                release_input();
+                session.prev_len=0;
+            }
+            wchar_t action[140];
+            swprintf(action,140,L"Codex · %hs · %ls",rd_tool_name(session.approved.tool),
+                     reply[4] ? L"выполнено" : L"отменено");
+            status(action);
+            SecureZeroMemory(&session.approved,sizeof(session.approved));
+        }
+        return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
+    }
     case RD_MSG_INPUT: {
         rd_input_event e;
         if (rd_input_unpack(data,h->payload_size,&e)) return -1;
@@ -185,12 +257,17 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     case RD_MSG_PING:
         return h->payload_size==8 ? rd_connection_send(c,RD_MSG_PONG,data,8) : -1;
     case RD_MSG_FILE_TRANSFER:
+    case RD_MSG_FILE_DATA:
+    case RD_MSG_FILE_STATE:
+        if (!(session.access & RD_ACCESS_EXCHANGE)) return 0;
+        if (h->type==RD_MSG_FILE_TRANSFER) release_input();
+        return rd_file_message(&session.file,panel,c,h->type,data,h->payload_size,status);
     case RD_MSG_CLIPBOARD:
     case RD_MSG_CHAT:
         if (h->type!=RD_MSG_CHAT && !(session.access & RD_ACCESS_EXCHANGE)) return 0;
         release_input();
         if (rd_exchange_receive(panel,h->type,data,h->payload_size)<0)
-            status(L"Не удалось принять данные. Для файла укажите новое имя.");
+            status(L"Не удалось принять текст.");
         session.last_seen = GetTickCount64();
         return 0;
     default:
@@ -245,6 +322,10 @@ static void host_on_tick(void *ctx) {
     }
     if (session.stopped) return;
     ULONGLONG now=GetTickCount64();
+    if (session.approved_until && session.approved_until<now) {
+        session.approved_until=0;
+        SecureZeroMemory(&session.approved,sizeof(session.approved));
+    }
     if (!session.peer || !session.peer->authenticated) {
         if (now-session.started > INVITE_LIFETIME ||
             (session.peer && now-session.last_seen>CONSENT_TIMEOUT))
@@ -254,6 +335,11 @@ static void host_on_tick(void *ctx) {
     if (now-session.last_seen>120000) {
         stop_session(L"Нет ответа от участника.");
         return;
+    }
+    if (rd_sound_send(session.audio,session.peer)) {
+        CheckDlgButton(panel,1117,BST_UNCHECKED);
+        grant_access();
+        status(L"Передача звука остановлена.");
     }
     if (session.waiting_ack || now-session.last_frame < (unsigned)(1000/session.fps)) return;
     if (now-session.last_display_check>1000) {
@@ -293,6 +379,8 @@ static void host_on_tick(void *ctx) {
         return;
     }
     session.waiting_ack=1;
+    session.width=(int)w;
+    session.height=(int)h;
     return;
 fail:
     stop_session(L"Не удалось подготовить кадр.");
@@ -338,6 +426,15 @@ static void share(void) {
         cfg.relay_room=room;
         snprintf(invite,sizeof(invite),"R%s-%s",room,code);
     } else snprintf(invite,sizeof(invite),"%s",code);
+    if (!cfg.relay_room) {
+        struct in_addr address;
+        GetDlgItemTextA(panel,1101,relay_host,sizeof(relay_host));
+        if (inet_pton(AF_INET,relay_host,&address)!=1 || address.s_addr==INADDR_ANY) {
+            status(L"Выберите локальный IPv4-адрес.");
+            goto done;
+        }
+        cfg.bind_address=relay_host;
+    }
     if (local_only) cfg.bind_address="127.0.0.1";
     cfg.pairing_key=session.key;
     cfg.single_peer=1;
@@ -368,6 +465,8 @@ static void share(void) {
     rd_transport_start(session.server,NULL);
     if (!session.stopped) status(L"Канал закрыт. Создайте новый код.");
 done:
+    rd_sound_close(&session.audio);
+    rd_file_close(&session.file);
     release_input();
     rd_transport_destroy(session.server);
     rd_screen_destroy(session.capture);
@@ -381,6 +480,7 @@ done:
     SecureZeroMemory(invite,sizeof(invite));
     SetDlgItemTextW(panel,1104,L"");
     for (int i=1105;i<=1107;++i) CheckDlgButton(panel,i,BST_UNCHECKED);
+    CheckDlgButton(panel,1117,BST_UNCHECKED);
     list_monitors();
     controls();
     if (closing) EndDialog(panel,0);
@@ -443,7 +543,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             return TRUE;
         }
         if (id==1111 && session.server) { stop_session(L"Показ завершён."); return TRUE; }
-        if (id>=1105 && id<=1107) {
+        if ((id>=1105 && id<=1107) || id==1117) {
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
             controls();
@@ -452,9 +552,9 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if (id>=1112 && id<=1114 && session.peer && session.peer->authenticated) {
             if (id!=1114 && !(session.access & RD_ACCESS_EXCHANGE)) return TRUE;
             release_input();
-            if (rd_exchange_send(hwnd,session.peer,id==1112 ? RD_MSG_CLIPBOARD :
-                                 id==1113 ? RD_MSG_FILE_TRANSFER : RD_MSG_CHAT))
-                status(L"Не удалось отправить данные. Максимальный размер файла — 8 МиБ.");
+            if (id==1113) rd_file_offer(&session.file,hwnd,session.peer,status);
+            else if (rd_exchange_send(hwnd,session.peer,id==1112 ? RD_MSG_CLIPBOARD : RD_MSG_CHAT))
+                status(L"Не удалось отправить данные. Проверьте текст и соединение.");
             return TRUE;
         }
     }

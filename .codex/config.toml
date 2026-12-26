@@ -1,0 +1,3 @@
+[mcp_servers.remote_desktop]
+command = './out/desktop/rd-codex.exe'
+tool_timeout_sec = 60

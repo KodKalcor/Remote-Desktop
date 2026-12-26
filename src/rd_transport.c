@@ -74,6 +74,12 @@ static rd_connection *connection_create(rd_socket_t sock, rd_tls_ctx *tls);
 static void connection_destroy(rd_connection *conn);
 static int connection_do_handshake(rd_connection *conn);
 static int connection_process_messages(rd_connection *conn);
+static int flush_output(rd_connection *conn);
+typedef struct rd_packet {
+    struct rd_packet *next;
+    size_t size, offset;
+    uint8_t bytes[];
+} rd_packet;
 void rd_server_stop(rd_server *server);
 
 int rd_transport_init(void) {
@@ -563,6 +569,11 @@ static void connection_destroy(rd_connection *conn) {
         free(conn->tls);
     }
     socket_close(conn->socket);
+    while (conn->head) {
+        rd_packet *packet=conn->head;
+        conn->head=packet->next;
+        free(packet);
+    }
     free(conn->recv_buffer);
     free(conn);
 }
@@ -756,9 +767,7 @@ int rd_server_run(rd_server *server) {
             rd_connection *conn = server->connections[i];
             if (conn->socket != RD_SOCKET_INVALID) {
                 FD_SET(conn->socket, &read_fds);
-                if (conn->tls && conn->tls->handshake_done) {
-                    /* Check if we have data to write */
-                }
+                if (conn->head) FD_SET(conn->socket, &write_fds);
                 if (conn->socket > max_fd) max_fd = conn->socket;
             }
         }
@@ -851,6 +860,8 @@ int rd_server_run(rd_server *server) {
             }
 
             int disconnected = conn->state == RD_CONN_DISCONNECTED || conn->state == RD_CONN_ERROR;
+            if (!disconnected && conn->head && FD_ISSET(conn->socket,&write_fds) &&
+                flush_output(conn)<0) disconnected=1;
 
             /* Handle handshake */
             if (conn->state == RD_CONN_HANDSHAKE) {
@@ -984,6 +995,33 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
     return conn;
 }
 
+/* Keep packet storage stable across TLS retries. Always return to the event
+ * loop on backpressure so an upload cannot deadlock a simultaneous frame. */
+static int flush_output(rd_connection *conn) {
+    for (int i=0;conn->head && i<32;++i) {
+        rd_packet *p=conn->head;
+        const uint8_t *buf=p->bytes+p->offset;
+        size_t n=p->size-p->offset;
+        int rc;
+        if (conn->tls) {
+            rc=mbedtls_ssl_write(&conn->tls->ssl,buf,n);
+            if (rc==MBEDTLS_ERR_SSL_WANT_WRITE || rc==MBEDTLS_ERR_SSL_WANT_READ) return 0;
+        } else {
+            rc=send(conn->socket,(const char*)buf,(int)n,0);
+            if (rc<0 && WSAGetLastError()==WSAEWOULDBLOCK) return 0;
+        }
+        if (rc<=0) { conn->state=RD_CONN_ERROR; return -1; }
+        p->offset+=rc;
+        if (p->offset==p->size) {
+            conn->head=p->next;
+            if (!conn->head) conn->tail=NULL;
+            conn->queued-=p->size+sizeof(*p);
+            free(p);
+        }
+    }
+    return 0;
+}
+
 int rd_connection_send(rd_connection *conn, rd_message_type type, const void *payload, uint32_t size) {
     if (!conn || conn->state != RD_CONN_CONNECTED) return -1;
     if (size > RD_MAX_PAYLOAD || (size > 0 && !payload)) return -1;
@@ -991,13 +1029,22 @@ int rd_connection_send(rd_connection *conn, rd_message_type type, const void *pa
 
     rd_message_header header = {htonl(size), htons((uint16_t)type), htons(RD_PROTOCOL_VERSION)};
 
-    if (connection_send_all(conn, &header, sizeof(header)) != 0 ||
-        (size && connection_send_all(conn, payload, size) != 0)) {
+    size_t bytes=sizeof(rd_packet)+sizeof(header)+size;
+    rd_packet *packet=conn->queued+bytes<=2*RD_MAX_PAYLOAD ? malloc(bytes) : NULL;
+    if (!packet) {
         conn->state = RD_CONN_ERROR;
         return -1;
     }
-
-    return 0;
+    packet->next=NULL;
+    packet->size=sizeof(header)+size;
+    packet->offset=0;
+    memcpy(packet->bytes,&header,sizeof(header));
+    if (size) memcpy(packet->bytes+sizeof(header),payload,size);
+    conn->queued+=bytes;
+    if (conn->tail) conn->tail->next=packet;
+    else conn->head=packet;
+    conn->tail=packet;
+    return flush_output(conn);
 }
 
 int rd_connection_poll(rd_connection *conn, int timeout_ms) {
@@ -1017,6 +1064,7 @@ int rd_connection_poll(rd_connection *conn, int timeout_ms) {
     }
 
     if (conn->state != RD_CONN_CONNECTED) return -1;
+    if (conn->head && flush_output(conn)) return -1;
 
     /* TLS may already hold decrypted application bytes from a previous read. */
     if (conn->tls && tls_pending(conn->tls) > 0) {
@@ -1031,7 +1079,7 @@ int rd_connection_poll(rd_connection *conn, int timeout_ms) {
 
 void rd_connection_close(rd_connection *conn) {
     if (!conn) return;
-    if (conn->tls && conn->tls->handshake_done) {
+    if (!conn->head && conn->tls && conn->tls->handshake_done) {
         mbedtls_ssl_close_notify(&conn->tls->ssl);
     }
     conn->state = RD_CONN_DISCONNECTED;

@@ -7,6 +7,14 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Find mbedTLS
 find_package(MbedTLS 3.6 CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(yyjson
+    URL https://codeload.github.com/ibireme/yyjson/tar.gz/refs/tags/0.13.0
+    URL_HASH SHA256=34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae)
+FetchContent_MakeAvailable(yyjson)
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:C>:/utf-8>)
 endif()
@@ -24,6 +32,11 @@ add_library(rd_core
     src/rd_protocol.c
     src/rd_session.c
     src/rd_exchange.c
+    src/rd_file.c
+    src/rd_audio.c
+    src/rd_calls.c
+    src/rd_approval.c
+    src/rd_bridge.c
     src/rd_ai.c
     src/rd_transport.c
     src/rd_auth.c
@@ -44,7 +57,7 @@ else()
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto
         libjpeg-turbo::turbojpeg)
 endif()
-target_link_libraries(rd_core PRIVATE bcrypt comdlg32 iphlpapi)
+target_link_libraries(rd_core PRIVATE bcrypt comdlg32 iphlpapi winmm yyjson)
 if(MINGW)
     target_link_options(rd_core INTERFACE -static -static-libgcc)
 endif()
@@ -68,27 +81,29 @@ if (WIN32)
     target_link_libraries(rd_core PRIVATE ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
 endif()
 
-add_executable(rd-host src/host_main.c res/desktop.rc)
-target_link_libraries(rd-host PRIVATE rd_core)
-
-add_executable(rd-client src/client_main.c res/desktop.rc)
-target_link_libraries(rd-client PRIVATE rd_core)
-add_executable(rd-relay src/relay_main.c)
-target_link_libraries(rd-relay PRIVATE rd_core)
-foreach(app rd-client rd-host)
+# Every target linking the approval dialog needs the Common Controls v6 manifest.
+function(rd_desktop_app app source)
+    add_executable(${app} ${source} res/desktop.rc)
+    target_link_libraries(${app} PRIVATE rd_core)
     target_include_directories(${app} PRIVATE res)
     if(MSVC)
         target_link_options(${app} PRIVATE /MANIFEST:NO)
     endif()
-endforeach()
+endfunction()
+
+rd_desktop_app(rd-host src/host_main.c)
+rd_desktop_app(rd-client src/client_main.c)
+add_executable(rd-relay src/relay_main.c)
+target_link_libraries(rd-relay PRIVATE rd_core)
+add_executable(rd-codex src/codex_main.c)
+target_link_libraries(rd-codex PRIVATE rd_core yyjson)
 
 include(CTest)
 if (BUILD_TESTING)
     add_executable(rd_tests tests/test_core.c)
     target_link_libraries(rd_tests PRIVATE rd_core)
     add_test(NAME rd_core_tests COMMAND rd_tests)
-    add_executable(rd_session_tests tests/test_session.c)
-    target_link_libraries(rd_session_tests PRIVATE rd_core)
+    rd_desktop_app(rd_session_tests tests/test_session.c)
     add_test(NAME session COMMAND rd_session_tests)
     option(RD_TEST_GUI "Run local interactive Windows desktop tests" OFF)
     if(RD_TEST_GUI)
@@ -99,4 +114,15 @@ if (BUILD_TESTING)
     endif()
 endif()
 
-install(TARGETS rd-host rd-client rd-relay RUNTIME DESTINATION bin)
+install(TARGETS rd-host rd-client rd-relay rd-codex RUNTIME DESTINATION bin COMPONENT desktop)
+install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
+install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
+install(FILES res/logo-header.svg DESTINATION res COMPONENT desktop)
+install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
+if(MINGW)
+    get_filename_component(RD_CC_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+    foreach(pkg libjpeg-turbo mbedtls libgcc)
+        install(DIRECTORY "${RD_CC_BIN}/../share/licenses/${pkg}" DESTINATION licenses
+                COMPONENT desktop OPTIONAL)
+    endforeach()
+endif()

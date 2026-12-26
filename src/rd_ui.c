@@ -681,6 +681,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
         CheckDlgButton(hwnd,1002,c->show_statusbar);
         CheckDlgButton(hwnd,1003,c->show_connection_bar);
+        CheckDlgButton(hwnd,1004,c->enable_audio);
         SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
@@ -696,6 +697,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         if (LOWORD(w)==IDOK) {
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
+            c->enable_audio=IsDlgButtonChecked(hwnd,1004);
             c->quality=GetDlgItemInt(hwnd,2011,NULL,FALSE);
             c->fps_limit=GetDlgItemInt(hwnd,2012,NULL,FALSE);
         }

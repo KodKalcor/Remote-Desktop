@@ -1,4 +1,6 @@
 #include "rd_session.h"
+#include "rd_codex.h"
+#include "rd_audio.h"
 #include "rd_ui.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,13 +19,32 @@ static HANDLE dialing;
 static int cancelled;
 static unsigned char pairing[16];
 static char room[9];
-static unsigned long generation;
+static rd_bridge bridge;
+static int frame_width,frame_height;
+static uint8_t *snapshot;
+static size_t snapshot_size;
+static rd_transfer file;
+static rd_sound *audio;
+static uint8_t want_audio;
+static void report(const wchar_t *text) { rd_ui_status(ui,text); }
+
+static void disable_codex(void) {
+    if (IsWindow(rd_ui_get_window(ui))) SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop");
+    rd_bridge_close(&bridge);
+    free(snapshot);
+    snapshot=NULL;
+    snapshot_size=0;
+}
 
 static void settings(const rd_ui_config *config,void *ctx) {
     (void)ctx;
     quality[0]=(unsigned char)config->quality;
     quality[1]=(unsigned char)config->fps_limit;
-    if (peer && peer->authenticated)
+    want_audio=!!config->enable_audio;
+    if (!want_audio) rd_sound_close(&audio);
+    if (!dialing && peer && (access & RD_ACCESS_SOUND))
+        rd_connection_send(peer,RD_MSG_SOUND_REQUEST,&want_audio,1);
+    if (!dialing && peer && peer->authenticated)
         rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
 }
 
@@ -45,7 +66,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
     last_packet=GetTickCount64();
     if (h->type==RD_MSG_HELLO) return c->authenticated || h->payload_size ? -1 : 0;
     if (h->type==RD_MSG_ACCESS) {
-        if (h->payload_size!=1 || !(p[0] & RD_ACCESS_VIEW) || p[0]>15) return -1;
+        if (h->payload_size!=1 || !(p[0] & RD_ACCESS_VIEW) || p[0]>31) return -1;
         if (!c->authenticated) {
             c->authenticated=1;
             remember_address();
@@ -53,25 +74,70 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             if (rd_connection_send(c,RD_MSG_QUALITY,quality,sizeof(quality))) return -1;
         }
         access=p[0];
+        if (!(access & RD_ACCESS_SOUND)) rd_sound_close(&audio);
+        else if (want_audio) rd_connection_send(c,RD_MSG_SOUND_REQUEST,&want_audio,1);
+        if (!(access & RD_ACCESS_EXCHANGE)) rd_file_close(&file);
+        if (!(access & RD_ACCESS_AI)) disable_codex();
         rd_ui_set_access(ui,access);
         return 0;
     }
     if (!c->authenticated) return -1;
 
     switch (h->type) {
+    case RD_MSG_SOUND:
+        if ((access & RD_ACCESS_SOUND) && want_audio && rd_sound_play(&audio,data,h->payload_size)) {
+            rd_sound_close(&audio);
+            want_audio=0;
+            rd_connection_send(c,RD_MSG_SOUND_REQUEST,&want_audio,1);
+            report(L"Нет устройства воспроизведения");
+        }
+        return 0;
+    case RD_MSG_AI_CONFIRM:
+    case RD_MSG_AI_RESPONSE: {
+        uint32_t ticket;
+        if (h->payload_size!=5 || p[4]>1) return -1;
+        memcpy(&ticket,p,4);
+        if (h->type==RD_MSG_AI_CONFIRM) {
+            uint8_t reply[5];
+            memcpy(reply,p,4);
+            reply[4]=!!(access & RD_ACCESS_AI) && rd_bridge_pending(&bridge,ticket);
+            return rd_connection_send(c,RD_MSG_AI_COMMIT,reply,sizeof(reply));
+        }
+        if (ticket==bridge.ticket) rd_bridge_answer(&bridge,p[4]);
+        return 0;
+    }
     case RD_MSG_SCREEN_FRAME: {
         rd_frame_info info;
         if (rd_frame_decode(&image,data,h->payload_size,&info)) return -1;
         rd_ui_update_frame(ui,&info,image.pixels);
+        frame_width=(int)info.width;
+        frame_height=(int)info.height;
+        snapshot_size=0;
+        if (bridge.pipe && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
+            size_t n=h->payload_size-RD_FRAME_WIRE_HEADER_SIZE;
+            const uint8_t *jpeg=p+RD_FRAME_WIRE_HEADER_SIZE;
+            if (n>2 && n<=RD_IMAGE_LIMIT && jpeg[0]==0xff && jpeg[1]==0xd8) {
+                uint8_t *next=realloc(snapshot,n);
+                if (next) {
+                    snapshot=next;
+                    memcpy(snapshot,jpeg,n);
+                    snapshot_size=n;
+                }
+            }
+        }
         uint32_t seq=htonl(info.frame_number);
         return rd_connection_send(c,RD_MSG_ACK,&seq,sizeof(seq));
     }
-    case RD_MSG_CHAT:
     case RD_MSG_FILE_TRANSFER:
+    case RD_MSG_FILE_STATE:
+    case RD_MSG_FILE_DATA:
+        if (!(access & RD_ACCESS_EXCHANGE)) return 0;
+        return rd_file_message(&file,rd_ui_get_window(ui),c,h->type,data,h->payload_size,report);
+    case RD_MSG_CHAT:
     case RD_MSG_CLIPBOARD:
         if (h->type!=RD_MSG_CHAT && !(access & RD_ACCESS_EXCHANGE)) return -1;
         if (rd_exchange_receive(rd_ui_get_window(ui),h->type,data,h->payload_size)<0)
-            rd_ui_status(ui,L"Ошибка приёма. Выберите новое имя файла.");
+            rd_ui_status(ui,L"Не удалось принять текст.");
         last_packet=GetTickCount64();
         return 0;
     case RD_MSG_PONG: {
@@ -87,10 +153,13 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 }
 
 static void finish(const char *text) {
+    rd_sound_close(&audio);
+    rd_file_close(&file);
     if (transport) rd_transport_destroy(transport);
     transport=NULL;
     peer=NULL;
-    ++generation;
+    disable_codex();
+    frame_width=frame_height=0;
     access=0;
     rd_image_free(&image);
     SecureZeroMemory(pairing,sizeof(pairing));
@@ -145,6 +214,23 @@ static void input(const rd_input_event *e,void *ctx) {
 static void action(int id,void *ctx) {
     (void)ctx;
     if (dialing || !peer || !peer->authenticated) return;
+    if (id==RD_UI_BTN_AI && (access & RD_ACCESS_AI)) {
+        if (bridge.pipe) {
+            disable_codex();
+            rd_ui_status(ui,L"Codex отключён");
+        } else if (MessageBoxW(rd_ui_get_window(ui),
+            L"Разрешить Codex получать снимки этого экрана и запрашивать действия? "
+            L"Содержимое экрана может попасть в контекст модели. Повторное нажатие отключит доступ.",
+            L"Подключить Codex",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES) {
+            if (rd_bridge_open(&bridge)) rd_ui_status(ui,L"Не удалось подключить Codex");
+            else {
+                SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop   ·   Codex подключён");
+                rd_ui_status(ui,L"Codex подключён. Нажмите ещё раз для отключения.");
+                rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
+            }
+        }
+        return;
+    }
     if (id==RD_UI_RELEASE) {
         rd_connection_send(peer,RD_MSG_RELEASE,NULL,0);
         return;
@@ -153,10 +239,14 @@ static void action(int id,void *ctx) {
     if (id==RD_UI_BTN_CHAT) type=RD_MSG_CHAT;
     else if (!(access & RD_ACCESS_EXCHANGE)) return;
     else if (id==RD_UI_BTN_CLIPBOARD) type=RD_MSG_CLIPBOARD;
-    else if (id==RD_UI_BTN_FILE_XFER) type=RD_MSG_FILE_TRANSFER;
+    else if (id==RD_UI_BTN_FILE_XFER) {
+        rd_file_offer(&file,rd_ui_get_window(ui),peer,report);
+        last_packet=GetTickCount64();
+        return;
+    }
     else return;
     if (rd_exchange_send(rd_ui_get_window(ui),peer,type))
-        rd_ui_status(ui,L"Не отправлено. Проверьте текст или размер файла (до 8 МиБ).");
+        rd_ui_status(ui,L"Не отправлено. Проверьте текст и соединение.");
     last_packet=GetTickCount64();
 }
 
@@ -192,6 +282,10 @@ static void tick(void *ctx) {
     if (peer->authenticated && now-last_ping>2500) {
         last_ping=now;
         rd_connection_send(peer,RD_MSG_PING,&now,sizeof(now));
+    }
+    if (bridge.pipe && (access & RD_ACCESS_AI) && peer->authenticated) {
+        rd_bridge_tick(&bridge,peer,frame_width,frame_height,snapshot,snapshot_size);
+        if (!bridge.pipe) { disable_codex(); rd_ui_status(ui,L"Срок ожидания Codex истёк"); }
     }
 }
 
