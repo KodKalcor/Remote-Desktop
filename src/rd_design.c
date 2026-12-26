@@ -1,0 +1,241 @@
+#include "rd_design.h"
+#include <stdlib.h>
+#include <wchar.h>
+
+int rd_dpi(HWND w) {
+    UINT d=GetDpiForWindow(w);
+    return d ? (int)d : 96;
+}
+int rd_px(HWND w,int size) {return MulDiv(size,rd_dpi(w),96);}
+int rd_units(HWND w,int px) {return MulDiv(px,96,rd_dpi(w));}
+HFONT rd_font(HWND w,int size,int weight,int icons) {
+    return CreateFontW(-rd_px(w,size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,
+        CLEARTYPE_QUALITY,0,icons ? L"Segoe MDL2 Assets" : L"Segoe UI");
+}
+void rd_place(HWND w,int id,int x,int y,int width,int height) {
+    HWND h=id ? GetDlgItem(w,id) : w;
+    int d=rd_dpi(w);
+    SetWindowPos(h,NULL,MulDiv(x,d,96),MulDiv(y,d,96),MulDiv(width,d,96),MulDiv(height,d,96),
+                 SWP_NOZORDER|SWP_NOACTIVATE);
+}
+#define PX(v) MulDiv((v),p->dpi,96)
+void rd_begin(rd_paint *p, HWND w) {
+    RECT r;
+    GetClientRect(w,&r);
+    p->window=w;
+    p->screen=BeginPaint(w,&p->ps);
+    p->dpi=rd_dpi(w);
+    p->w=MulDiv(r.right,96,p->dpi);
+    p->h=MulDiv(r.bottom,96,p->dpi);
+    p->dc=CreateCompatibleDC(p->screen);
+    p->image=CreateCompatibleBitmap(p->screen,max(1,r.right),max(1,r.bottom));
+    p->old=SelectObject(p->dc,p->image);
+    SetBkMode(p->dc,TRANSPARENT);
+}
+void rd_end(rd_paint *p) {
+    BitBlt(p->screen,0,0,PX(p->w)+1,PX(p->h)+1,p->dc,0,0,SRCCOPY);
+    SelectObject(p->dc,p->old);
+    DeleteObject(p->image);
+    DeleteDC(p->dc);
+    EndPaint(p->window,&p->ps);
+}
+void rd_box(rd_paint *p,int x,int y,int width,int height,int r,COLORREF bg,COLORREF edge) {
+    if (width<1 || height<1) return;
+    HDC dc=p->dc;
+    HGDIOBJ pen=SelectObject(dc,GetStockObject(DC_PEN)),brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+    SetDCPenColor(dc,edge);
+    SetDCBrushColor(dc,bg);
+    if (!r) Rectangle(dc,PX(x),PX(y),PX(x+width),PX(y+height));
+    else RoundRect(dc,PX(x),PX(y),PX(x+width),PX(y+height),PX(2*r),PX(2*r));
+    SelectObject(dc,brush);
+    SelectObject(dc,pen);
+}
+static void draw(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,HFONT font,COLORREF color,UINT align) {
+    RECT rc={PX(x),PX(y),PX(x+width),PX(y+height)};
+    HFONT old=SelectObject(p->dc,font);
+    SetTextColor(p->dc,color);
+    if (!(align&DT_WORDBREAK)) align|=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
+    DrawTextW(p->dc,s,-1,&rc,align|DT_NOPREFIX);
+    SelectObject(p->dc,old);
+    DeleteObject(font);
+}
+void rd_label(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,int size,int weight,COLORREF color,UINT align) {
+    draw(p,x,y,width,height,s,rd_font(p->window,size,weight,0),color,align);
+}
+void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color) {
+    wchar_t s[2]={ch,0};
+    draw(p,x-3,y-3,size+6,size+6,s,rd_font(p->window,size,400,1),color,DT_CENTER);
+}
+void rd_logo(rd_paint *p,int x,int y) {
+    rd_box(p,x+8,y,23,17,4,RGB(34,194,196),RGB(34,194,196));
+    rd_box(p,x+11,y+3,17,11,2,PAPER,PAPER);
+    rd_box(p,x,y+7,24,17,4,BRAND,BRAND);
+    rd_box(p,x+6,y+14,12,2,1,PAPER,PAPER);
+    rd_box(p,x+11,y+10,2,10,1,PAPER,PAPER);
+}
+void rd_brand_window(HWND w) {
+    static HICON icon;
+    if (!icon) {
+        DWORD pixels[32*32]={0};
+        BYTE mask[128]={0};
+        for(int y=0;y<32;y++) for(int x=0;x<32;x++) {
+            DWORD c=0;
+            if (x>=8 && y>=3 && y<21 && (x<11||x>28||y<6||y>17)) c=0xff22c2c4;
+            if (x<24 && y>=11 && y<29) c=0xff1864e2;
+            if ((x>=6 && x<18 && y>=19 && y<21)||(x>=11 && x<13 && y>=14 && y<26)) c=0xffffffff;
+            pixels[y*32+x]=c;
+        }
+        icon=CreateIcon(GetModuleHandleW(NULL),32,32,1,32,mask,(BYTE*)pixels);
+    }
+    SendMessageW(w,WM_SETICON,ICON_SMALL,(LPARAM)icon);
+    SendMessageW(w,WM_SETICON,ICON_BIG,(LPARAM)icon);
+}
+typedef struct { HFONT font; int size,weight; } field_font;
+static LRESULT CALLBACK field_handler(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR data) {
+    field_font *f=(field_font *)data;
+    if (m==WM_NCDESTROY) {
+        RemoveWindowSubclass(w,field_handler,id);
+        DeleteObject(f->font);
+        free(f);
+    } else if (m==WM_DPICHANGED_AFTERPARENT) {
+        rd_textfont(w,f->size,f->weight);
+    } else if (m==WM_SETFOCUS || m==WM_KILLFOCUS) {
+        InvalidateRect(GetParent(w),NULL,FALSE);
+    }
+    return DefSubclassProc(w,m,a,b);
+}
+void rd_textfont(HWND w,int size,int weight) {
+    DWORD_PTR ptr=0;
+    GetWindowSubclass(w,field_handler,1,&ptr);
+    field_font *f=(field_font*)ptr;
+    if (!f) {
+        f=calloc(1,sizeof(*f));
+        if (!f || !SetWindowSubclass(w,field_handler,1,(DWORD_PTR)f)) { free(f); return; }
+    }
+    HFONT old=f->font;
+    *f=(field_font){rd_font(w,size,weight,0),size,weight};
+    SendMessageW(w,WM_SETFONT,(WPARAM)f->font,TRUE);
+    if (old) DeleteObject(old);
+}
+void rd_edit(HWND w,const wchar_t *hint,int limit) {
+    SetWindowLongPtrW(w,GWL_EXSTYLE,GetWindowLongPtrW(w,GWL_EXSTYLE)&~WS_EX_CLIENTEDGE);
+    SetWindowLongPtrW(w,GWL_STYLE,GetWindowLongPtrW(w,GWL_STYLE)&~WS_BORDER);
+    SetWindowPos(w,NULL,0,0,0,0,SWP_NOZORDER|SWP_NOMOVE|SWP_NOSIZE|SWP_FRAMECHANGED);
+    rd_textfont(w,16,400);
+    SendMessageW(w,EM_SETLIMITTEXT,limit,0);
+    if (hint) SendMessageW(w,EM_SETCUEBANNER,TRUE,(LPARAM)hint);
+}
+void rd_field(rd_paint *p,int id,int x,int y,int width,int height) {
+    rd_box(p,x,y,width,height,7,PAPER,GetFocus()==GetDlgItem(p->window,id)?BRAND:RGB(198,211,228));
+}
+INT_PTR rd_colors(UINT msg,WPARAM wp,LPARAM lp,COLORREF bg) {
+    HDC dc=(HDC)wp;
+    if (msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX || msg==WM_CTLCOLORBTN) {
+        wchar_t cls[20];
+        GetClassNameW((HWND)lp,cls,20);
+        if (!_wcsicmp(cls,L"Edit") || msg==WM_CTLCOLORLISTBOX || msg==WM_CTLCOLOREDIT) bg=PAPER;
+        SetBkColor(dc,bg);
+        SetTextColor(dc,INK);
+        SetDCBrushColor(dc,bg);
+        return (INT_PTR)GetStockObject(DC_BRUSH);
+    }
+    return 0;
+}
+typedef struct {
+    enum rd_variant style;
+    wchar_t icon;
+    COLORREF base;
+    int hover,check;
+} face;
+static void paint_button(HWND w,face *f) {
+    rd_paint p;
+    rd_begin(&p,w);
+    wchar_t text[160]={0};
+    GetWindowTextW(w,text,160);
+    int flags=(int)SendMessageW(w,BM_GETSTATE,0,0);
+    int pressed=flags&BST_PUSHED,enabled=IsWindowEnabled(w);
+    int hot=f->hover && enabled;
+    int focus=GetFocus()==w && !(SendMessageW(w,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS);
+    int selected=f->style==RD_SELECTED;
+    int tab=selected||f->style==RD_TAB;
+    COLORREF fg=INK,bg=f->base,border=bg;
+    rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
+    if (f->check) {
+        int on=flags&BST_CHECKED, y=(p.h-17)/2;
+        COLORREF fill=on ? BRAND:PAPER;
+        if(!enabled) fill=on?RGB(177,197,225):SIDE;
+        rd_box(&p,1,y,17,17,4,fill,on||hot?fill==PAPER?BRAND:fill:RGB(159,178,203));
+        if(on) rd_glyph(&p,4,y+3,11,0xe73e,PAPER);
+        rd_label(&p,26,0,p.w-26,p.h,text,14,400,enabled?(hot?BRAND:INK):MUTED,0);
+    } else {
+        switch (f->style) {
+        case RD_PRIMARY:
+            bg=border=pressed?RGB(14,68,164):hot?RGB(17,83,197):BRAND; fg=PAPER;break;
+        case RD_DANGER:
+            bg=border=hot?RGB(255,215,220):RGB(255,235,237); fg=DANGER;break;
+        case RD_SECONDARY:
+            bg=hot?SOFT:PAPER; border=hot?BRAND:RGB(194,209,230);fg=BRAND;break;
+        case RD_TINT: bg=border=hot?RGB(205,226,255):SOFT;fg=BRAND;break;
+        case RD_TAB: case RD_SELECTED:
+            fg=selected||hot?BRAND:MUTED;break;
+        default: bg=border=hot?SOFT:f->base;fg=hot?BRAND:f->style==RD_QUIET?MUTED:INK;break;
+        }
+        if (!enabled) {fg=RGB(147,161,182);bg=border=f->style==RD_PRIMARY?LINE:f->base;}
+        if(!tab)rd_box(&p,0,0,p.w,p.h,7,bg,border);
+        if(selected) rd_box(&p,1,p.h-3,p.w-2,3,1,BRAND,BRAND);
+        int sz=f->style==RD_PRIMARY?15:14,wt=tab||f->style==RD_PRIMARY?600:500;
+        HFONT font=rd_font(w,sz,wt,0);
+        HFONT old=SelectObject(p.dc,font);
+        SIZE dim={0};
+        GetTextExtentPoint32W(p.dc,text,(int)wcslen(text),&dim);
+        SelectObject(p.dc,old);
+        int group=f->icon && text[0]?23:0;
+        int x=GetDlgCtrlID(w)>=3100 && GetDlgCtrlID(w)<3109 ? 12:max(2,(p.w-rd_units(w,dim.cx)-group)/2);
+        if (f->icon) rd_glyph(&p,text[0]?x:(p.w-16)/2,(p.h-16)/2,16,f->icon,fg);
+        if (text[0]) draw(&p,x+group,pressed?1:0,p.w-x-group-2,p.h,text,font,fg,0);
+        else DeleteObject(font);
+    }
+    if (focus) {RECT rect={3,3,rd_px(w,p.w)-3,rd_px(w,p.h)-3}; DrawFocusRect(p.dc,&rect);}
+    rd_end(&p);
+}
+static LRESULT CALLBACK face_handler(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR ptr) {
+    face *f=(face *)ptr;
+    switch(m) {
+    case WM_PAINT:paint_button(w,f);return 0;
+    case WM_ERASEBKGND:return 1;
+    case WM_MOUSEMOVE:
+        if(!f->hover) {
+            TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
+            TrackMouseEvent(&t);
+            f->hover=1;InvalidateRect(w,NULL,FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:f->hover=0; InvalidateRect(w,NULL,FALSE);break;
+    case WM_SETCURSOR:SetCursor(LoadCursorW(NULL,MAKEINTRESOURCEW(32649)));return TRUE;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w,face_handler,id);
+        free(f);break;
+    case WM_ENABLE:case BM_SETSTATE:case BM_SETCHECK:case WM_SETTEXT:
+    case WM_SETFOCUS:case WM_KILLFOCUS:case WM_UPDATEUISTATE:case BM_SETSTYLE:
+        InvalidateRect(w,NULL,FALSE);break;
+    }
+    return DefSubclassProc(w,m,a,b);
+}
+void rd_style(HWND w,enum rd_variant style,wchar_t icon,COLORREF base) {
+    DWORD_PTR ptr=0;
+    GetWindowSubclass(w,face_handler,1,&ptr);
+    face *f=(face*)ptr;
+    if(!f) {
+        f=calloc(1,sizeof(*f));
+        if (!f || !SetWindowSubclass(w,face_handler,1,(DWORD_PTR)f)) {free(f);return;}
+        f->check=(GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK)==BS_AUTOCHECKBOX;
+    }
+    f->style=style;f->icon=icon;f->base=base;
+    InvalidateRect(w,NULL,FALSE);
+}
+HWND rd_button(HWND w,int id,const wchar_t *title,enum rd_variant style,wchar_t icon) {
+    HWND h=CreateWindowExW(0,L"BUTTON",title,WS_CHILD|WS_TABSTOP|WS_VISIBLE|BS_PUSHBUTTON,
+        0,0,0,0,w,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
+    rd_style(h,style,icon,PAPER);
+    return h;
+}

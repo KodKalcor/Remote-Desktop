@@ -178,6 +178,30 @@ static int frame(int expected) {
     }
     return 0;
 }
+static int chat_round_trip(void) {
+    PostMessageW(window,WM_COMMAND,RD_UI_BTN_CHAT,0);
+    HWND chat=prompt_for(client.dwProcessId,NULL);
+    if(!chat || !GetDlgItem(chat,1402))return 0;
+    SendDlgItemMessageW(chat,1402,WM_SETTEXT,0,(LPARAM)L"client-to-host");
+    PostMessageW(chat,WM_COMMAND,IDOK,0);
+    HWND host_chat=prompt_for(server.dwProcessId,panel);
+    if(!host_chat || !GetDlgItem(host_chat,1401))return 0;
+    wchar_t text[512]={0};
+    SendDlgItemMessageW(host_chat,1401,WM_GETTEXT,512,(LPARAM)text);
+    if (!wcsstr(text,L"client-to-host"))return 0;
+    SendDlgItemMessageW(host_chat,1402,WM_SETTEXT,0,(LPARAM)L"host-to-client");
+    PostMessageW(host_chat,WM_COMMAND,IDOK,0);
+    for(int i=0;i<80;i++) {
+        Sleep(40);
+        SendDlgItemMessageW(chat,1401,WM_GETTEXT,512,(LPARAM)text);
+        if(wcsstr(text,L"host-to-client") && wcsstr(text,L"client-to-host")) {
+            PostMessageW(chat,WM_CLOSE,0,0);
+            PostMessageW(host_chat,WM_CLOSE,0,0);
+            return 1;
+        }
+    }
+    return 0;
+}
 static void close_child(PROCESS_INFORMATION *p,HWND h) {
     if (!p->hProcess) return;
     if (h) PostMessageW(h,WM_CLOSE,0,0);
@@ -187,6 +211,7 @@ static void close_child(PROCESS_INFORMATION *p,HWND h) {
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"Line %d: %s\n",__LINE__,#x); goto cleanup; } } while (0)
 int main(void) {
+    HWND main_host=NULL;
     int result=1;
     unsigned port=30000+(GetCurrentProcessId()%25000);
     wchar_t cmd[128];
@@ -195,7 +220,21 @@ int main(void) {
     panel=find_window(server.dwProcessId,L"#32770");
     CHECK(panel && GetDlgItem(panel,1110));
     char code[64]={0};
-    for (int run=0;run<3;run++) {
+    for (int run=0;run<4;run++) {
+        if (run==3) {
+            close_child(&server,panel);
+            server=(PROCESS_INFORMATION){0};
+            swprintf(cmd,128,L".\\rd-client.exe");
+            CHECK(launch(&server,cmd));
+            main_host=find_window(server.dwProcessId,L"RemoteDesktopUI");
+            CHECK(main_host);
+            panel=GetDlgItem(main_host,3300);
+            CHECK(panel);
+            ++port;
+            swprintf(cmd,128,L"%u",port);
+            SendDlgItemMessageW(panel,1102,WM_SETTEXT,0,(LPARAM)cmd);
+            SendDlgItemMessageA(panel,1101,WM_SETTEXT,0,(LPARAM)"127.0.0.1");
+        }
         if (run==2) {
             ++port;
             swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u",port);
@@ -225,18 +264,34 @@ int main(void) {
         }
         swprintf(cmd,128,L".\\rd-client.exe --host 127.0.0.1 --port %u",port);
         CHECK(launch(&client,cmd));
-        HWND prompt=find_window(client.dwProcessId,L"#32770");
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
-        CHECK(prompt && window && GetDlgItem(prompt,1004));
-        CHECK(SendDlgItemMessageA(prompt,1004,WM_SETTEXT,0,(LPARAM)code));
+        CHECK(window && GetDlgItem(window,3003));
+        if (run==3) {
+            char full[128];
+            snprintf(full,sizeof(full),"127.0.0.1:%u %s",port,code);
+            CHECK(SendDlgItemMessageA(window,3001,WM_SETTEXT,0,(LPARAM)full));
+            SecureZeroMemory(full,sizeof(full));
+        } else CHECK(SendDlgItemMessageA(window,3003,WM_SETTEXT,0,(LPARAM)code));
         SecureZeroMemory(code,sizeof(code));
-        PostMessageW(prompt,WM_COMMAND,IDOK,0);
+        PostMessageW(window,WM_COMMAND,run==3?3007:RD_UI_BTN_CONNECT,0);
         CHECK(wait_flag(panel,1110,1));
         CHECK(!IsWindowEnabled(GetDlgItem(panel,1114)) && frame(0));
         if (!run) {
             PostMessageW(panel,WM_COMMAND,1111,0);
             CHECK(wait_flag(panel,1111,0) && frame(0));
             puts("First request refused, no frame");
+        } else if (run==3) {
+            CHECK(wait_flag(panel,1105,0));
+            CHECK(!IsWindowEnabled(GetDlgItem(panel,1107)));
+            PostMessageW(panel,WM_COMMAND,1110,0);
+            CHECK(wait_flag(panel,1113,1));
+            Sleep(300);
+            CHECK(frame(0)&&IsWindowVisible(GetDlgItem(window,RD_UI_BTN_OFFER)));
+            CHECK(file_round_trip()&&frame(0));
+            CHECK(chat_round_trip() && frame(0));
+            PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
+            CHECK(wait_flag(panel,1111,0) && frame(0));
+            puts("Embedded host, invitation paste and file-only session passed without video");
         } else {
             PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1114,1));
@@ -246,8 +301,13 @@ int main(void) {
             CHECK(wait_flag(panel,1112,1));
             if (run==1) {
                 Sleep(200);
+                SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
+                CHECK(frame(1) && GetDlgItem(window,1090));
+                SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
                 CHECK(file_round_trip());
                 puts("9 MiB + 64 KiB transfer matched byte for byte");
+                CHECK(chat_round_trip());
+                puts("Bidirectional chat passed");
             }
             if (run==2) {
                 CHECK(mcp("session_status","No active",0));
@@ -286,7 +346,7 @@ int main(void) {
     result=0;
 cleanup:
     close_child(&client,window);
-    close_child(&server,panel);
+    close_child(&server,main_host?main_host:panel);
     if (relay.hProcess) TerminateProcess(relay.hProcess,0);
     close_child(&relay,NULL);
     return result;

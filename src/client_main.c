@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <process.h>
+#include <time.h>
 
 static rd_ui *ui;
 static rd_transport *transport;
@@ -44,7 +45,7 @@ static void settings(const rd_ui_config *config,void *ctx) {
     if (!want_audio) rd_sound_close(&audio);
     if (!dialing && peer && (access & RD_ACCESS_SOUND))
         rd_connection_send(peer,RD_MSG_SOUND_REQUEST,&want_audio,1);
-    if (!dialing && peer && peer->authenticated)
+    if (!dialing && peer && peer->authenticated && !address.files_only)
         rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
 }
 
@@ -53,10 +54,16 @@ static void remember_address(void) {
     rd_connection_info saved[64];
     int n=rd_ui_get_connections(ui,saved,64);
     for (int i=0;i<n;++i) {
-        if (!strcmp(saved[i].host,address.host) && saved[i].port==address.port) return;
+        if (!_stricmp(saved[i].host,address.host) && saved[i].port==address.port) {
+            saved[i].last_connected=(uint64_t)time(NULL);
+            rd_ui_remove_connection(ui,saved[i].id);
+            rd_ui_add_connection(ui,&saved[i]);
+            return;
+        }
     }
     snprintf(address.name,sizeof(address.name),"%.108s:%u",address.host,address.port);
     snprintf(address.id,sizeof(address.id),"%.55s:%u",address.host,address.port);
+    address.last_connected=(uint64_t)time(NULL);
     rd_ui_add_connection(ui,&address);
 }
 
@@ -66,12 +73,13 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
     last_packet=GetTickCount64();
     if (h->type==RD_MSG_HELLO) return c->authenticated || h->payload_size ? -1 : 0;
     if (h->type==RD_MSG_ACCESS) {
-        if (h->payload_size!=1 || !(p[0] & RD_ACCESS_VIEW) || p[0]>31) return -1;
+        if (h->payload_size!=1 || (address.files_only ?
+            p[0]!=(RD_ACCESS_FILES_ONLY|RD_ACCESS_EXCHANGE) : (!(p[0]&RD_ACCESS_VIEW)||p[0]>31))) return -1;
         if (!c->authenticated) {
             c->authenticated=1;
             remember_address();
             rd_ui_set_state(ui,RD_UI_STATE_CONNECTED,"Подключено");
-            if (rd_connection_send(c,RD_MSG_QUALITY,quality,sizeof(quality))) return -1;
+            if (!address.files_only && rd_connection_send(c,RD_MSG_QUALITY,quality,sizeof(quality))) return -1;
         }
         access=p[0];
         if (!(access & RD_ACCESS_SOUND)) rd_sound_close(&audio);
@@ -82,6 +90,8 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         return 0;
     }
     if (!c->authenticated) return -1;
+    if (address.files_only && h->type!=RD_MSG_FILE_TRANSFER && h->type!=RD_MSG_FILE_STATE &&
+        h->type!=RD_MSG_FILE_DATA && h->type!=RD_MSG_CHAT && h->type!=RD_MSG_PONG) return -1;
 
     switch (h->type) {
     case RD_MSG_SOUND:
@@ -136,7 +146,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
     case RD_MSG_CHAT:
     case RD_MSG_CLIPBOARD:
         if (h->type!=RD_MSG_CHAT && !(access & RD_ACCESS_EXCHANGE)) return -1;
-        if (rd_exchange_receive(rd_ui_get_window(ui),h->type,data,h->payload_size)<0)
+        if (rd_exchange_receive(rd_ui_get_window(ui),c,h->type,data,h->payload_size)<0)
             rd_ui_status(ui,L"Не удалось принять текст.");
         last_packet=GetTickCount64();
         return 0;
@@ -153,6 +163,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 }
 
 static void finish(const char *text) {
+    rd_chat_close();
     rd_sound_close(&audio);
     rd_file_close(&file);
     if (transport) rd_transport_destroy(transport);
@@ -262,6 +273,10 @@ static void tick(void *ctx) {
             finish(cancelled ? "Подключение отменено" : "Проверьте адрес, порт и код подключения");
             return;
         }
+        if(address.files_only && rd_connection_send(peer,RD_MSG_FILE_SESSION,NULL,0)) {
+            finish("Не удалось запросить передачу файлов");
+            return;
+        }
         started=last_ping=last_packet=now;
         rd_ui_set_state(ui,RD_UI_STATE_AUTHENTICATING,"Ожидание разрешения владельца");
     }
@@ -305,8 +320,6 @@ int main(int argc,char **argv) {
     if (GetConsoleProcessList(&pid,1)==1) FreeConsole();
     rd_ui_config cfg;
     rd_ui_config_default(&cfg);
-    cfg.width=1120;
-    cfg.height=700;
     rd_ui_callbacks callbacks={.on_connect=start_connect,.on_disconnect=disconnect,
         .on_action=action,.on_input=input,.on_settings_changed=settings,.on_tick=tick};
     ui=rd_ui_create(&cfg,&callbacks);

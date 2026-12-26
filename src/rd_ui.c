@@ -1,176 +1,188 @@
 #ifndef UNICODE
 #define UNICODE
 #endif
-#ifndef _UNICODE
-#define _UNICODE
-#endif
-
-#include "rd_ui.h"
-#include "rd_session.h"
+#include "rd_window.h"
 #include <shellapi.h>
+#include <commdlg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
 #include <wchar.h>
-#include <commctrl.h>
 #include <windowsx.h>
 
-#ifdef _MSC_VER
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "user32.lib")
-#pragma comment(lib, "uxtheme.lib")
-#pragma comment(lib, "dwmapi.lib")
-#endif
-
-#ifdef _WIN32
-
-/* Internal UI structure */
-struct rd_ui {
-    rd_ui_config config;
-    rd_ui_callbacks callbacks;
-    HWND hwnd;
-    HWND hwnd_toolbar;
-    HWND hwnd_statusbar;
-    HWND hwnd_connection_bar;
-    HWND hwnd_video;
-    HWND hwnd_connection_list;
-    HINSTANCE hinstance;
-    int running;
-    rd_ui_state state;
-    rd_connection_info *connections;
-    int connection_count;
-    int connection_capacity;
-    HBITMAP frame_bitmap;
-    int frame_width;
-    int frame_height;
-    uint64_t last_frame_time;
-    int fps_counter;
-    uint64_t fps_last_time;
-    double current_fps;
-    double current_bitrate;
-    int current_latency;
-    int mouse_mode;  /* 0 = relative, 1 = absolute */
-    unsigned access;
-    int mouse_buttons;
-    int busy;
-    CRITICAL_SECTION frame_lock;
-    uint8_t *frame_buffer;
-    size_t frame_buffer_size;
-    rd_frame_info frame_info;
-    int has_new_frame;
-};
-
-/* Window class name */
-static const wchar_t *UI_CLASS_NAME = L"RemoteDesktopUI";
-static const wchar_t *VIDEO_CLASS_NAME = L"RemoteDesktopVideo";
-
-/* Forward declarations */
-static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-
-static void ui_create_window(rd_ui *ui);
-static void ui_create_toolbar(rd_ui *ui);
-static void ui_create_statusbar(rd_ui *ui);
-static void ui_create_connection_bar(rd_ui *ui);
-static void ui_create_video_area(rd_ui *ui);
+static const wchar_t *UI_CLASS_NAME=L"RemoteDesktopUI";
+static const wchar_t *VIDEO_CLASS_NAME=L"RemoteDesktopVideo";
+static LRESULT CALLBACK ui_wnd_proc(HWND,UINT,WPARAM,LPARAM);
+static LRESULT CALLBACK video_wnd_proc(HWND,UINT,WPARAM,LPARAM);
+static INT_PTR CALLBACK settings_dialog_proc(HWND,UINT,WPARAM,LPARAM);
 static void ui_layout(rd_ui *ui);
-static void ui_update_toolbar(rd_ui *ui);
-static void ui_update_statusbar(rd_ui *ui);
-static void ui_refresh_connection_list(rd_ui *ui);
 static void ui_paint_video(HWND hwnd, rd_ui *ui);
 static void ui_convert_frame(rd_ui *ui);
 static void ui_load_connections(rd_ui *ui);
-static void ui_save_connections(rd_ui *ui);
-static void ui_apply_theme(rd_ui *ui);
-static void ui_set_dpi_awareness(void);
-static void ui_enable_dark_mode(HWND hwnd, int enable);
+static int ui_connections_path(wchar_t *path,size_t cap);
+static void fullscreen(rd_ui *ui);
 
-/* Default configuration */
-void rd_ui_config_default(rd_ui_config *config) {
-    if (!config) return;
-    memset(config, 0, sizeof(*config));
-    config->width = 1024;
-    config->height = 768;
-    config->fullscreen = 0;
-    config->show_toolbar = 1;
-    config->show_statusbar = 1;
-    config->show_connection_bar = 1;
-    config->quality = 80;
-    config->fps_limit = 20;
-    config->enable_audio = 0;
-    config->enable_clipboard = 1;
-    config->enable_file_transfer = 0;
-    strcpy(config->theme, "dark");
-    config->dpi_aware = 1;
-    config->remember_window_pos = 1;
+static int idle(rd_ui *u) {
+    return u->state==RD_UI_STATE_DISCONNECTED||u->state==RD_UI_STATE_ERROR;
+}
+static void prefs(rd_ui *u,int save) {
+    wchar_t file[MAX_PATH],value[32];
+    if(ui_connections_path(file,MAX_PATH)) return;
+    wcscpy(wcsrchr(file,L'\\')+1,L"settings.ini");
+    rd_ui_config *c=&u->config;
+    struct {const wchar_t *name; int *field,low,high;} entries[]={
+        {L"quality",&c->quality,20,95},{L"fps",&c->fps_limit,1,30},
+        {L"history",&c->show_connection_bar,0,1},{L"stats",&c->show_statusbar,0,1},
+        {L"audio",&c->enable_audio,0,1}
+    };
+    for(size_t i=0;i<ARRAYSIZE(entries);i++){
+        if(save) {
+            swprintf(value,32,L"%d",*entries[i].field);
+            WritePrivateProfileStringW(L"desktop",entries[i].name,value,file);
+        } else {
+            int v=GetPrivateProfileIntW(L"desktop",entries[i].name,*entries[i].field,file);
+            if(v>=entries[i].low&&v<=entries[i].high)*entries[i].field=v;
+        }
+    }
+}
+void rd_ui_config_default(rd_ui_config *c) {
+    if(!c) return;
+    *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=1,
+        .show_connection_bar=1,.quality=80,.fps_limit=20,.enable_clipboard=1,.dpi_aware=1};
+    strcpy(c->theme,"light");
 }
 
-/* Create UI */
-rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks) {
-    rd_ui *ui = calloc(1, sizeof(rd_ui));
-    if (!ui) return NULL;
-
-    if (config) {
-        ui->config = *config;
-    } else {
-        rd_ui_config_default(&ui->config);
+typedef struct {int id,width;const wchar_t *label;wchar_t icon;} action_button;
+static const action_button actions[]={
+    {RD_UI_BTN_FULLSCREEN,119,L"Экран  F11",0xe740},
+    {RD_UI_BTN_CHAT,79,L"Чат",0xe8bd},
+    {RD_UI_BTN_CLIPBOARD,93,L"Буфер",0xe77f},
+    {RD_UI_BTN_FILE_XFER,93,L"Файл",0xe8a5},
+    {RD_UI_BTN_AI,98,L"Codex",0xe943},
+    {RD_UI_BTN_SNAPSHOT,102,L"Снимок",0xe722},
+    {RD_UI_BTN_ZOOM,89,L"100 %",0xe8a3},
+    {RD_UI_BTN_DISCONNECT,144,L"Отключиться",0xe8bb}
+};
+static void ui_layout(rd_ui *u) {
+    if(!u||!u->hwnd_video) return;
+    HWND w=u->hwnd;
+    RECT rc;
+    GetClientRect(w,&rc);
+    if(!rc.right || !rc.bottom)return;
+    int width=rd_units(w,rc.right),h=rd_units(w,rc.bottom);
+    int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
+    int files=on&&u->files_only;
+    rd_home_layout(u,width,h);
+    int x=12;
+    for(size_t i=0;i<ARRAYSIZE(actions);i++) {
+        const action_button *a=&actions[i];
+        HWND b=GetDlgItem(w,a->id);
+        int quit=a->id==RD_UI_BTN_DISCONNECT;
+        int show=!home&&(quit||(on&&(!files||a->id==RD_UI_BTN_CHAT||a->id==RD_UI_BTN_FILE_XFER)));
+        ShowWindow(b,show?SW_SHOWNA:SW_HIDE);
+        if(!show) continue;
+        int bw=a->width;
+        if(!quit && width<1020)bw-=10;
+        if(quit) {
+            rd_place(w,a->id,width-157,10,145,36);
+            SetWindowTextW(b,on?L"Отключиться":L"Отменить");
+        } else {
+            rd_place(w,a->id,x,10,bw,36);
+            x+=bw+3;
+        }
+        if(a->id==RD_UI_BTN_AI)EnableWindow(b,!!(u->access&RD_ACCESS_AI));
+        if(a->id==RD_UI_BTN_FILE_XFER||a->id==RD_UI_BTN_CLIPBOARD)
+            EnableWindow(b,!!(u->access&RD_ACCESS_EXCHANGE));
     }
-
-    if (callbacks) {
-        ui->callbacks = *callbacks;
+    if(!home) {
+        HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
+        SetWindowTextW(settings,width<1020?L"":L"Настройки");
+        rd_place(w,RD_UI_BTN_SETTINGS,width-(width<1020?204:285),10,width<1020?40:122,36);
+    } else SetDlgItemTextW(w,RD_UI_BTN_SETTINGS,L"Настройки");
+    ShowWindow(GetDlgItem(w,RD_UI_BTN_OFFER),files?SW_SHOWNA:SW_HIDE);
+    if(files)rd_place(w,RD_UI_BTN_OFFER,(width-226)/2,h/2+57,226,43);
+    int bottom=u->config.show_statusbar?32:0;
+    ShowWindow(u->hwnd_video,on&&!files?SW_SHOWNA:SW_HIDE);
+    if(on&&!files)rd_place(w,1090,0,56,width,h-56-bottom);
+    InvalidateRect(w,NULL,FALSE);
+}
+static void paint_window(rd_ui *u) {
+    rd_paint p;
+    rd_begin(&p,u->hwnd);
+    int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
+    if(home) rd_home_paint(u,&p);
+    else {
+        rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
+        rd_box(&p,0,55,p.w,1,0,LINE,LINE);
+        if(!on||u->files_only) {
+            int y=p.h/2;
+            rd_box(&p,p.w/2-36,y-105,72,72,32,SOFT,SOFT);
+            rd_glyph(&p,p.w/2-17,y-86,34,on?0xe8b7:0xe7f4,BRAND);
+            rd_label(&p,15,y-21,p.w-30,34,on?L"Передача файлов":u->notice,23,600,INK,DT_CENTER);
+            rd_label(&p,15,y+16,p.w-30,28,u->target,17,400,MUTED,DT_CENTER);
+            if(on)rd_label(&p,15,y+120,p.w-30,28,L"Показ экрана и управление отключены",14,400,MUTED,DT_CENTER);
+        }
     }
+    if(home || !on || u->config.show_statusbar || u->files_only) {
+        rd_box(&p,0,p.h-32,p.w+1,33,0,SIDE,SIDE);
+        rd_box(&p,0,p.h-32,p.w,1,0,LINE,LINE);
+        COLORREF dot=home||on?GREEN:RGB(246,152,42);
+        rd_box(&p,18,p.h-20,8,8,4,dot,dot);
+        rd_label(&p,36,p.h-32,p.w-(on?330:190),32,u->notice,13,400,INK,0);
+        wchar_t stats[128];
+        if(on && !u->files_only) {
+            swprintf(stats,128,L"%d × %d       %.0f FPS       %d мс       TLS",
+                     u->frame_width,u->frame_height,u->current_fps,u->current_latency);
+            rd_label(&p,p.w-342,p.h-32,322,32,stats,13,400,MUTED,DT_RIGHT);
+        } else {
+            rd_glyph(&p,p.w-141,p.h-23,14,0xe72e,MUTED);
+            rd_label(&p,p.w-120,p.h-32,117,32,L"Шифрование TLS",13,400,MUTED,0);
+        }
+    }
+    rd_end(&p);
+}
 
-    ui->hinstance = GetModuleHandle(NULL);
-    ui->state = RD_UI_STATE_DISCONNECTED;
-    ui->mouse_mode = 1;
-
+rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks) {
+    rd_ui *ui=calloc(1,sizeof(*ui));
+    if(!ui) return NULL;
+    if(config)ui->config=*config;
+    else rd_ui_config_default(&ui->config);
+    if(callbacks)ui->callbacks=*callbacks;
+    ui->hinstance=GetModuleHandleW(NULL);
     InitializeCriticalSection(&ui->frame_lock);
-
-    ui_set_dpi_awareness();
-
-    /* Register window classes */
-    WNDCLASSEXW wcex = {0};
-    wcex.cbSize = sizeof(wcex);
-    wcex.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
-    wcex.lpfnWndProc = ui_wnd_proc;
-    wcex.hInstance = ui->hinstance;
-    wcex.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wcex.hbrBackground = CreateSolidBrush(RGB(30, 30, 30));
-    wcex.lpszClassName = UI_CLASS_NAME;
-    wcex.hIcon = LoadIcon(NULL, IDI_APPLICATION);
-    wcex.hIconSm = LoadIcon(NULL, IDI_APPLICATION);
-    RegisterClassExW(&wcex);
-
-    /* Video window class */
-    wcex.lpfnWndProc = video_wnd_proc;
-    wcex.hbrBackground = CreateSolidBrush(RGB(0, 0, 0));
-    wcex.lpszClassName = VIDEO_CLASS_NAME;
-    RegisterClassExW(&wcex);
-
-    /* Initialize common controls */
-    INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES};
+    INITCOMMONCONTROLSEX icc={sizeof(icc),ICC_BAR_CLASSES|ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
-
-    ui_create_window(ui);
-    if (!ui->hwnd) { rd_ui_destroy(ui); return NULL; }
-    ui_create_toolbar(ui);
-    ui_create_statusbar(ui);
-    ui_create_connection_bar(ui);
-    ui_create_video_area(ui);
-    ui_layout(ui);
-    ui_update_toolbar(ui);
-    ui_update_statusbar(ui);
+    WNDCLASSEXW wc={.cbSize=sizeof(wc),.style=CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS,.lpfnWndProc=ui_wnd_proc,
+        .hInstance=ui->hinstance,.hCursor=LoadCursorW(NULL,IDC_ARROW),.lpszClassName=UI_CLASS_NAME};
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc=video_wnd_proc;wc.lpszClassName=VIDEO_CLASS_NAME;
+    RegisterClassExW(&wc);
+    prefs(ui,0);
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+    int width=min(work.right-work.left,MulDiv(ui->config.width,GetDpiForSystem(),96));
+    int height=min(work.bottom-work.top,MulDiv(ui->config.height,GetDpiForSystem(),96));
+    HWND w=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,UI_CLASS_NAME,L"Remote Desktop",
+        WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,(work.left+work.right-width)/2,(work.top+work.bottom-height)/2,
+        width,height,NULL,NULL,ui->hinstance,ui);
+    if(!w) {rd_ui_destroy(ui);return NULL;}
+    rd_brand_window(w);
     ui_load_connections(ui);
+    rd_home_init(ui);
+    if(!ui->share){rd_ui_destroy(ui);return NULL;}
+    for(size_t i=0;i<ARRAYSIZE(actions);i++){
+        const action_button *a=&actions[i];
+        rd_button(w,a->id,a->label,a->id==RD_UI_BTN_DISCONNECT?RD_DANGER:RD_PLAIN,a->icon);
+    }
+    rd_button(w,RD_UI_BTN_OFFER,L"Отправить файл",RD_PRIMARY,0xe8a5);
+    ui->hwnd_video=CreateWindowExW(0,VIDEO_CLASS_NAME,NULL,WS_CHILD|WS_CLIPSIBLINGS,
+        0,0,0,0,w,(HMENU)1090,ui->hinstance,NULL);
     ui_layout(ui);
-    ui_apply_theme(ui);
-
+    rd_ui_status(ui,L"Готов к подключению");
+    if (ui->callbacks.on_settings_changed)ui->callbacks.on_settings_changed(&ui->config,ui->callbacks.user_data);
     return ui;
 }
-
 /* Destroy UI */
 void rd_ui_destroy(rd_ui *ui) {
     if (!ui) return;
@@ -191,10 +203,22 @@ int rd_ui_run(rd_ui *ui) {
 
     ShowWindow(ui->hwnd, SW_SHOW);
     UpdateWindow(ui->hwnd);
+    SetFocus(GetDlgItem(ui->hwnd,GetWindowTextLengthW(GetDlgItem(ui->hwnd,H_ADDRESS))?H_CODE:H_ADDRESS));
     SetTimer(ui->hwnd, 1, 20, NULL);
 
     MSG msg;
     while (ui->running && GetMessage(&msg, NULL, 0, 0)>0) {
+        if(rd_chat_route(&msg))continue;
+        if (idle(ui)) {
+            int id=GetDlgCtrlID(msg.hwnd);
+            if(msg.message==WM_KEYDOWN && msg.wParam==VK_RETURN && (id==H_ADDRESS||id==H_PORT||id==H_CODE)) {
+                if(id!=H_CODE && !GetWindowTextLengthW(GetDlgItem(ui->hwnd,H_CODE)))
+                    SetFocus(GetDlgItem(ui->hwnd,H_CODE));
+                else rd_home_command(ui,RD_UI_BTN_CONNECT,0);
+                continue;
+            }
+            if (IsDialogMessageW(ui->hwnd,&msg)) continue;
+        }
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
@@ -216,66 +240,104 @@ HWND rd_ui_get_window(rd_ui *ui) {
     return ui ? ui->hwnd : NULL;
 }
 
-/* Set connection state */
-void rd_ui_status(rd_ui *ui, const wchar_t *message) {
-    if (ui) SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,RD_UI_STATUS_CONNECTION,(LPARAM)message);
-}
 
-void rd_ui_ping(rd_ui *ui, unsigned latency) {
-    wchar_t text[32];
-    swprintf(text,32,L"%u мс",latency);
-    SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,RD_UI_STATUS_LATENCY,(LPARAM)text);
+static void invalidate_footer(rd_ui *u) {
+    RECT rc;
+    GetClientRect(u->hwnd,&rc);
+    rc.top=max(0,rc.bottom-rd_px(u->hwnd,33));
+    InvalidateRect(u->hwnd,&rc,FALSE);
 }
-
-void rd_ui_set_access(rd_ui *ui, unsigned mode) {
-    ui->access=mode;
-    ui_update_toolbar(ui);
-    rd_ui_status(ui, mode & RD_ACCESS_CONTROL ? L"Управление включено" : L"Только просмотр");
+void rd_ui_status(rd_ui *u,const wchar_t *message) {
+    if(!u) return;
+    if(message!=u->notice)swprintf(u->notice,ARRAYSIZE(u->notice),L"%ls",message?message:L"");
+    invalidate_footer(u);
 }
-
-void rd_ui_set_state(rd_ui *ui, rd_ui_state state, const char *message) {
-    if (!ui) return;
-    ui->state=state;
-    if (state!=RD_UI_STATE_CONNECTED) {
-        ui->access=0;
-        ui->has_new_frame=0;
-        if (ui->frame_bitmap) DeleteObject(ui->frame_bitmap);
-        ui->frame_bitmap=NULL;
-        ui->frame_width=ui->frame_height=0;
-        ui->fps_counter=0;
-        ui->fps_last_time=GetTickCount64();
-        ui_update_statusbar(ui);
-        InvalidateRect(ui->hwnd_video,NULL,FALSE);
+void rd_ui_ping(rd_ui *u,unsigned latency) { u->current_latency=(int)latency;invalidate_footer(u); }
+void rd_ui_set_access(rd_ui *u,unsigned mode) {
+    u->access=mode;
+    ui_layout(u);
+    rd_ui_status(u,u->files_only?L"Подключено для передачи файлов":
+        mode&RD_ACCESS_CONTROL?L"Управление включено":L"Только просмотр");
+}
+void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
+    if(!u)return;
+    u->state=state;
+    if(state!=RD_UI_STATE_CONNECTED) {
+        if(u->config.fullscreen)fullscreen(u);
+        u->access=0;u->has_new_frame=0;
+        if(u->frame_bitmap)DeleteObject(u->frame_bitmap);
+        u->frame_bitmap=NULL;
+        u->frame_width=u->frame_height=u->fps_counter=u->current_latency=0;
+        u->current_fps=0;u->fps_last_time=GetTickCount64();
+        u->mode=0;
+        SetDlgItemTextW(u->hwnd,RD_UI_BTN_ZOOM,L"100 %");
+        InvalidateRect(u->hwnd_video,NULL,FALSE);
     }
     wchar_t text[256]={0};
-    if (message) MultiByteToWideChar(CP_UTF8,0,message,-1,text,256);
-    rd_ui_status(ui,text);
-    ui_update_toolbar(ui);
-    ui_layout(ui);
-    if (ui->callbacks.on_status_change)
-        ui->callbacks.on_status_change(state,message,ui->callbacks.user_data);
+    if(message)MultiByteToWideChar(CP_UTF8,0,message,-1,text,256);
+    rd_ui_status(u,text);
+    ui_layout(u);
+    if(idle(u)) SetFocus(GetDlgItem(u->hwnd,H_CODE));
+    else if(state==RD_UI_STATE_CONNECTED&&!u->files_only) SetFocus(u->hwnd_video);
+    if(u->callbacks.on_status_change)u->callbacks.on_status_change(state,message,u->callbacks.user_data);
 }
-
-void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port) {
-    rd_connection_info info={.port=port ? port : 21117};
-    if (host) snprintf(info.host,sizeof(info.host),"%s",host);
-    if (rd_ui_show_connection_dialog(ui,&info)==IDOK && ui->callbacks.on_connect) {
-        ui->callbacks.on_connect(info.host,info.port,&info,ui->callbacks.user_data);
+void rd_ui_connect_prompt(rd_ui *u,const char *host,uint16_t port) {
+    rd_home_prefill(u,host,port);
+}
+static void fullscreen(rd_ui *u) {
+    HWND w=u->hwnd;
+    u->config.fullscreen=!u->config.fullscreen;
+    if (u->config.fullscreen) {
+        u->saved_window.length=sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(w,&u->saved_window);
+        MONITORINFO m={.cbSize=sizeof(m)};
+        GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&m);
+        RECT r=m.rcMonitor;
+        SetWindowLongPtrW(w,GWL_STYLE,WS_POPUP|WS_VISIBLE|WS_CLIPCHILDREN);
+        SetWindowPos(w,HWND_TOP,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongPtrW(w,GWL_STYLE,WS_OVERLAPPEDWINDOW|WS_VISIBLE|WS_CLIPCHILDREN);
+        SetWindowPlacement(w,&u->saved_window);
+        SetWindowPos(w,NULL,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER);
     }
-    SecureZeroMemory(info.code,sizeof(info.code));
+    ui_layout(u);
 }
-
-static void launch_host(HWND owner) {
-    wchar_t file[MAX_PATH];
-    DWORD n=GetModuleFileNameW(NULL,file,MAX_PATH);
-    if (!n || n>=MAX_PATH) return;
-    wchar_t *name=wcsrchr(file,L'\\');
-    if (!name || name-file+14>=MAX_PATH) return;
-    wcscpy(name+1,L"rd-host.exe");
-    if ((INT_PTR)ShellExecuteW(owner,L"open",file,L"--server",NULL,SW_SHOWNORMAL)<=32)
-        MessageBoxW(owner,L"Не найден rd-host.exe рядом с клиентом.",L"Remote Desktop",MB_ICONERROR);
+static RECT view_area(rd_ui *u,RECT rc) {
+    if(!u->mode)return rd_fit(rc.right,rc.bottom,u->frame_width,u->frame_height);
+    int w=u->frame_width,h=u->frame_height;
+    int x=w<rc.right?(rc.right-w)/2:-GetScrollPos(u->hwnd_video,SB_HORZ);
+    int y=h<rc.bottom?(rc.bottom-h)/2:-GetScrollPos(u->hwnd_video,SB_VERT);
+    return (RECT){x,y,x+w,y+h};
 }
-
+static void scrollbars(rd_ui *u) {
+    HWND v=u->hwnd_video;
+    RECT rc;
+    GetClientRect(v,&rc);
+    for(int dir=0;dir<=1;dir++) {
+        SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_PAGE|SIF_RANGE,.nMin=0,
+            .nMax=u->mode?max(0,(dir?u->frame_height:u->frame_width)-1):0,
+            .nPage=(UINT)max(1,dir?rc.bottom:rc.right)};
+        SetScrollInfo(v,dir,&info,TRUE);
+    }
+}
+static void snapshot(rd_ui *u) {
+    if(!u->frame_bitmap)return;
+    wchar_t path[MAX_PATH]=L"Remote Desktop.bmp";
+    OPENFILENAMEW dialog={.lStructSize=sizeof(dialog),.hwndOwner=u->hwnd,.lpstrTitle=L"Сохранить снимок экрана",
+        .lpstrFile=path,.nMaxFile=MAX_PATH,.lpstrDefExt=L"bmp",.lpstrFilter=L"Изображение BMP\0*.bmp\0",
+        .Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT};
+    if(!GetSaveFileNameW(&dialog))return;
+    BITMAP bm;
+    if(!GetObjectW(u->frame_bitmap,sizeof(bm),&bm))return;
+    DWORD size=(DWORD)bm.bmWidthBytes*bm.bmHeight;
+    BITMAPINFOHEADER header={.biSize=sizeof(header),.biWidth=bm.bmWidth,.biHeight=-bm.bmHeight,.biPlanes=1,
+        .biBitCount=32,.biCompression=BI_RGB,.biSizeImage=size};
+    BITMAPFILEHEADER file={.bfType=0x4d42,.bfOffBits=sizeof(file)+sizeof(header),.bfSize=sizeof(file)+sizeof(header)+size};
+    FILE *f=_wfopen(path,L"wb");
+    int ok=f&&fwrite(&file,sizeof(file),1,f)&&fwrite(&header,sizeof(header),1,f)&&fwrite(bm.bmBits,size,1,f);
+    if(f&&fclose(f))ok=0;
+    rd_ui_status(u,ok?L"Снимок сохранён":L"Не удалось сохранить снимок");
+}
 /* Update frame from decoder thread */
 void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) {
     if (!ui || !info || !data) return;
@@ -314,21 +376,8 @@ void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) 
         ui->fps_counter = 0;
         ui->fps_last_time = now;
 
-        char fps_str[32];
-        snprintf(fps_str, sizeof(fps_str), "FPS: %.1f", ui->current_fps);
-        SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_FPS, (LPARAM)fps_str);
-
-        char res_str[64];
-        snprintf(res_str, sizeof(res_str), "%dx%d", info->width, info->height);
-        SendMessage(ui->hwnd_statusbar, SB_SETTEXTA, RD_UI_STATUS_RESOLUTION, (LPARAM)res_str);
+        invalidate_footer(ui);
     }
-}
-
-/* Show connection dialog */
-int rd_ui_show_connection_dialog(rd_ui *ui, rd_connection_info *info) {
-    if (!ui || !info) return -1;
-    return DialogBoxParamW(ui->hinstance, MAKEINTRESOURCEW(101), ui->hwnd,
-                           connection_dialog_proc, (LPARAM)info);
 }
 
 /* Show settings dialog */
@@ -350,8 +399,11 @@ int rd_ui_add_connection(rd_ui *ui, const rd_connection_info *info) {
         ui->connection_capacity = new_cap;
     }
 
-    ui->connections[ui->connection_count++] = *info;
-    ui_refresh_connection_list(ui);
+    memmove(ui->connections+1,ui->connections,ui->connection_count*sizeof(*info));
+    ui->connections[0]=*info;
+    SecureZeroMemory(ui->connections[0].code,sizeof(ui->connections[0].code));
+    ui->connection_count++;
+    rd_home_refresh(ui);
     ui_save_connections(ui);
     return 0;
 }
@@ -365,7 +417,7 @@ int rd_ui_remove_connection(rd_ui *ui, const char *id) {
             memmove(&ui->connections[i], &ui->connections[i + 1],
                     (ui->connection_count - i - 1) * sizeof(rd_connection_info));
             ui->connection_count--;
-            ui_refresh_connection_list(ui);
+            rd_home_refresh(ui);
             ui_save_connections(ui);
             return 0;
         }
@@ -449,9 +501,7 @@ int rd_ui_load_settings(rd_ui *ui, const char *path) {
     if (c->fps_limit < 1) c->fps_limit = 1;
 
     if (ui->hwnd) {
-        ui_apply_theme(ui);
         ui_layout(ui);
-        ui_update_toolbar(ui);
     }
     if (ui->callbacks.on_settings_changed) {
         ui->callbacks.on_settings_changed(&ui->config, ui->callbacks.user_data);
@@ -459,122 +509,108 @@ int rd_ui_load_settings(rd_ui *ui, const char *path) {
     return 0;
 }
 
-/* Main window procedure */
-static LRESULT CALLBACK ui_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    rd_ui *ui = (rd_ui *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
 
-    switch (msg) {
-        case WM_CREATE: {
-            CREATESTRUCT *cs = (CREATESTRUCT *)lparam;
-            ui = (rd_ui *)cs->lpCreateParams;
-            SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)ui);
-            ui->hwnd = hwnd;
-            return 0;
-        }
-
-        case WM_DESTROY: {
-            KillTimer(hwnd, 1);
-            ui->running = 0;
-            PostQuitMessage(0);
-            return 0;
-        }
-
-        case WM_TIMER: {
-            if (wparam == 1 && ui && !ui->busy && ui->callbacks.on_tick) {
-                ui->busy=1;
-                ui->callbacks.on_tick(ui->callbacks.user_data);
-                ui->busy=0;
-            }
-            return 0;
-        }
-        case RD_UI_FRAME_READY:
-            return ui && ui->state==RD_UI_STATE_CONNECTED && ui->frame_bitmap!=NULL;
-
-        case WM_GETMINMAXINFO:
-            ((MINMAXINFO *)lparam)->ptMinTrackSize=(POINT){820,480};
-            return 0;
-        case WM_SIZE: {
-            if (ui) ui_layout(ui);
-            return 0;
-        }
-
-        case WM_COMMAND: {
-            int id = LOWORD(wparam);
-            switch (id) {
-                case RD_UI_BTN_CONNECT: rd_ui_connect_prompt(ui,NULL,0); break;
-                case RD_UI_BTN_SHARE: launch_host(hwnd); break;
-                case RD_UI_BTN_DISCONNECT: {
-                    if (ui->callbacks.on_disconnect) {
-                        ui->callbacks.on_disconnect(ui->callbacks.user_data);
-                    }
-                    break;
-                }
-                case RD_UI_BTN_FULLSCREEN: {
-                    ui->config.fullscreen = !ui->config.fullscreen;
-                    if (ui->config.fullscreen) {
-                        SetWindowLong(ui->hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-                        ShowWindow(ui->hwnd, SW_MAXIMIZE);
-                    } else {
-                        SetWindowLong(ui->hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-                        SetWindowPos(ui->hwnd, NULL, 0, 0, ui->config.width, ui->config.height,
-                                     SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
-                        ShowWindow(ui->hwnd, SW_RESTORE);
-                    }
-                    ui_layout(ui);
-                    break;
-                }
-                case RD_UI_BTN_SETTINGS:
-                    ui->busy=1;
-                    if (rd_ui_show_settings_dialog(ui,&ui->config)==IDOK) {
-                        ui_layout(ui);
-                        if (ui->callbacks.on_settings_changed)
-                            ui->callbacks.on_settings_changed(&ui->config,ui->callbacks.user_data);
-                    }
-                    ui->busy=0;
-                    break;
-                case RD_UI_BTN_CHAT:
-                case RD_UI_BTN_CLIPBOARD:
-                case RD_UI_BTN_FILE_XFER:
-                case RD_UI_BTN_AI:
-                    ui->busy=1;
-                    if (ui->callbacks.on_action) ui->callbacks.on_action(id,ui->callbacks.user_data);
-                    ui->busy=0;
-                    break;
-            }
-            return 0;
-        }
-
-        case WM_NOTIFY: {
-            LPNMHDR nmhdr = (LPNMHDR)lparam;
-            if (nmhdr->hwndFrom == ui->hwnd_connection_list && nmhdr->code == NM_DBLCLK) {
-                LPNMITEMACTIVATE nmia = (LPNMITEMACTIVATE)lparam;
-                if (nmia->iItem >= 0 && nmia->iItem < ui->connection_count) {
-                    rd_connection_info *conn = &ui->connections[nmia->iItem];
-                    if (ui->callbacks.on_connect) {
-                        rd_ui_connect_prompt(ui,conn->host,conn->port);
-                    }
-                }
-            }
-            return 0;
-        }
-
-        case WM_DPICHANGED: {
-            /* Handle DPI change */
-            RECT *rect = (RECT *)lparam;
-            SetWindowPos(ui->hwnd, NULL, rect->left, rect->top,
-                         rect->right - rect->left, rect->bottom - rect->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            return 0;
-        }
+static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
+    rd_ui *u=(rd_ui*)GetWindowLongPtrW(w,GWLP_USERDATA);
+    if(m==WM_CREATE) {
+        u=((CREATESTRUCTW *)b)->lpCreateParams;
+        u->hwnd=w;
+        SetWindowLongPtrW(w,GWLP_USERDATA,(LONG_PTR)u);
+        return 0;
     }
-
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    if (m==WM_GETMINMAXINFO) {
+        ((MINMAXINFO*)b)->ptMinTrackSize=(POINT){rd_px(w,915),rd_px(w,665)};
+        return 0;
+    }
+    if(!u) return DefWindowProcW(w,m,a,b);
+    switch(m) {
+    case WM_CLOSE:
+        if(u->sharing && rd_share_stop())return 0;
+        break;
+    case WM_DESTROY:
+        KillTimer(w,1);u->running=0;PostQuitMessage(0);return 0;
+    case WM_ERASEBKGND:return 1;
+    case WM_PAINT:paint_window(u);return 0;
+    case WM_TIMER:
+        if(a==1 && !u->busy && u->callbacks.on_tick) {
+            u->busy=1;u->callbacks.on_tick(u->callbacks.user_data);u->busy=0;
+        }
+        return 0;
+    case RD_SHARING:
+        if(u->sharing!=(int)a) {
+            u->sharing=(int)a;
+            ui_layout(u);
+            rd_ui_status(u,a?L"Показ экрана · для исходящего подключения откройте новое окно":L"Готов к подключению");
+        }
+        return 0;
+    case RD_UI_FRAME_READY:return u->state==RD_UI_STATE_CONNECTED&&u->frame_bitmap!=NULL;
+    case WM_SIZE:if(a!=SIZE_MINIMIZED)ui_layout(u);return 0;
+    case WM_DPICHANGED: {
+        RECT *r=(RECT*)b;
+        SetWindowPos(w,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+        ui_layout(u);
+        return 0;
+    }
+    case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:
+        return rd_colors(m,a,b,PAPER);
+    case WM_COMMAND: {
+        int id=LOWORD(a);
+        if(rd_home_command(u,id,HIWORD(a))) return 0;
+        switch(id) {
+        case RD_UI_BTN_DISCONNECT:
+            if(!idle(u)&&!u->busy&&u->callbacks.on_disconnect)u->callbacks.on_disconnect(u->callbacks.user_data);
+            return 0;
+        case RD_UI_BTN_FULLSCREEN:if(u->state==RD_UI_STATE_CONNECTED&&!u->files_only)fullscreen(u);break;
+        case RD_UI_BTN_ZOOM:
+            u->mode=!u->mode;
+            SetDlgItemTextW(w,id,u->mode?L"Вписать":L"100 %");
+            scrollbars(u);InvalidateRect(u->hwnd_video,NULL,FALSE);break;
+        case RD_UI_BTN_SETTINGS:
+            u->busy=1;
+            if(rd_ui_show_settings_dialog(u,&u->config)==IDOK) {
+                prefs(u,1);
+                ui_layout(u);
+                if(u->callbacks.on_settings_changed)u->callbacks.on_settings_changed(&u->config,u->callbacks.user_data);
+            }
+            u->busy=0;break;
+        case RD_UI_BTN_SNAPSHOT:u->busy=1;snapshot(u);u->busy=0;break;
+        case RD_UI_BTN_OFFER:case RD_UI_BTN_FILE_XFER:case RD_UI_BTN_CLIPBOARD:
+        case RD_UI_BTN_CHAT:case RD_UI_BTN_AI:
+            if(!u->busy&&u->callbacks.on_action){
+                u->busy=1;
+                u->callbacks.on_action(id==RD_UI_BTN_OFFER?RD_UI_BTN_FILE_XFER:id,u->callbacks.user_data);
+                u->busy=0;
+            }
+            break;
+        }
+        if(u->state==RD_UI_STATE_CONNECTED && !u->files_only && GetForegroundWindow()==w)
+            SetFocus(u->hwnd_video);
+        return 0;
+    }
+    }
+    return DefWindowProcW(w,m,a,b);
 }
-
 /* Video window procedure */
 static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     rd_ui *ui=(rd_ui*)GetWindowLongPtrW(GetParent(hwnd),GWLP_USERDATA);
     if (!ui) return DefWindowProcW(hwnd,msg,w,l);
+    if(msg==WM_SIZE) { scrollbars(ui);return 0; }
+    if(msg==WM_HSCROLL || msg==WM_VSCROLL) {
+        int dir=msg==WM_HSCROLL?SB_HORZ:SB_VERT;
+        SCROLLINFO si={.cbSize=sizeof(si),.fMask=SIF_ALL};
+        GetScrollInfo(hwnd,dir,&si);
+        int n=si.nPos;
+        switch(LOWORD(w)) {
+        case SB_LINELEFT:n-=32;break;
+        case SB_LINERIGHT:n+=32;break;
+        case SB_PAGELEFT:n-=(int)si.nPage;break;
+        case SB_PAGERIGHT:n+=(int)si.nPage;break;
+        case SB_THUMBTRACK:case SB_THUMBPOSITION:n=si.nTrackPos;break;
+        }
+        SetScrollPos(hwnd,dir,n,TRUE);
+        InvalidateRect(hwnd,NULL,FALSE);
+        return 0;
+    }
     if (msg==WM_PAINT) { ui_paint_video(hwnd,ui); return 0; }
     if (msg==WM_ERASEBKGND) return 1;
     if (msg==WM_LBUTTONDOWN && ui->state!=RD_UI_STATE_CONNECTED) {
@@ -599,7 +635,7 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
     if (msg>=WM_MOUSEMOVE && msg<=WM_MOUSEWHEEL) {
         RECT rc;
         GetClientRect(hwnd,&rc);
-        RECT view=rd_fit(rc.right,rc.bottom,ui->frame_width,ui->frame_height);
+        RECT view=view_area(ui,rc);
         POINT pt={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         if (msg==WM_MOUSEWHEEL) ScreenToClient(hwnd,&pt);
         if (rd_map_pointer(view,pt,&event.data.mouse.x,&event.data.mouse.y,
@@ -632,51 +668,16 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
     return 0;
 }
 
-static INT_PTR CALLBACK connection_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg==WM_INITDIALOG) {
-        rd_connection_info *info=(rd_connection_info *)l;
-        SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
-        SetDlgItemTextA(hwnd,1002,info->host);
-        SetDlgItemInt(hwnd,1003,info->port,FALSE);
-        SendDlgItemMessageW(hwnd,1002,EM_SETLIMITTEXT,253,0);
-        SendDlgItemMessageW(hwnd,1003,EM_SETLIMITTEXT,5,0);
-        SendDlgItemMessageW(hwnd,1004,EM_SETLIMITTEXT,63,0);
-        SetFocus(GetDlgItem(hwnd,info->host[0]?1004:1002));
-        return FALSE;
-    }
-    if (msg==WM_COMMAND) {
-        rd_connection_info *i=(rd_connection_info *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
-        int id=LOWORD(w);
-        if (id==IDOK) {
-            char port[16];
-            unsigned char key[16];
-            char room[9];
-            GetDlgItemTextA(hwnd,1002,i->host,sizeof(i->host));
-            GetDlgItemTextA(hwnd,1003,port,sizeof(port));
-            GetDlgItemTextA(hwnd,1004,i->code,sizeof(i->code));
-            int valid=i->host[0] && !strpbrk(i->host," \t\r\n:/\\") &&
-                !rd_pair_port(port,&i->port) && !rd_invitation_parse(i->code,room,key);
-            SecureZeroMemory(key,sizeof(key));
-            if (!valid) {
-                MessageBoxW(hwnd,L"Проверьте адрес, порт и одноразовый код.",L"Подключение",MB_ICONWARNING);
-                return TRUE;
-            }
-            i->remember=IsDlgButtonChecked(hwnd,1005)==BST_CHECKED;
-            EndDialog(hwnd,IDOK);
-            return TRUE;
-        }
-        if (id==RD_UI_BTN_SHARE) {
-            EndDialog(hwnd,IDCANCEL);
-            launch_host(GetParent(hwnd));
-            return TRUE;
-        }
-        if (id==IDCANCEL) { EndDialog(hwnd,IDCANCEL); return TRUE; }
-    }
-    return FALSE;
-}
-
 static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if(msg==WM_CTLCOLORDLG)return (INT_PTR)GetStockObject(WHITE_BRUSH);
+    INT_PTR color=rd_colors(msg,w,l,PAPER);
+    if(color)return color;
     if (msg==WM_INITDIALOG) {
+        rd_brand_window(hwnd);
+        for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
+        for(int i=1002;i<=1004;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
+        rd_style(GetDlgItem(hwnd,IDOK),RD_PRIMARY,0,PAPER);
+        rd_style(GetDlgItem(hwnd,IDCANCEL),RD_SECONDARY,0,PAPER);
         rd_ui_config *c=(rd_ui_config *)l;
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
         CheckDlgButton(hwnd,1002,c->show_statusbar);
@@ -687,9 +688,21 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
     }
+    const int presets[][2]={{45,15},{80,20},{95,30}};
+    if(msg==WM_COMMAND && LOWORD(w)>=2021 && LOWORD(w)<=2023) {
+        for(int j=0;j<2;j++)SendDlgItemMessageW(hwnd,2001+j,TBM_SETPOS,TRUE,presets[LOWORD(w)-2021][j]);
+        msg=WM_HSCROLL;
+    }
     if (msg==WM_INITDIALOG || msg==WM_HSCROLL) {
-        for (int i=1;i<=2;++i)
-            SetDlgItemInt(hwnd,2010+i,(UINT)SendDlgItemMessageW(hwnd,2000+i,TBM_GETPOS,0,0),FALSE);
+        int values[2];
+        for (int i=0;i<2;++i) {
+            values[i]=(int)SendDlgItemMessageW(hwnd,2001+i,TBM_GETPOS,0,0);
+            wchar_t s[24];
+            swprintf(s,24,i?L"%d кадр/с":L"%d %%",values[i]);
+            SetDlgItemTextW(hwnd,2011+i,s);
+        }
+        for(int i=0;i<3;i++)rd_style(GetDlgItem(hwnd,2021+i),
+           presets[i][0]==values[0]&&presets[i][1]==values[1]?RD_TINT:RD_SECONDARY,0,PAPER);
         return TRUE;
     }
     if (msg==WM_COMMAND && (LOWORD(w)==IDOK || LOWORD(w)==IDCANCEL)) {
@@ -698,173 +711,13 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
             c->enable_audio=IsDlgButtonChecked(hwnd,1004);
-            c->quality=GetDlgItemInt(hwnd,2011,NULL,FALSE);
-            c->fps_limit=GetDlgItemInt(hwnd,2012,NULL,FALSE);
+            c->quality=(int)SendDlgItemMessageW(hwnd,2001,TBM_GETPOS,0,0);
+            c->fps_limit=(int)SendDlgItemMessageW(hwnd,2002,TBM_GETPOS,0,0);
         }
         EndDialog(hwnd,LOWORD(w));
         return TRUE;
     }
     return FALSE;
-}
-
-/* Create main window */
-static void ui_create_window(rd_ui *ui) {
-    DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-    DWORD ex_style = WS_EX_APPWINDOW;
-
-    ui->hwnd = CreateWindowExW(ex_style, UI_CLASS_NAME, L"Remote Desktop",
-                                style, CW_USEDEFAULT, CW_USEDEFAULT,
-                                ui->config.width, ui->config.height,
-                                NULL, NULL, ui->hinstance, ui);
-
-    ui_enable_dark_mode(ui->hwnd, strcmp(ui->config.theme, "dark") == 0);
-}
-
-/* Create toolbar */
-static void ui_create_toolbar(rd_ui *ui) {
-    ui->hwnd_toolbar=CreateWindowExW(0,TOOLBARCLASSNAMEW,NULL,WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|
-        TBSTYLE_LIST|CCS_TOP,0,0,0,0,ui->hwnd,(HMENU)1000,ui->hinstance,NULL);
-    typedef struct {int id; const wchar_t *label;} item;
-    static const item items[]={
-        {RD_UI_BTN_CONNECT,L"Подключиться"},{RD_UI_BTN_SHARE,L"Мой экран"},
-        {RD_UI_BTN_DISCONNECT,L"Отключиться"},{RD_UI_BTN_FULLSCREEN,L"Во весь экран  F11"},
-        {RD_UI_BTN_CHAT,L"Сообщение"},{RD_UI_BTN_CLIPBOARD,L"Буфер →"},
-        {RD_UI_BTN_FILE_XFER,L"Файл →"},{RD_UI_BTN_AI,L"Codex"},
-        {RD_UI_BTN_SETTINGS,L"Параметры"}
-    };
-    SendMessageW(ui->hwnd_toolbar,TB_BUTTONSTRUCTSIZE,sizeof(TBBUTTON),0);
-    SendMessageW(ui->hwnd_toolbar,TB_SETPADDING,0,MAKELONG(18,16));
-    for (size_t i=0;i<ARRAYSIZE(items);++i) {
-        TBBUTTON b={.iBitmap=I_IMAGENONE,.idCommand=items[i].id,.fsState=TBSTATE_ENABLED,
-            .fsStyle=BTNS_AUTOSIZE|BTNS_SHOWTEXT,.iString=(INT_PTR)items[i].label};
-        SendMessageW(ui->hwnd_toolbar,TB_ADDBUTTONSW,1,(LPARAM)&b);
-    }
-    SendMessageW(ui->hwnd_toolbar,TB_AUTOSIZE,0,0);
-}
-
-/* Create status bar */
-static void ui_create_statusbar(rd_ui *ui) {
-    ui->hwnd_statusbar = CreateWindowExW(0, STATUSCLASSNAMEW, NULL,
-                                          WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
-                                          0, 0, 0, 0, ui->hwnd, (HMENU)1001, ui->hinstance, NULL);
-
-    int parts[] = {390, 475, 500, 575, -1};
-    SendMessage(ui->hwnd_statusbar, SB_SETPARTS, ARRAYSIZE(parts), (LPARAM)parts);
-}
-
-/* Create connection bar */
-static void ui_create_connection_bar(rd_ui *ui) {
-    ui->hwnd_connection_bar = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                                               WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                                               0, 0, 250, 0, ui->hwnd, (HMENU)1002, ui->hinstance, NULL);
-
-    ListView_SetExtendedListViewStyle(ui->hwnd_connection_bar, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-
-    LVCOLUMNW col = {0};
-    col.mask = LVCF_TEXT | LVCF_WIDTH;
-    col.cx = 120;
-    col.pszText = (LPWSTR)L"Компьютер";
-    ListView_InsertColumn(ui->hwnd_connection_bar, 0, &col);
-    col.cx = 100;
-    col.pszText = (LPWSTR)L"Адрес";
-    ListView_InsertColumn(ui->hwnd_connection_bar, 1, &col);
-
-    ui->hwnd_connection_list = ui->hwnd_connection_bar;
-}
-
-/* Create video display area */
-static void ui_create_video_area(rd_ui *ui) {
-    ui->hwnd_video = CreateWindowExW(0, VIDEO_CLASS_NAME, NULL,
-                                      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                                      0, 0, 0, 0, ui->hwnd, (HMENU)1003, ui->hinstance, NULL);
-}
-
-/* Layout child windows */
-static void ui_layout(rd_ui *ui) {
-    if (!ui->hwnd) return;
-
-    RECT rc;
-    GetClientRect(ui->hwnd, &rc);
-    int width = rc.right - rc.left;
-    int height = rc.bottom - rc.top;
-
-    int toolbar_h = 0, statusbar_h = 0, connbar_w = 0;
-
-    if (ui->config.show_toolbar && ui->hwnd_toolbar) {
-        SendMessage(ui->hwnd_toolbar, TB_AUTOSIZE, 0, 0);
-        RECT trc; GetWindowRect(ui->hwnd_toolbar, &trc);
-        toolbar_h = trc.bottom - trc.top;
-        SetWindowPos(ui->hwnd_toolbar, NULL, 0, 0, width, toolbar_h, SWP_NOZORDER);
-    }
-
-    if (ui->config.show_statusbar && ui->hwnd_statusbar) {
-        RECT src; GetWindowRect(ui->hwnd_statusbar, &src);
-        statusbar_h = src.bottom - src.top;
-        SendMessage(ui->hwnd_statusbar, WM_SIZE, 0, 0);
-        SetWindowPos(ui->hwnd_statusbar, NULL, 0, height - statusbar_h, width, statusbar_h, SWP_NOZORDER);
-    }
-
-    ShowWindow(ui->hwnd_statusbar,ui->config.show_statusbar?SW_SHOW:SW_HIDE);
-    int history=ui->config.show_connection_bar && ui->connection_count &&
-        (ui->state==RD_UI_STATE_DISCONNECTED || ui->state==RD_UI_STATE_ERROR);
-    ShowWindow(ui->hwnd_connection_bar,history?SW_SHOW:SW_HIDE);
-    if (history && ui->hwnd_connection_bar) {
-        connbar_w = 250;
-        SetWindowPos(ui->hwnd_connection_bar, NULL, 0, toolbar_h, connbar_w, height - toolbar_h - statusbar_h, SWP_NOZORDER);
-    }
-
-    if (ui->hwnd_video) {
-        SetWindowPos(ui->hwnd_video, NULL, connbar_w, toolbar_h,
-                     width - connbar_w, height - toolbar_h - statusbar_h, SWP_NOZORDER);
-    }
-}
-
-/* Update toolbar button states */
-static void ui_update_toolbar(rd_ui *ui) {
-    HWND bar=ui->hwnd_toolbar;
-    if (!bar) return;
-    BOOL connected=ui->state==RD_UI_STATE_CONNECTED;
-    BOOL idle=ui->state==RD_UI_STATE_DISCONNECTED || ui->state==RD_UI_STATE_ERROR;
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_CONNECT,!idle);
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_SHARE,!idle);
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_DISCONNECT,idle);
-    for (int id=RD_UI_BTN_CLIPBOARD; id<=RD_UI_BTN_FILE_XFER; ++id) {
-        SendMessageW(bar,TB_HIDEBUTTON,id,!connected);
-        SendMessageW(bar,TB_ENABLEBUTTON,id,!!(ui->access & RD_ACCESS_EXCHANGE));
-    }
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_CHAT,!connected);
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_AI,!connected);
-    SendMessageW(bar,TB_ENABLEBUTTON,RD_UI_BTN_AI,!!(ui->access & RD_ACCESS_AI));
-    SendMessageW(bar,TB_HIDEBUTTON,RD_UI_BTN_FULLSCREEN,!connected);
-    SendMessageW(bar,TB_AUTOSIZE,0,0);
-}
-
-static void ui_update_statusbar(rd_ui *ui) {
-    if (!ui->hwnd_statusbar) return;
-    rd_ui_status(ui,L"Готов к подключению");
-    for (int i=1;i<=4;++i) SendMessageW(ui->hwnd_statusbar,SB_SETTEXTW,i,(LPARAM)L"");
-}
-
-/* Refresh connection list */
-static void ui_refresh_connection_list(rd_ui *ui) {
-    if (!ui->hwnd_connection_list) return;
-
-    ListView_DeleteAllItems(ui->hwnd_connection_list);
-
-    for (int i = 0; i < ui->connection_count; i++) {
-        LVITEMW item = {0};
-        item.mask = LVIF_TEXT | LVIF_PARAM;
-        item.iItem = i;
-        item.lParam = i;
-
-        wchar_t wname[128], whost[256];
-        MultiByteToWideChar(CP_UTF8, 0, ui->connections[i].name, -1, wname, ARRAYSIZE(wname));
-        MultiByteToWideChar(CP_UTF8, 0, ui->connections[i].host, -1, whost, ARRAYSIZE(whost));
-
-        item.pszText = wname;
-        ListView_InsertItem(ui->hwnd_connection_list, &item);
-        ListView_SetItemText(ui->hwnd_connection_list, i, 1, whost);
-    }
 }
 
 /* Paint video frame */
@@ -874,13 +727,13 @@ static void ui_paint_video(HWND hwnd, rd_ui *ui) {
 
     RECT rc;
     GetClientRect(hwnd, &rc);
-    int width = rc.right - rc.left;
-    int height = rc.bottom - rc.top;
 
     EnterCriticalSection(&ui->frame_lock);
 
     if (ui->has_new_frame && ui->frame_buffer) {
+        int resized=ui->frame_width!=(int)ui->frame_info.width || ui->frame_height!=(int)ui->frame_info.height;
         ui_convert_frame(ui);
+        if(resized){scrollbars(ui);invalidate_footer(ui);}
         ui->has_new_frame = 0;
     }
 
@@ -888,7 +741,7 @@ static void ui_paint_video(HWND hwnd, rd_ui *ui) {
         HDC memdc = CreateCompatibleDC(hdc);
         HBITMAP old = SelectObject(memdc, ui->frame_bitmap);
 
-        RECT view=rd_fit(width,height,ui->frame_width,ui->frame_height);
+        RECT view=view_area(ui,rc);
         ExcludeClipRect(hdc,view.left,view.top,view.right,view.bottom);
         FillRect(hdc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
         SelectClipRgn(hdc,NULL);
@@ -898,40 +751,10 @@ static void ui_paint_video(HWND hwnd, rd_ui *ui) {
         SelectObject(memdc, old);
         DeleteDC(memdc);
     } else {
-        HBRUSH bg=CreateSolidBrush(RGB(16,28,49));
-        FillRect(hdc,&rc,bg);
-        DeleteObject(bg);
-        int x=width/2, y=height/2;
-        HPEN pen=CreatePen(PS_SOLID,5,RGB(56,206,225));
-        HGDIOBJ old=SelectObject(hdc,pen);
-        HGDIOBJ fill=SelectObject(hdc,GetStockObject(NULL_BRUSH));
-        RoundRect(hdc,x-5,y-92,x+45,y-52,14,14);
-        HBRUSH blue=CreateSolidBrush(RGB(25,118,241));
-        SelectObject(hdc,blue);
-        SelectObject(hdc,GetStockObject(NULL_PEN));
-        RoundRect(hdc,x-44,y-76,x+21,y-27,14,14);
-        SelectObject(hdc,old);
-        SelectObject(hdc,fill);
-        DeleteObject(blue);
-        DeleteObject(pen);
-        HFONT title=CreateFontW(-34,0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
-        HFONT sub=CreateFontW(-18,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
-        HGDIOBJ orig=SelectObject(hdc,title);
-        SetTextColor(hdc,RGB(246,250,255));
+        FillRect(hdc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
         SetBkMode(hdc,TRANSPARENT);
-        rc.top=y-12;
-        DrawTextW(hdc,L"Remote Desktop",-1,&rc,DT_CENTER|DT_SINGLELINE);
-        SelectObject(hdc,sub);
-        SetTextColor(hdc,RGB(143,194,249));
-        rc.top=y+44;
-        const wchar_t *tip=ui->state==RD_UI_STATE_CONNECTED?L"Получение изображения…":
-            ui->state==RD_UI_STATE_CONNECTING?L"Подключение…":
-            ui->state==RD_UI_STATE_AUTHENTICATING?L"Ожидание подтверждения на другом ПК":
-            L"Нажмите здесь, чтобы подключиться к компьютеру";
-        DrawTextW(hdc,tip,-1,&rc,DT_CENTER|DT_SINGLELINE);
-        SelectObject(hdc,orig);
-        DeleteObject(title);
-        DeleteObject(sub);
+        SetTextColor(hdc,PAPER);
+        DrawTextW(hdc,L"Получение изображения…",-1,&rc,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
     }
 
     LeaveCriticalSection(&ui->frame_lock);
@@ -1017,10 +840,10 @@ static void ui_load_connections(rd_ui *ui) {
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
         if (len == 0 || line[0] == '#') continue;
 
-        char *fields[8];
+        char *fields[9];
         int count = 0;
         char *p = line;
-        while (count < 8) {
+        while (count < 9) {
             fields[count++] = p;
             char *tab = strchr(p, '\t');
             if (!tab) break;
@@ -1031,15 +854,18 @@ static void ui_load_connections(rd_ui *ui) {
 
         rd_connection_info info;
         memset(&info, 0, sizeof(info));
-        strncpy(info.id, fields[0], sizeof(info.id) - 1);
-        strncpy(info.name, fields[1], sizeof(info.name) - 1);
-        strncpy(info.host, fields[2], sizeof(info.host) - 1);
+        if(strlen(fields[0])>=sizeof(info.id)||strlen(fields[1])>=sizeof(info.name)||
+           strlen(fields[2])>=sizeof(info.host)) continue;
+        strcpy(info.id,fields[0]);
+        strcpy(info.name,fields[1]);
+        strcpy(info.host,fields[2]);
         info.port = (uint16_t)strtoul(fields[3], NULL, 10);
         info.auth_method = (rd_auth_method)strtol(fields[4], NULL, 10);
         info.auto_connect = atoi(fields[5]);
         info.remember = atoi(fields[6]);
         info.last_connected = strtoull(fields[7], NULL, 10);
 
+        info.favorite=count>=9 && atoi(fields[8]);
         if (info.id[0] == '\0' || info.host[0] == '\0') continue;
 
         if (ui->connection_count >= ui->connection_capacity) {
@@ -1052,11 +878,10 @@ static void ui_load_connections(rd_ui *ui) {
         ui->connections[ui->connection_count++] = info;
     }
     fclose(f);
-    if (ui->hwnd_connection_list) ui_refresh_connection_list(ui);
 }
 
 /* Save connections to storage */
-static void ui_save_connections(rd_ui *ui) {
+void ui_save_connections(rd_ui *ui) {
     if (!ui) return;
     wchar_t path[MAX_PATH];
     if (ui_connections_path(path, sizeof(path) / sizeof(path[0])) != 0) return;
@@ -1066,72 +891,10 @@ static void ui_save_connections(rd_ui *ui) {
 
     for (int i = 0; i < ui->connection_count; i++) {
         const rd_connection_info *c = &ui->connections[i];
-        fprintf(f, "%s\t%s\t%s\t%u\t%d\t%d\t%d\t%llu\n",
+        fprintf(f, "%s\t%s\t%s\t%u\t%d\t%d\t%d\t%llu\t%d\n",
                 c->id, c->name, c->host, (unsigned)c->port,
                 (int)c->auth_method, c->auto_connect ? 1 : 0,
-                c->remember ? 1 : 0, (unsigned long long)c->last_connected);
+                c->remember ? 1 : 0, (unsigned long long)c->last_connected,c->favorite);
     }
     fclose(f);
 }
-
-/* Apply theme */
-static void ui_apply_theme(rd_ui *ui) {
-    if (!ui->hwnd) return;
-
-    int dark = strcmp(ui->config.theme, "dark") == 0;
-    ui_enable_dark_mode(ui->hwnd, dark);
-
-    COLORREF bg = dark ? RGB(30, 30, 30) : RGB(240, 240, 240);
-
-    SetClassLongPtr(ui->hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)CreateSolidBrush(bg));
-    InvalidateRect(ui->hwnd, NULL, TRUE);
-}
-
-/* Set DPI awareness */
-static void ui_set_dpi_awareness(void) {
-    HMODULE shcore = LoadLibraryW(L"shcore.dll");
-    if (shcore) {
-        typedef HRESULT (WINAPI *SetProcessDpiAwarenessFunc)(int);
-        SetProcessDpiAwarenessFunc func = (SetProcessDpiAwarenessFunc)GetProcAddress(shcore, "SetProcessDpiAwareness");
-        if (func) func(2);  /* PROCESS_PER_MONITOR_DPI_AWARE */
-        FreeLibrary(shcore);
-    } else {
-        SetProcessDPIAware();
-    }
-}
-
-/* Enable dark mode */
-static void ui_enable_dark_mode(HWND hwnd, int enable) {
-    HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
-    if (dwmapi) {
-        typedef HRESULT (WINAPI *DwmSetWindowAttributeFunc)(HWND, DWORD, LPCVOID, DWORD);
-        DwmSetWindowAttributeFunc func = (DwmSetWindowAttributeFunc)GetProcAddress(dwmapi, "DwmSetWindowAttribute");
-        if (func) {
-            int value = enable ? 1 : 0;
-            func(hwnd, 20, &value, sizeof(value));  /* DWMWA_USE_IMMERSIVE_DARK_MODE */
-        }
-        FreeLibrary(dwmapi);
-    }
-}
-
-#else  /* Non-Windows stub */
-
-struct rd_ui { int dummy; };
-
-rd_ui *rd_ui_create(const rd_ui_config *config, const rd_ui_callbacks *callbacks) { return NULL; }
-void rd_ui_destroy(rd_ui *ui) {}
-int rd_ui_run(rd_ui *ui) { return -1; }
-void rd_ui_stop(rd_ui *ui) {}
-HWND rd_ui_get_window(rd_ui *ui) { return NULL; }
-void rd_ui_set_state(rd_ui *ui, rd_ui_state state, const char *message) {}
-void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) {}
-int rd_ui_show_connection_dialog(rd_ui *ui, rd_connection_info *info) { return -1; }
-int rd_ui_show_settings_dialog(rd_ui *ui, rd_ui_config *config) { return -1; }
-int rd_ui_add_connection(rd_ui *ui, const rd_connection_info *info) { return -1; }
-int rd_ui_remove_connection(rd_ui *ui, const char *id) { return -1; }
-int rd_ui_get_connections(rd_ui *ui, rd_connection_info *connections, int max_count) { return -1; }
-int rd_ui_save_settings(rd_ui *ui, const char *path) { return -1; }
-int rd_ui_load_settings(rd_ui *ui, const char *path) { return -1; }
-void rd_ui_config_default(rd_ui_config *config) {}
-
-#endif

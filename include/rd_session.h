@@ -10,6 +10,7 @@
 #define RD_ACCESS_AI 4
 #define RD_ACCESS_EXCHANGE 8
 #define RD_ACCESS_SOUND 16
+#define RD_ACCESS_FILES_ONLY 32
 #define RD_MAX_DIM 2560
 #define RD_INPUT_SIZE 20
 #define RD_CODE_SIZE 40
@@ -36,7 +37,9 @@ void rd_image_free(rd_image *image);
 
 int rd_prompt(HWND owner, const wchar_t *title, const wchar_t *label, wchar_t *text, int capacity);
 int rd_exchange_send(HWND owner, rd_connection *peer, rd_message_type type);
-int rd_exchange_receive(HWND owner, rd_message_type type, const void *payload, uint32_t size);
+int rd_exchange_receive(HWND owner, rd_connection *peer, rd_message_type type, const void *payload, uint32_t size);
+int rd_chat_route(MSG *msg);
+void rd_chat_close(void);
 int rd_clip_set(HWND owner, const wchar_t *text);
 
 typedef struct rd_transfer {

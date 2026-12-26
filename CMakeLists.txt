@@ -45,12 +45,17 @@ add_library(rd_core
     src/rd_input.c
     src/rd_encode.c
     src/rd_ui.c
+    src/rd_home.c
+    src/rd_design.c
+    src/rd_share.c
     src/rd_ai_tools.c
     src/rd_nl_parser.c
     src/rd_service.c
     src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
+set_source_files_properties(src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
+    PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)
 else()
@@ -110,7 +115,7 @@ if (BUILD_TESTING)
         add_executable(rd_windows_tests tests/test_windows.c)
         target_link_libraries(rd_windows_tests PRIVATE rd_core)
         add_test(NAME windows_session COMMAND rd_windows_tests)
-        set_tests_properties(windows_session PROPERTIES TIMEOUT 55)
+        set_tests_properties(windows_session PROPERTIES TIMEOUT 90)
     endif()
 endif()
 

@@ -37,6 +37,8 @@ typedef struct rd_connection_info {
     int auto_connect;
     int remember;
     uint64_t last_connected;
+    int favorite;
+    int files_only;
 } rd_connection_info;
 
 /* UI state */
@@ -108,9 +110,6 @@ void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port);
 /* Update frame (called from decoder thread) */
 void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data);
 
-/* Show connection dialog */
-int rd_ui_show_connection_dialog(rd_ui *ui, rd_connection_info *info);
-
 /* Show settings dialog */
 int rd_ui_show_settings_dialog(rd_ui *ui, rd_ui_config *config);
 
@@ -143,6 +142,9 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_SHARE       1010
 #define RD_UI_BTN_AI          1011
 #define RD_UI_RELEASE         1012
+#define RD_UI_BTN_SNAPSHOT    1013
+#define RD_UI_BTN_ZOOM        1014
+#define RD_UI_BTN_OFFER       1015
 
 /* Status bar parts */
 #define RD_UI_STATUS_CONNECTION 0
