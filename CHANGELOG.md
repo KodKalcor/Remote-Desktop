@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2026-12-27
+
+### Added
+- Attended Windows sessions with one-time invitations, TLS, monitor selection and an optional relay.
+- Screen sharing, keyboard and mouse control, text chat, clipboard transfers, file transfers and playback audio.
+- A project-local Codex MCP server with 12 tools, host approval for actions and session revocation.
+- Portable builds and automated tests for direct and relayed sessions.
+
+### Changed
+- Both endpoints now use wire protocol v2. Upgrade the host and client together.
+- The host requires interactive approval. Service installation and startup commands are disabled. The stop and uninstall commands remain available.
+
 ## [0.0.2] - 2026-12-26
 
 ### Features
