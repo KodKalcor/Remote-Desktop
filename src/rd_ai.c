@@ -35,7 +35,7 @@ static int json_parse_value(json_parser *p, char *out, size_t out_size) {
     switch (*p->p) {
         case '"': {
             /* String */
-            const char *start = ++p->p;
+            p->p++;
             size_t o = 0;
             while (p->p < p->end && *p->p != '"') {
                 char ch = *p->p++;

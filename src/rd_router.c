@@ -1,4 +1,5 @@
 #include "rd_router.h"
+#include "rd_ai.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -188,10 +189,36 @@ int rd_handler_input(rd_connection *conn, const rd_message_header *header,
 /* Default handler: AI_COMMAND */
 int rd_handler_ai_command(rd_connection *conn, const rd_message_header *header,
                            const void *payload, void *user_data) {
-    (void)conn; (void)header; (void)user_data;
-    printf("[ROUTER] Received AI command: %.*s\n", header->payload_size, (const char *)payload);
-    /* TODO: Execute AI command */
-    return 0;
+    (void)user_data;
+    if (!conn || !header || !payload) return -1;
+
+    if (header->payload_size == 0 || header->payload_size > 8192) {
+        const char *err = "Invalid AI command payload";
+        rd_connection_send(conn, RD_MSG_ERROR, err, (uint32_t)strlen(err) + 1);
+        return -1;
+    }
+
+    char json[8193];
+    memcpy(json, payload, header->payload_size);
+    json[header->payload_size] = '\0';
+
+    rd_ai_command command;
+    if (rd_ai_parse(json, &command) != 0) {
+        const char *err = "Unsupported AI command";
+        rd_connection_send(conn, RD_MSG_ERROR, err, (uint32_t)strlen(err) + 1);
+        return -1;
+    }
+
+    char preview[512];
+    if (rd_ai_execute_preview(&command, preview, sizeof(preview)) != 0) {
+        const char *err = "AI command preview failed";
+        rd_connection_send(conn, RD_MSG_ERROR, err, (uint32_t)strlen(err) + 1);
+        return -1;
+    }
+
+    printf("[ROUTER] AI command: %s\n", preview);
+    return rd_connection_send(conn, RD_MSG_AI_RESPONSE, preview,
+                              (uint32_t)strlen(preview) + 1);
 }
 
 /* Default handler: ERROR */

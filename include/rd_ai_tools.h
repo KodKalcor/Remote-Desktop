@@ -5,9 +5,9 @@
 #include <stddef.h>
 
 #include "rd_ai.h"
+#include "rd_transport.h"
 #include "rd_input.h"
 #include "rd_screen.h"
-#include "rd_transport.h"
 
 /* AI Tool types */
 typedef enum rd_ai_tool_type {

@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fixed GDI multi-monitor capture** - `BitBlt` now reads from the selected monitor's virtual-screen origin instead of `(0, 0)`, and capture thread creation failures are reported
 - **Hardened AI command parsing** - explicit `action`/`tool`/`name` fields take precedence over keywords in the argument payload, and nested tool-call argument objects are resolved
 - **Added CTest suite** (`tests/test_core.c`) covering the documented preview outputs, nested tool-call parsing, password hashing, and the full challenge-response handshake
+- **Persisted UI connections and settings** - connection list is saved to/loaded from `%APPDATA%\RemoteDesktop\connections.dat`, and `rd_ui_save_settings` / `rd_ui_load_settings` now read and write the UI configuration and apply theme/layout changes
+- **Implemented routed AI command handling** - the default `RD_MSG_AI_COMMAND` handler parses JSON commands and replies with an `RD_MSG_AI_RESPONSE` preview or a structured error instead of ignoring them
+- **Eliminated compiler warnings** - replaced deprecated `mbedtls_x509write_crt_set_serial` with raw serial bytes, fixed include order for winsock2, guarded MSVC `#pragma comment` with `_MSC_VER`, and cleaned unused variables
 
 ### Performance Improvements
 - Optimized screen capture with dirty region detection

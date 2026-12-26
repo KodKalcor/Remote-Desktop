@@ -1099,13 +1099,11 @@ int rd_generate_self_signed_cert(const char *cert_path, const char *key_path, co
     mbedtls_ctr_drbg_context ctr_drbg;
     mbedtls_x509write_cert crt;
     mbedtls_pk_context key;
-    mbedtls_mpi serial;
 
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&ctr_drbg);
     mbedtls_x509write_crt_init(&crt);
     mbedtls_pk_init(&key);
-    mbedtls_mpi_init(&serial);
 
     const char *pers = "rd_cert_gen";
 
@@ -1129,8 +1127,11 @@ int rd_generate_self_signed_cert(const char *cert_path, const char *key_path, co
     mbedtls_x509write_crt_set_basic_constraints(&crt, 1, -1);
     mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE | MBEDTLS_X509_KU_KEY_ENCIPHERMENT);
 
-    if ((ret = mbedtls_mpi_fill_random(&serial, 16, mbedtls_ctr_drbg_random, &ctr_drbg)) != 0) goto cleanup;
-    if ((ret = mbedtls_x509write_crt_set_serial(&crt, &serial)) != 0) goto cleanup;
+    unsigned char serial_raw[16];
+    if ((ret = mbedtls_ctr_drbg_random(&ctr_drbg, serial_raw, sizeof(serial_raw))) != 0) goto cleanup;
+    serial_raw[0] &= 0x7F;  /* keep the serial positive */
+    if (serial_raw[0] == 0) serial_raw[0] = 1;
+    if ((ret = mbedtls_x509write_crt_set_serial_raw(&crt, serial_raw, sizeof(serial_raw))) != 0) goto cleanup;
 
     time_t now = time(NULL);
     struct tm *tm = gmtime(&now);
@@ -1163,7 +1164,6 @@ int rd_generate_self_signed_cert(const char *cert_path, const char *key_path, co
     ret = 0;
 
 cleanup:
-    mbedtls_mpi_free(&serial);
     mbedtls_pk_free(&key);
     mbedtls_x509write_crt_free(&crt);
     mbedtls_ctr_drbg_free(&ctr_drbg);

@@ -10,10 +10,11 @@
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
+#include <wchar.h>
 #include <commctrl.h>
 #include <windowsx.h>
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -343,14 +344,81 @@ int rd_ui_get_connections(rd_ui *ui, rd_connection_info *connections, int max_co
     return count;
 }
 
-/* Save/load settings */
+/* Save/load settings: simple key=value text file */
 int rd_ui_save_settings(rd_ui *ui, const char *path) {
-    (void)ui; (void)path;
-    return 0;
+    if (!ui || !path) return -1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+
+    const rd_ui_config *c = &ui->config;
+    fprintf(f,
+            "width=%d\nheight=%d\nfullscreen=%d\n"
+            "show_toolbar=%d\nshow_statusbar=%d\nshow_connection_bar=%d\n"
+            "quality=%d\nfps_limit=%d\n"
+            "enable_audio=%d\nenable_clipboard=%d\nenable_file_transfer=%d\n"
+            "theme=%s\ndpi_aware=%d\nremember_window_pos=%d\n",
+            c->width, c->height, c->fullscreen ? 1 : 0,
+            c->show_toolbar ? 1 : 0, c->show_statusbar ? 1 : 0,
+            c->show_connection_bar ? 1 : 0,
+            c->quality, c->fps_limit,
+            c->enable_audio ? 1 : 0, c->enable_clipboard ? 1 : 0,
+            c->enable_file_transfer ? 1 : 0,
+            c->theme, c->dpi_aware ? 1 : 0, c->remember_window_pos ? 1 : 0);
+
+    int failed = ferror(f);
+    if (fclose(f) != 0) failed = 1;
+    return failed ? -1 : 0;
 }
 
 int rd_ui_load_settings(rd_ui *ui, const char *path) {
-    (void)ui; (void)path;
+    if (!ui || !path) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+
+    rd_ui_config *c = &ui->config;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *key = line;
+        const char *val = eq + 1;
+
+        if (strcmp(key, "width") == 0) c->width = atoi(val);
+        else if (strcmp(key, "height") == 0) c->height = atoi(val);
+        else if (strcmp(key, "fullscreen") == 0) c->fullscreen = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "show_toolbar") == 0) c->show_toolbar = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "show_statusbar") == 0) c->show_statusbar = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "show_connection_bar") == 0) c->show_connection_bar = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "quality") == 0) c->quality = atoi(val);
+        else if (strcmp(key, "fps_limit") == 0) c->fps_limit = atoi(val);
+        else if (strcmp(key, "enable_audio") == 0) c->enable_audio = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "enable_clipboard") == 0) c->enable_clipboard = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "enable_file_transfer") == 0) c->enable_file_transfer = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "theme") == 0) {
+            strncpy(c->theme, val, sizeof(c->theme) - 1);
+            c->theme[sizeof(c->theme) - 1] = '\0';
+        } else if (strcmp(key, "dpi_aware") == 0) c->dpi_aware = atoi(val) ? 1 : 0;
+        else if (strcmp(key, "remember_window_pos") == 0) c->remember_window_pos = atoi(val) ? 1 : 0;
+    }
+    fclose(f);
+
+    if (c->width < 320) c->width = 320;
+    if (c->height < 240) c->height = 240;
+    if (c->quality < 0) c->quality = 0;
+    if (c->quality > 100) c->quality = 100;
+    if (c->fps_limit < 1) c->fps_limit = 1;
+
+    if (ui->hwnd) {
+        ui_apply_theme(ui);
+        ui_layout(ui);
+        ui_update_toolbar(ui);
+    }
+    if (ui->callbacks.on_settings_changed) {
+        ui->callbacks.on_settings_changed(&ui->config, ui->callbacks.user_data);
+    }
     return 0;
 }
 
@@ -902,15 +970,92 @@ static void ui_convert_frame(rd_ui *ui) {
 }
 
 /* Load connections from storage */
+/* Build path to the per-user connection store (%APPDATA%\RemoteDesktop\connections.dat).
+ * Returns 0 on success, -1 if no writable location is available. */
+static int ui_connections_path(wchar_t *path, size_t path_cch) {
+    wchar_t appdata[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, (DWORD)(sizeof(appdata) / sizeof(appdata[0])));
+    if (n == 0 || n >= sizeof(appdata) / sizeof(appdata[0])) return -1;
+
+    if (_snwprintf(path, path_cch, L"%ls\\RemoteDesktop", appdata) < 0) return -1;
+    path[path_cch - 1] = L'\0';
+    if (!CreateDirectoryW(path, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return -1;
+
+    size_t len = wcslen(path);
+    if (len + 16 >= path_cch) return -1;
+    wcscat(path, L"\\connections.dat");
+    return 0;
+}
+
+/* Load saved connections from storage */
 static void ui_load_connections(rd_ui *ui) {
-    /* TODO: Load from registry or file */
-    (void)ui;
+    wchar_t path[MAX_PATH];
+    if (!ui || ui_connections_path(path, sizeof(path) / sizeof(path[0])) != 0) return;
+
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return;
+
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (len == 0 || line[0] == '#') continue;
+
+        char *fields[8];
+        int count = 0;
+        char *p = line;
+        while (count < 8) {
+            fields[count++] = p;
+            char *tab = strchr(p, '\t');
+            if (!tab) break;
+            *tab = '\0';
+            p = tab + 1;
+        }
+        if (count < 8) continue;
+
+        rd_connection_info info;
+        memset(&info, 0, sizeof(info));
+        strncpy(info.id, fields[0], sizeof(info.id) - 1);
+        strncpy(info.name, fields[1], sizeof(info.name) - 1);
+        strncpy(info.host, fields[2], sizeof(info.host) - 1);
+        info.port = (uint16_t)strtoul(fields[3], NULL, 10);
+        info.auth_method = (rd_auth_method)strtol(fields[4], NULL, 10);
+        info.auto_connect = atoi(fields[5]);
+        info.remember = atoi(fields[6]);
+        info.last_connected = strtoull(fields[7], NULL, 10);
+
+        if (info.id[0] == '\0' || info.host[0] == '\0') continue;
+
+        if (ui->connection_count >= ui->connection_capacity) {
+            int new_cap = ui->connection_capacity ? ui->connection_capacity * 2 : 16;
+            rd_connection_info *new_list = realloc(ui->connections, new_cap * sizeof(rd_connection_info));
+            if (!new_list) break;
+            ui->connections = new_list;
+            ui->connection_capacity = new_cap;
+        }
+        ui->connections[ui->connection_count++] = info;
+    }
+    fclose(f);
+    if (ui->hwnd_connection_list) ui_refresh_connection_list(ui);
 }
 
 /* Save connections to storage */
 static void ui_save_connections(rd_ui *ui) {
-    /* TODO: Save to registry or file */
-    (void)ui;
+    if (!ui) return;
+    wchar_t path[MAX_PATH];
+    if (ui_connections_path(path, sizeof(path) / sizeof(path[0])) != 0) return;
+
+    FILE *f = _wfopen(path, L"wb");
+    if (!f) return;
+
+    for (int i = 0; i < ui->connection_count; i++) {
+        const rd_connection_info *c = &ui->connections[i];
+        fprintf(f, "%s\t%s\t%s\t%u\t%d\t%d\t%d\t%llu\n",
+                c->id, c->name, c->host, (unsigned)c->port,
+                (int)c->auth_method, c->auto_connect ? 1 : 0,
+                c->remember ? 1 : 0, (unsigned long long)c->last_connected);
+    }
+    fclose(f);
 }
 
 /* Apply theme */
