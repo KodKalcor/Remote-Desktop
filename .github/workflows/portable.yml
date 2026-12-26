@@ -79,7 +79,7 @@ jobs:
       - name: Build Android
         if: env.BUILD_THIS && matrix.system == 'android'
         run: |
-          sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.2.12479018'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.2.12479018'
           mkdir sdl dist
           curl -fsSL --retry 3 https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10 -o sdl.tgz
           echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
