@@ -12,17 +12,16 @@
 
 ## Connect
 
-Extract the portable archive on both computers and open the `bin` folder. If you have the source code, [build the project](#build-for-windows) first.
+Run `rd-client.exe` on both computers. It is in `bin` in the portable distribution. If you have the source code, [build the project](#build-for-windows) first.
 
-1. **On the computer that needs help**, open `rd-host.exe`. Choose a network address and a monitor, then click **Создать код** (Create code).
-2. Send the address, port and one-time code to the person helping you over a private channel. The code expires after five minutes.
-3. **On the second computer**, open `rd-client.exe`, enter the connection details and click **Подключиться** (Connect).
-4. Review the request on the first computer and click **Разрешить** (Allow). Screen sharing starts after approval.
+1. **On the computer that needs help**, select a monitor. Share the nine-digit **Ваш ID** (Your ID) and **Временный пароль** (Temporary password) from the left panel through a private channel.
+2. **On the second computer**, enter the ID and click **Подключиться** (Connect). Enter the password when prompted. Spaces in the ID and hyphens in the password are optional.
+3. **The owner** reviews the request, selects permissions and clicks **Разрешить** (Allow). Screen sharing starts after approval.
 
-For a direct connection, the client must be able to reach the selected IPv4 address and TCP port on the host. The default port is `21117`. Use `127.0.0.1` only when testing on the same computer.
+**Копировать ID и пароль** copies an invitation. Click **Вставить** (Paste) on the other computer and verify the ID. The password changes after five minutes of waiting, at the end of a session, after a declined request or when the owner clicks **Обновить** (Refresh). The ID stays the same when restarting the app in the same Windows profile.
 
 > [!TIP]
-> You can also start sharing from **Мой экран** (My screen) in the client. To end the session, click **Отключить** (Disconnect) on the host or press **Ctrl + Alt + F12** if available.
+> Select **Передача файлов** (File transfer) to exchange files without sharing the screen. For an incoming-only window, run `rd-host.exe`.
 
 ## Features
 
@@ -32,22 +31,26 @@ By default, the other person can view the selected screen and send messages. The
 | --- | --- |
 | **Управление** (Control) | Mouse movement, clicks, scrolling, dragging and keyboard input. |
 | **Файлы и текст** (Files and text) | Send files and clipboard text in either direction. The recipient chooses a new file name or declines the transfer. Copying text requires confirmation. |
-| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Параметры** (Settings) and enable **Звук с удалённого ПК** (Remote audio). The microphone stays off. |
+| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки** (Settings) and enable **Звук с удалённого ПК** (Remote audio). The microphone stays off. |
 | **Codex** | Share screenshots and receive individual action requests. Requires Control. |
 
-Press **F11** to toggle full screen. Open Settings to adjust image quality and set a frame rate limit of up to 30 fps. **Запомнить адрес без кода** saves the address and port for later use.
-
-Each code is valid for one session with one other participant. Reconnecting requires a new code. Both computers need the same protocol version. Version 0.1.0 uses protocol v2 and requires someone at the remote computer to approve the connection.
+- **Запомнить ID** saves the computer to the recent list. You can rename computers and add favorites in the address book. Passwords are never saved there.
+- **Настройки** controls the light or dark theme, image quality and frame rate.
+- **F11** toggles full screen. Select **100 %** for native image size.
+- **Ещё** (More) lets you save a screenshot, record silent AVI video or request another monitor. Changing the shared monitor requires owner approval and stops recording and Codex access.
+- **Отключить** ends the current session. **Стоп** stops accepting requests in this window.
 
 ## Relay
 
-If the computers cannot reach each other directly, run `rd-relay.exe` on a Windows machine that both can reach.
+**On the same LAN**, ID discovery works without a server. It uses UDP `21119` and an automatically selected TCP port. If the network isolates clients or blocks broadcasts, configure an ID server.
 
-1. Run `rd-relay.exe --port 21118`. Check that both computers can reach this TCP port.
-2. On the host, select **Ретранслятор** (Relay), enter the server address and port `21118`, then create a code.
-3. In the client, enter the same server address and port. Paste the entire code. The client recognizes relay invitations automatically.
+**Over the internet**, both computers need a common server. No public server is configured.
 
-Both applications make outbound connections to the relay. The host and client establish TLS with each other. You supply the relay server.
+1. Run `rd-relay.exe` on a Windows machine reachable from both computers. It listens on TCP `21118` by default.
+2. Open **Настройки сети** (Network settings) on both computers. Enter the same server name, optionally followed by a colon and port number.
+3. Wait for registration to complete. Connect using the ID and password as usual.
+
+The host and client establish TLS with each other. The server matches participants by ID and forwards the encrypted stream. Clear the **Сервер ID** field to return to LAN mode. Use version 0.2.0 on both endpoints and the server.
 
 ## Codex
 
@@ -85,4 +88,4 @@ ctest --test-dir out/desktop --output-on-failure
 cmake --install out/desktop --prefix out/portable --component desktop --strip
 ```
 
-The binaries are in `out/desktop` and the portable build is in `out/portable`. To run the optional local connection test, add `-DRD_TEST_GUI=ON` to the first CMake command. The test opens both applications and streams the current desktop over `127.0.0.1`.
+The binaries are in `out/desktop` and the portable build is in `out/portable`. To run the optional local connection test, add `-DRD_TEST_GUI=ON` to the first CMake command. The test runs on a separate Windows desktop with two temporary profiles and a synthetic video source. Connections are limited to `127.0.0.1`.

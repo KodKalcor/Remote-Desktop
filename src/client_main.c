@@ -1,6 +1,10 @@
 #include "rd_session.h"
+#include "rd_identity.h"
+#include "rd_design.h"
 #include "rd_codex.h"
 #include "rd_audio.h"
+#include "rd_record.h"
+#include <commdlg.h>
 #include "rd_ui.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +23,10 @@ static rd_connection_info address;
 static HANDLE dialing;
 static int cancelled;
 static unsigned char pairing[16];
-static char room[9];
+static char room[9],resolved[16],password[64];
+static rd_network network;
+static int loopback;
+static const char *dial_error;
 static rd_bridge bridge;
 static int frame_width,frame_height;
 static uint8_t *snapshot;
@@ -27,7 +34,30 @@ static size_t snapshot_size;
 static rd_transfer file;
 static rd_sound *audio;
 static uint8_t want_audio;
+static rd_record *recording;
 static void report(const wchar_t *text) { rd_ui_status(ui,text); }
+
+static void end_recording(const wchar_t *reason) {
+    if(!recording)return;
+    int failed=rd_record_finish(&recording);
+    rd_ui_recording(ui,0);
+    report(failed?L"Запись прервана. Проверьте размер файла и место на диске.":reason);
+}
+static void toggle_recording(void) {
+    if(recording) {end_recording(L"Видеозапись сохранена");return;}
+    if(!frame_width||!frame_height){report(L"Дождитесь первого кадра");return;}
+    wchar_t path[MAX_PATH]=L"Remote Desktop.avi";
+    OPENFILENAMEW dialog={.lStructSize=sizeof(dialog),.hwndOwner=rd_ui_get_window(ui),
+        .lpstrTitle=L"Запись экрана без звука · укажите новое имя",.lpstrFile=path,
+        .nMaxFile=MAX_PATH,.lpstrFilter=L"Видео AVI (MJPEG)\0*.avi\0",.lpstrDefExt=L"avi",
+        .Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR};
+    if(!GetSaveFileNameW(&dialog))return;
+    recording=rd_record_create(path,frame_width,frame_height,GetTickCount64());
+    if(!recording) {report(L"Для записи выберите новое имя файла AVI.");return;}
+    rd_ui_recording(ui,1);
+    report(L"Идёт запись видео без звука");
+    rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
+}
 
 static void disable_codex(void) {
     if (IsWindow(rd_ui_get_window(ui))) SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop");
@@ -61,8 +91,6 @@ static void remember_address(void) {
             return;
         }
     }
-    snprintf(address.name,sizeof(address.name),"%.108s:%u",address.host,address.port);
-    snprintf(address.id,sizeof(address.id),"%.55s:%u",address.host,address.port);
     address.last_connected=(uint64_t)time(NULL);
     rd_ui_add_connection(ui,&address);
 }
@@ -116,12 +144,22 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         if (ticket==bridge.ticket) rd_bridge_answer(&bridge,p[4]);
         return 0;
     }
+    case RD_MSG_DISPLAY_CHANGED:
+        if(h->payload_size!=1 || p[0]>16)return -1;
+        if(!p[0]) {report(L"Смена монитора недоступна или отклонена");return 0;}
+        end_recording(L"Запись завершена при смене монитора");
+        frame_width=frame_height=0;
+        report(L"Владелец сменил монитор");
+        return 0;
     case RD_MSG_SCREEN_FRAME: {
         rd_frame_info info;
         if (rd_frame_decode(&image,data,h->payload_size,&info)) return -1;
         rd_ui_update_frame(ui,&info,image.pixels);
         frame_width=(int)info.width;
         frame_height=(int)info.height;
+        if(recording && rd_record_write(recording,p+RD_FRAME_WIRE_HEADER_SIZE,h->payload_size-RD_FRAME_WIRE_HEADER_SIZE,
+                                        info.width,info.height,last_packet))
+            end_recording(L"Запись завершена · изменился формат кадра");
         snapshot_size=0;
         if (bridge.pipe && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
             size_t n=h->payload_size-RD_FRAME_WIRE_HEADER_SIZE;
@@ -163,6 +201,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 }
 
 static void finish(const char *text) {
+    end_recording(L"Запись завершена");
     rd_chat_close();
     rd_sound_close(&audio);
     rd_file_close(&file);
@@ -181,26 +220,44 @@ static unsigned __stdcall dial(void *unused) {
     (void)unused;
     rd_transport_config cfg;
     rd_transport_config_default(&cfg);
-    cfg.bind_address=address.host;
-    cfg.port=address.port;
+    dial_error="Не удалось загрузить настройки сети";
+    if(rd_network_load(&network) || (loopback && *network.relay && strcmp(network.relay,"127.0.0.1")))goto done;
+    dial_error="Не удалось подготовить подключение";
+    if(rd_password_key(address.id,password,pairing))goto done;
+    SecureZeroMemory(password,sizeof(password));
+    if(*network.relay) {
+        rd_id_room(address.id,room);
+        cfg.relay_room=room;
+        cfg.bind_address=network.relay;
+        cfg.port=network.port;
+        dial_error="Проверьте ID, пароль и доступность сервера ID";
+    } else {
+        dial_error="ID не найден в локальной сети. Для интернета укажите общий сервер ID в настройках сети.";
+        if(rd_discovery_resolve(address.id,loopback,resolved,&cfg.port))goto done;
+        cfg.bind_address=resolved;
+        dial_error="Проверьте пароль и доступность удалённого компьютера";
+    }
     cfg.pairing_key=pairing;
-    cfg.relay_room=room[0]?room:NULL;
     cfg.on_message=receive_message;
     transport=rd_transport_create(&cfg);
     if (transport && !rd_transport_start(transport,NULL))
         peer=rd_transport_get_connection(transport);
+done:
+    SecureZeroMemory(password,sizeof(password));
     return 0;
 }
 
 static void start_connect(const char *host,uint16_t port,const rd_connection_info *info,void *ctx) {
     (void)ctx;
-    if (dialing || peer || !info || !host || !port || rd_invitation_parse(info->code,room,pairing)) return;
+    (void)port;
+    if (dialing || peer || !info || !host || !rd_password_valid(info->code)) return;
+    memcpy(password,info->code,sizeof(password));
     address=*info;
     SecureZeroMemory(address.code,sizeof(address.code));
     cancelled=0;
     rd_ui_set_state(ui,RD_UI_STATE_CONNECTING,"Установка защищённого соединения…");
     dialing=(HANDLE)_beginthreadex(NULL,0,dial,NULL,0,NULL);
-    if (!dialing) finish("Не удалось начать подключение");
+    if (!dialing) { SecureZeroMemory(password,sizeof(password));finish("Не удалось начать подключение"); }
 }
 
 static void disconnect(void *ctx) {
@@ -225,6 +282,11 @@ static void input(const rd_input_event *e,void *ctx) {
 static void action(int id,void *ctx) {
     (void)ctx;
     if (dialing || !peer || !peer->authenticated) return;
+    if(id==RD_UI_BTN_RECORD && !address.files_only) {toggle_recording();return;}
+    if(id==RD_UI_BTN_DISPLAY && !address.files_only) {
+        if(!rd_connection_send(peer,RD_MSG_SELECT_DISPLAY,NULL,0))report(L"Запрос отправлен владельцу");
+        return;
+    }
     if (id==RD_UI_BTN_AI && (access & RD_ACCESS_AI)) {
         if (bridge.pipe) {
             disable_codex();
@@ -264,13 +326,14 @@ static void action(int id,void *ctx) {
 static void tick(void *ctx) {
     (void)ctx;
     ULONGLONG now=GetTickCount64();
+    if(rd_record_tick(recording,now))end_recording(L"Запись завершена");
     if (dialing) {
         if (WaitForSingleObject(dialing,0)!=WAIT_OBJECT_0) return;
         CloseHandle(dialing);
         dialing=NULL;
         SecureZeroMemory(pairing,sizeof(pairing));
         if (cancelled || !peer) {
-            finish(cancelled ? "Подключение отменено" : "Проверьте адрес, порт и код подключения");
+            finish(cancelled ? "Подключение отменено" : dial_error);
             return;
         }
         if(address.files_only && rd_connection_send(peer,RD_MSG_FILE_SESSION,NULL,0)) {
@@ -305,17 +368,20 @@ static void tick(void *ctx) {
 }
 
 int main(int argc,char **argv) {
-    const char *host=NULL;
-    uint16_t port=21117;
-    for (int i=1;i<argc;++i) {
-        if (!strcmp(argv[i],"--host") && i+1<argc) host=argv[++i];
-        else if (!strcmp(argv[i],"--port") && i+1<argc) {
-            if (rd_pair_port(argv[++i],&port)) return 2;
-        } else {
-            puts("rd-client [--host HOST] [--port N]");
-            return strcmp(argv[i],"--help") ? 2 : 0;
+    char id[10]={0};
+    int outgoing=0;
+    for(int i=1;i<argc;i++) {
+        if(!strcmp(argv[i],"--id") && i+1<argc) {
+            if(rd_id_parse(argv[++i],id))return 2;
+        } else if(!strcmp(argv[i],"--loopback"))loopback=1;
+        else if(!strcmp(argv[i],"--outgoing"))outgoing=1;
+        else {
+            puts("rd-client [--id ID] [--outgoing] [--loopback]");
+            return strcmp(argv[i],"--help")?2:0;
         }
     }
+    if(rd_transport_init())return 1;
+    rd_share_options(loopback,outgoing);
     DWORD pid;
     if (GetConsoleProcessList(&pid,1)==1) FreeConsole();
     rd_ui_config cfg;
@@ -324,7 +390,7 @@ int main(int argc,char **argv) {
         .on_action=action,.on_input=input,.on_settings_changed=settings,.on_tick=tick};
     ui=rd_ui_create(&cfg,&callbacks);
     if (!ui) return 1;
-    rd_ui_connect_prompt(ui,host,port);
+    rd_ui_connect_prompt(ui,id,0);
     int rc=rd_ui_run(ui);
     if (dialing) {
         WaitForSingleObject(dialing,INFINITE);

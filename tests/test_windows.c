@@ -1,9 +1,11 @@
-/* Opt-in desktop smoke test. Only drives the two child windows started here.
- * No global input, no remote access, no screen pixels leave this machine. */
+/* Use a private, non-interactive Win32 desktop and disposable application profiles.
+ * The video tests link a synthetic surface. No user screen or input is needed. */
 #include "rd_ui.h"
 #include "rd_session.h"
+#include "rd_identity.h"
 #include <stdio.h>
 
+static wchar_t desktop_name[80];
 static PROCESS_INFORMATION server,client,relay;
 static HWND panel,window;
 
@@ -101,7 +103,7 @@ static int mcp(const char *tool,const char *expected,int deny) {
     if (!CreatePipe(&in,&write_end,&sa,0) || !CreatePipe(&read_end,&out,&sa,0)) return 0;
     SetHandleInformation(write_end,HANDLE_FLAG_INHERIT,0);
     SetHandleInformation(read_end,HANDLE_FLAG_INHERIT,0);
-    STARTUPINFOW si={.cb=sizeof(si),.dwFlags=STARTF_USESTDHANDLES,.hStdInput=in,
+    STARTUPINFOW si={.cb=sizeof(si),.lpDesktop=desktop_name,.dwFlags=STARTF_USESTDHANDLES,.hStdInput=in,
                      .hStdOutput=out,.hStdError=out};
     PROCESS_INFORMATION process={0};
     wchar_t cmd[]=L".\\rd-codex.exe";
@@ -149,7 +151,7 @@ static int mcp(const char *tool,const char *expected,int deny) {
     return (!deny || prompted) && strstr(prefix,expected)!=NULL;
 }
 static int launch(PROCESS_INFORMATION *p, wchar_t *cmd) {
-    STARTUPINFOW si={.cb=sizeof(si)};
+    STARTUPINFOW si={.cb=sizeof(si),.lpDesktop=desktop_name};
     return CreateProcessW(NULL,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,NULL,&si,p);
 }
 static HWND find_window(DWORD pid,const wchar_t *cls) {
@@ -165,8 +167,19 @@ static HWND find_window(DWORD pid,const wchar_t *cls) {
     return NULL;
 }
 static int wait_flag(HWND h,int id,int expected) {
+    wchar_t last[256]={0};
     for (int i=0;i<140;++i) {
         if (!!IsWindowEnabled(GetDlgItem(h,id))==expected) return 1;
+        if(h==panel) {
+            wchar_t status[256]={0};
+            SendDlgItemMessageW(panel,1108,WM_GETTEXT,256,(LPARAM)status);
+            if(wcscmp(last,status)) {
+                char s[768]={0};
+                WideCharToMultiByte(CP_UTF8,0,status,-1,s,sizeof(s),NULL,NULL);
+                fprintf(stderr,"Host waiting on %d: %s\n",id,s);
+                wcscpy(last,status);
+            }
+        }
         Sleep(40);
     }
     return 0;
@@ -174,6 +187,13 @@ static int wait_flag(HWND h,int id,int expected) {
 static int frame(int expected) {
     for (int i=0;i<150;++i) {
         if (!!SendMessageW(window,RD_UI_FRAME_READY,0,0)==expected) return 1;
+        if(i==2 || i==22 || i==110) {
+            wchar_t status[256]={0};
+            char s[768]={0};
+            SendDlgItemMessageW(panel,1108,WM_GETTEXT,256,(LPARAM)status);
+            WideCharToMultiByte(CP_UTF8,0,status,-1,s,sizeof(s),NULL,NULL);
+            fprintf(stderr,"Frame wait, video visible %d, status %s\n",IsWindowVisible(GetDlgItem(window,1090)),s);
+        }
         Sleep(40);
     }
     return 0;
@@ -210,75 +230,142 @@ static void close_child(PROCESS_INFORMATION *p,HWND h) {
     CloseHandle(p->hProcess);
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"Line %d: %s\n",__LINE__,#x); goto cleanup; } } while (0)
+static int make_profile(wchar_t *path,wchar_t role) {
+    wchar_t tmp[MAX_PATH];
+    DWORD n=GetTempPathW(MAX_PATH,tmp);
+    if(!n || n>=MAX_PATH-72)return 0;
+    swprintf(path,MAX_PATH,L"%lsrd-%lu-%llu-%lc",tmp,GetCurrentProcessId(),GetTickCount64(),role);
+    if(!CreateDirectoryW(path,NULL)) { path[0]=0;return 0; }
+    return 1;
+}
+static int use_profile(const wchar_t *path,int relay_port) {
+    rd_network net={0};
+    if(relay_port) {
+        strcpy(net.relay,"127.0.0.1");
+        net.port=(uint16_t)relay_port;
+    }
+    return SetEnvironmentVariableW(L"APPDATA",path)&&SetEnvironmentVariableW(L"LOCALAPPDATA",path)
+        && !rd_network_save(&net);
+}
+static void remove_profile(const wchar_t *path) {
+    if(!*path)return;
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat"};
+    wchar_t name[MAX_PATH];
+    for(size_t i=0;i<ARRAYSIZE(files);i++) {
+        swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
+        DeleteFileW(name);
+    }
+    swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop",path);
+    RemoveDirectoryW(name);
+    RemoveDirectoryW(path);
+}
+static int issued(char *pass,const char *previous) {
+    for(int i=0;i<180;i++) {
+        Sleep(40);
+        if(SendDlgItemMessageA(panel,1104,WM_GETTEXT,64,(LPARAM)pass)==19 &&
+           rd_password_valid(pass) && strcmp(pass,previous))return 1;
+    }
+    return 0;
+}
+static int check_book(const wchar_t *base,const char *id,const char *password) {
+    wchar_t file[MAX_PATH];
+    swprintf(file,MAX_PATH,L"%ls\\RemoteDesktop\\connections.dat",base);
+    FILE *f=_wfopen(file,L"rb");
+    if(!f)return 0;
+    char row[1024]={0};
+    int ok=fgets(row,sizeof(row),f) && !strncmp(row,id,9) && row[9]=='\t' &&
+        !strstr(row,password) && !strstr(row,"127.0.0.1") && fgetc(f)==EOF;
+    fclose(f);
+    return ok;
+}
 int main(void) {
     HWND main_host=NULL;
     int result=1;
     unsigned port=30000+(GetCurrentProcessId()%25000);
-    wchar_t cmd[128];
-    swprintf(cmd,128,L".\\rd-host.exe --server --loopback --port %u",port);
-    CHECK(launch(&server,cmd));
-    panel=find_window(server.dwProcessId,L"#32770");
-    CHECK(panel && GetDlgItem(panel,1110));
-    char code[64]={0};
+    wchar_t cmd[128],host_path[MAX_PATH]={0},client_path[MAX_PATH]={0};
+    char code[64]={0},previous[64]={0},id[10]={0},actual[10]={0};
+    swprintf(desktop_name,80,L"RDTest%lu%llu",GetCurrentProcessId(),GetTickCount64());
+    HDESK desktop=CreateDesktopW(desktop_name,NULL,NULL,0,GENERIC_ALL,NULL);
+    CHECK(desktop && SetThreadDesktop(desktop));
+    CHECK(make_profile(host_path,L'H') && make_profile(client_path,L'C'));
+    CHECK(!rd_transport_init());
     for (int run=0;run<4;run++) {
-        if (run==3) {
+        if(run>0) {
             close_child(&server,panel);
             server=(PROCESS_INFORMATION){0};
-            swprintf(cmd,128,L".\\rd-client.exe");
-            CHECK(launch(&server,cmd));
-            main_host=find_window(server.dwProcessId,L"RemoteDesktopUI");
-            CHECK(main_host);
-            panel=GetDlgItem(main_host,3300);
-            CHECK(panel);
-            ++port;
-            swprintf(cmd,128,L"%u",port);
-            SendDlgItemMessageW(panel,1102,WM_SETTEXT,0,(LPARAM)cmd);
-            SendDlgItemMessageA(panel,1101,WM_SETTEXT,0,(LPARAM)"127.0.0.1");
+            panel=NULL;
         }
-        if (run==2) {
+        if(run==2) {
             ++port;
             swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u",port);
             CHECK(launch(&relay,cmd));
-            SendDlgItemMessageW(panel,1116,BM_CLICK,0,0);
-            swprintf(cmd,128,L"%u",port);
-            SendDlgItemMessageW(panel,1102,WM_SETTEXT,0,(LPARAM)cmd);
-            SendDlgItemMessageA(panel,1101,WM_SETTEXT,0,(LPARAM)"127.0.0.1");
             Sleep(350);
         }
-        PostMessageW(panel,WM_COMMAND,1110,0);
-        CHECK(wait_flag(panel,1110,0));
-        CHECK(SendDlgItemMessageA(panel,1104,WM_GETTEXT,sizeof(code),(LPARAM)code)==(run==2?45:35));
+        {
+            CHECK(use_profile(host_path,run==2?port:0));
+            if(run==3)swprintf(cmd,128,L".\\rd-client.exe --loopback");
+            else swprintf(cmd,128,L".\\%ls.exe --server --loopback --port %u",run?L"rd-test-host":L"rd-host",port);
+            CHECK(launch(&server,cmd));
+            if(run==3) {
+                main_host=find_window(server.dwProcessId,L"RemoteDesktopUI");
+                CHECK(main_host);
+                panel=GetDlgItem(main_host,3300);
+            } else panel=find_window(server.dwProcessId,L"#32770");
+            CHECK(panel&&GetDlgItem(panel,1110));
+        }
+        CHECK(issued(code,previous));
+        CHECK(SendDlgItemMessageA(panel,1101,WM_GETTEXT,sizeof(actual),(LPARAM)actual)==9);
+        if(!run)strcpy(id,actual);
+        CHECK(!strcmp(id,actual));
+        CHECK(!IsWindowVisible(GetDlgItem(panel,1102)));
         if (!run) {
+            char ip[16];
+            uint16_t resolved=0;
+            CHECK(!rd_discovery_resolve(id,1,ip,&resolved) && !strcmp(ip,"127.0.0.1") && resolved==port);
+            strcpy(previous,code);
+            SendDlgItemMessageW(panel,1120,BM_CLICK,0,0);
+            CHECK(issued(code,previous));
+            unsigned char key[16];
+            CHECK(!rd_password_key(id,previous,key));
             rd_transport_config bad;
             rd_transport_config_default(&bad);
-            unsigned char key[16];
-            CHECK(!rd_pair_parse(code,key));
-            key[0]^=1;
+            bad.bind_address="127.0.0.1";
             bad.pairing_key=key;
             bad.port=port;
             rd_transport *wrong=rd_transport_create(&bad);
             CHECK(wrong && rd_transport_start(wrong,NULL)!=0);
             rd_transport_destroy(wrong);
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1110)));
-            puts("Incorrect key rejected");
+            puts("LAN ID resolution and expired password rejection passed");
         }
-        swprintf(cmd,128,L".\\rd-client.exe --host 127.0.0.1 --port %u",port);
+        CHECK(use_profile(client_path,run==2?port:0));
+        swprintf(cmd,128,L".\\rd-client.exe --outgoing --loopback");
         CHECK(launch(&client,cmd));
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
-        CHECK(window && GetDlgItem(window,3003));
-        if (run==3) {
-            char full[128];
-            snprintf(full,sizeof(full),"127.0.0.1:%u %s",port,code);
-            CHECK(SendDlgItemMessageA(window,3001,WM_SETTEXT,0,(LPARAM)full));
-            SecureZeroMemory(full,sizeof(full));
-        } else CHECK(SendDlgItemMessageA(window,3003,WM_SETTEXT,0,(LPARAM)code));
-        SecureZeroMemory(code,sizeof(code));
+        CHECK(window && GetDlgItem(window,3001) && !GetDlgItem(window,3002));
+        wchar_t label[16];
+        rd_id_label(label,id);
+        if(run==2) {
+            CHECK(IsWindowVisible(GetDlgItem(window,3100)));
+            SendDlgItemMessageW(window,3100,BM_CLICK,0,0);
+            wchar_t selected[20]={0};
+            SendDlgItemMessageW(window,3001,WM_GETTEXT,20,(LPARAM)selected);
+            CHECK(!wcscmp(label,selected));
+        } else CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
+        if(run==1)SendDlgItemMessageW(window,3004,BM_CLICK,0,0);
         PostMessageW(window,WM_COMMAND,run==3?3007:RD_UI_BTN_CONNECT,0);
+        HWND password=prompt_for(client.dwProcessId,NULL);
+        CHECK(password && GetDlgItem(password,3003));
+        CHECK(!SendDlgItemMessageW(password,3003,WM_GETTEXTLENGTH,0,0));
+        CHECK(SendDlgItemMessageA(password,3003,WM_SETTEXT,0,(LPARAM)code));
+        strcpy(previous,code);
+        SecureZeroMemory(code,sizeof(code));
+        PostMessageW(password,WM_COMMAND,IDOK,0);
         CHECK(wait_flag(panel,1110,1));
         CHECK(!IsWindowEnabled(GetDlgItem(panel,1114)) && frame(0));
         if (!run) {
             PostMessageW(panel,WM_COMMAND,1111,0);
-            CHECK(wait_flag(panel,1111,0) && frame(0));
+            CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
             puts("First request refused, no frame");
         } else if (run==3) {
             CHECK(wait_flag(panel,1105,0));
@@ -290,8 +377,8 @@ int main(void) {
             CHECK(file_round_trip()&&frame(0));
             CHECK(chat_round_trip() && frame(0));
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
-            CHECK(wait_flag(panel,1111,0) && frame(0));
-            puts("Embedded host, invitation paste and file-only session passed without video");
+            CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
+            puts("Stable ID across restarts, embedded host and file-only session passed without video");
         } else {
             PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1114,1));
@@ -336,10 +423,14 @@ int main(void) {
                 puts("Codex bridge, screenshot, denied action and revocation passed");
             }
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
-            CHECK(wait_flag(panel,1111,0) && frame(0));
+            CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
             puts("View-only frame displayed, exchange toggled, session closed");
         }
         close_child(&client,window);
+        if(run==1||run==2) {
+            CHECK(check_book(client_path,id,previous));
+            puts("History remembers ID without the password or resolved IP");
+        }
         client=(PROCESS_INFORMATION){0};
         window=NULL;
     }
@@ -349,5 +440,7 @@ cleanup:
     close_child(&server,main_host?main_host:panel);
     if (relay.hProcess) TerminateProcess(relay.hProcess,0);
     close_child(&relay,NULL);
+    remove_profile(host_path);
+    remove_profile(client_path);
     return result;
 }

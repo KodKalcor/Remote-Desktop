@@ -35,12 +35,16 @@ static int pair(link *a) {
         link *b=links+i;
         if (b==a || b->socket==INVALID_SOCKET || b->have!=HELLO ||
             memcmp(a->hello+4,b->hello+4,8)) continue;
-        if (a->hello[3]!='C' || b->peer || b->hello[3]!='H') return -1;
+        if (a->hello[3]!='C' || b->peer || (b->hello[3]!='H' && b->hello[3]!='I')) return -1;
         a->peer=b;
         b->peer=a;
         a->updated=b->updated=GetTickCount64();
-        a->data[0]=b->data[0]='+';
-        a->end=b->end=1;
+        a->data[a->end++]='+';
+        b->data[b->end++]='+';
+        return 0;
+    }
+    if(a->hello[3]=='I') {
+        a->data[a->end++]='=';
         return 0;
     }
     return a->hello[3]=='H' ? 0 : -1;
@@ -48,6 +52,8 @@ static int pair(link *a) {
 
 static int pump(link *a,fd_set *reads,fd_set *writes) {
     ULONGLONG now=GetTickCount64();
+    if(!a->peer && a->have==HELLO && a->hello[3]=='I' && !a->end && now-a->updated>25000)
+        a->data[a->end++]='*';
     if (now-a->updated > (a->peer ? 150000 : a->have==HELLO ? 300000 : 8000)) return -1;
     if (FD_ISSET(a->socket,writes) && a->end>a->begin) {
         int n=send(a->socket,a->data+a->begin,(int)(a->end-a->begin),0);

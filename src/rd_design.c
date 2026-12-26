@@ -1,6 +1,31 @@
 #include "rd_design.h"
 #include <stdlib.h>
 #include <wchar.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+
+int rd_dark;
+void rd_read_palette(void) {
+    wchar_t path[MAX_PATH];
+    DWORD n=GetEnvironmentVariableW(L"APPDATA",path,MAX_PATH);
+    if(n && n<MAX_PATH-35) {
+        wcscat(path,L"\\RemoteDesktop\\settings.ini");
+        rd_dark=!!GetPrivateProfileIntW(L"desktop",L"dark",0,path);
+    }
+}
+static BOOL CALLBACK update_child(HWND child,LPARAM data) {
+    (void)data;
+    wchar_t cls[64];
+    GetClassNameW(child,cls,64);
+    if(!_wcsicmp(cls,L"ComboBox") || !_wcsicmp(cls,L"Edit"))
+        SetWindowTheme(child,rd_dark?L"DarkMode_Explorer":L"Explorer",NULL);
+    return TRUE;
+}
+void rd_update_palette(HWND w) {
+    DwmSetWindowAttribute(w,20,&rd_dark,sizeof(rd_dark));
+    EnumChildWindows(w,update_child,0);
+    RedrawWindow(w,NULL,NULL,RDW_ERASE|RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
 
 int rd_dpi(HWND w) {
     UINT d=GetDpiForWindow(w);
@@ -69,7 +94,7 @@ void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color) {
 void rd_logo(rd_paint *p,int x,int y) {
     rd_box(p,x+8,y,23,17,4,RGB(34,194,196),RGB(34,194,196));
     rd_box(p,x+11,y+3,17,11,2,PAPER,PAPER);
-    rd_box(p,x,y+7,24,17,4,BRAND,BRAND);
+    rd_box(p,x,y+7,24,17,4,BLUE,BLUE);
     rd_box(p,x+6,y+14,12,2,1,PAPER,PAPER);
     rd_box(p,x+11,y+10,2,10,1,PAPER,PAPER);
 }
@@ -89,6 +114,7 @@ void rd_brand_window(HWND w) {
     }
     SendMessageW(w,WM_SETICON,ICON_SMALL,(LPARAM)icon);
     SendMessageW(w,WM_SETICON,ICON_BIG,(LPARAM)icon);
+    rd_update_palette(w);
 }
 typedef struct { HFONT font; int size,weight; } field_font;
 static LRESULT CALLBACK field_handler(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR data) {
@@ -126,10 +152,11 @@ void rd_edit(HWND w,const wchar_t *hint,int limit) {
     if (hint) SendMessageW(w,EM_SETCUEBANNER,TRUE,(LPARAM)hint);
 }
 void rd_field(rd_paint *p,int id,int x,int y,int width,int height) {
-    rd_box(p,x,y,width,height,7,PAPER,GetFocus()==GetDlgItem(p->window,id)?BRAND:RGB(198,211,228));
+    rd_box(p,x,y,width,height,7,PAPER,GetFocus()==GetDlgItem(p->window,id)?BRAND:rd_dark?LINE:RGB(198,211,228));
 }
 INT_PTR rd_colors(UINT msg,WPARAM wp,LPARAM lp,COLORREF bg) {
     HDC dc=(HDC)wp;
+    if(msg==WM_CTLCOLORDLG) { SetDCBrushColor(dc,bg);return (INT_PTR)GetStockObject(DC_BRUSH); }
     if (msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX || msg==WM_CTLCOLORBTN) {
         wchar_t cls[20];
         GetClassNameW((HWND)lp,cls,20);
@@ -144,7 +171,7 @@ INT_PTR rd_colors(UINT msg,WPARAM wp,LPARAM lp,COLORREF bg) {
 typedef struct {
     enum rd_variant style;
     wchar_t icon;
-    COLORREF base;
+    int side;
     int hover,check;
 } face;
 static void paint_button(HWND w,face *f) {
@@ -158,7 +185,7 @@ static void paint_button(HWND w,face *f) {
     int focus=GetFocus()==w && !(SendMessageW(w,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS);
     int selected=f->style==RD_SELECTED;
     int tab=selected||f->style==RD_TAB;
-    COLORREF fg=INK,bg=f->base,border=bg;
+    COLORREF base=f->side?SIDE:PAPER,fg=INK,bg=base,border=bg;
     rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
     if (f->check) {
         int on=flags&BST_CHECKED, y=(p.h-17)/2;
@@ -170,17 +197,17 @@ static void paint_button(HWND w,face *f) {
     } else {
         switch (f->style) {
         case RD_PRIMARY:
-            bg=border=pressed?RGB(14,68,164):hot?RGB(17,83,197):BRAND; fg=PAPER;break;
+            bg=border=pressed?RGB(14,68,164):hot?RGB(17,83,197):BLUE; fg=RGB(255,255,255);break;
         case RD_DANGER:
-            bg=border=hot?RGB(255,215,220):RGB(255,235,237); fg=DANGER;break;
+            bg=border=rd_dark?(hot?RGB(105,50,64):RGB(73,41,57)):hot?RGB(255,215,220):RGB(255,235,237); fg=DANGER;break;
         case RD_SECONDARY:
-            bg=hot?SOFT:PAPER; border=hot?BRAND:RGB(194,209,230);fg=BRAND;break;
-        case RD_TINT: bg=border=hot?RGB(205,226,255):SOFT;fg=BRAND;break;
+            bg=hot?SOFT:PAPER; border=hot?BRAND:rd_dark?LINE:RGB(194,209,230);fg=BRAND;break;
+        case RD_TINT: bg=border=hot?(rd_dark?RGB(50,82,129):RGB(205,226,255)):SOFT;fg=BRAND;break;
         case RD_TAB: case RD_SELECTED:
             fg=selected||hot?BRAND:MUTED;break;
-        default: bg=border=hot?SOFT:f->base;fg=hot?BRAND:f->style==RD_QUIET?MUTED:INK;break;
+        default: bg=border=hot?SOFT:base;fg=hot?BRAND:f->style==RD_QUIET?MUTED:INK;break;
         }
-        if (!enabled) {fg=RGB(147,161,182);bg=border=f->style==RD_PRIMARY?LINE:f->base;}
+        if (!enabled) {fg=RGB(147,161,182);bg=border=f->style==RD_PRIMARY?LINE:base;}
         if(!tab)rd_box(&p,0,0,p.w,p.h,7,bg,border);
         if(selected) rd_box(&p,1,p.h-3,p.w-2,3,1,BRAND,BRAND);
         int sz=f->style==RD_PRIMARY?15:14,wt=tab||f->style==RD_PRIMARY?600:500;
@@ -230,7 +257,7 @@ void rd_style(HWND w,enum rd_variant style,wchar_t icon,COLORREF base) {
         if (!f || !SetWindowSubclass(w,face_handler,1,(DWORD_PTR)f)) {free(f);return;}
         f->check=(GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK)==BS_AUTOCHECKBOX;
     }
-    f->style=style;f->icon=icon;f->base=base;
+    f->style=style;f->icon=icon;f->side=base==SIDE;
     InvalidateRect(w,NULL,FALSE);
 }
 HWND rd_button(HWND w,int id,const wchar_t *title,enum rd_variant style,wchar_t icon) {

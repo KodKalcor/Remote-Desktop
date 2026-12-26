@@ -1,6 +1,9 @@
 #include "rd_session.h"
+#include "rd_identity.h"
 #include "rd_codex.h"
 #include "rd_audio.h"
+#include "rd_record.h"
+#include <vfw.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +19,25 @@ static int record(rd_input_event *event) {
 
 int main(void) {
     unsigned char key[16], parsed[16];
+    char id[10],pass[20],room_id[9];
+    wchar_t shown[16];
+    CHECK(!rd_id_parse("123 456 789",id)&&!strcmp(id,"123456789"));
+    rd_id_label(shown,id);
+    CHECK(!wcscmp(shown,L"123 456 789"));
+    rd_id_room(id,room_id);
+    CHECK(!strcmp(room_id,"075BCD15"));
+    CHECK(rd_id_parse("001234567",id)&&rd_id_parse("1234567890",id)&&rd_id_parse("127.0.0.1",id));
+    CHECK(!rd_password_new(pass)&&strlen(pass)==19&&rd_password_valid(pass));
+    CHECK(!rd_password_valid("1234")&&!rd_password_valid("AAAABBBBCCCCDDDDZ"));
+    CHECK(!rd_password_key("123456789","ABCD-EFGH-2345-6789",key));
+    CHECK(!rd_password_key("123 456 789","abcdefgh23456789",parsed)&&!memcmp(key,parsed,16));
+    CHECK(!rd_password_key("123456788","abcdefgh23456789",parsed)&&memcmp(key,parsed,16));
+    rd_network net;
+    CHECK(!rd_network_parse("",&net)&&!*net.relay);
+    CHECK(!rd_network_parse("example.test",&net)&&net.port==21118);
+    CHECK(!rd_network_parse("example.test:31001",&net)&&net.port==31001);
+    CHECK(rd_network_parse("server:70000",&net)&&rd_network_parse("https://server",&net));
+    puts("Device ID, password and relay settings verified");
     char code[RD_CODE_SIZE];
     CHECK(!rd_pair_new(key,code));
     CHECK(!rd_pair_parse(code,parsed) && !memcmp(key,parsed,16));
@@ -55,6 +77,34 @@ int main(void) {
     rd_frame_info info;
     CHECK(!rd_frame_encode(&enc,pixels,63,47,80,74,5000000000ULL,&n));
     CHECK(n<sizeof(pixels) && !rd_frame_decode(&dec,enc.pixels,n,&info));
+    wchar_t tmp[MAX_PATH],avi[MAX_PATH];
+    DWORD len=GetTempPathW(MAX_PATH,tmp);
+    CHECK(len && len<MAX_PATH-50);
+    swprintf(avi,MAX_PATH,L"%lsrd-%lu-%llu.avi",tmp,GetCurrentProcessId(),GetTickCount64());
+    rd_record *rec=rd_record_create(avi,63,47,1000);
+    CHECK(rec);
+    const uint8_t *jpeg=enc.pixels+RD_FRAME_WIRE_HEADER_SIZE;
+    size_t bytes=n-RD_FRAME_WIRE_HEADER_SIZE;
+    CHECK(!rd_record_write(rec,jpeg,bytes,63,47,1000));
+    CHECK(!rd_record_tick(rec,1199) && !rd_record_tick(rec,1201));
+    CHECK(rd_record_write(rec,jpeg,bytes,64,47,1202)<0);
+    CHECK(!rd_record_finish(&rec) && !rec);
+    CHECK(!rd_record_create(avi,63,47,1000));
+    AVIFileInit();
+    PAVIFILE file=NULL;
+    PAVISTREAM stream=NULL;
+    CHECK(!AVIFileOpenW(&file,avi,OF_READ,NULL));
+    CHECK(!AVIFileGetStream(file,&stream,streamtypeVIDEO,0));
+    CHECK(AVIStreamLength(stream)==3);
+    uint8_t sample[16384];
+    LONG read=0;
+    CHECK(!AVIStreamRead(stream,2,1,sample,sizeof(sample),&read,NULL));
+    CHECK((size_t)read==bytes && !memcmp(jpeg,sample,bytes));
+    AVIStreamRelease(stream);
+    AVIFileRelease(file);
+    AVIFileExit();
+    CHECK(DeleteFileW(avi));
+    puts("Recorded AVI frames verified");
     CHECK(info.width==63 && info.height==47 && info.frame_number==74 && info.timestamp_us==5000000000ULL);
     CHECK(dec.pixels[0]>=109 && dec.pixels[0]<=113);
     CHECK(rd_frame_decode(&dec,enc.pixels,n-1,&info));

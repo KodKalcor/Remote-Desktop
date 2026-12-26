@@ -2,6 +2,7 @@
 #define UNICODE
 #endif
 #include "rd_window.h"
+#include "rd_identity.h"
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -13,11 +14,21 @@ static HWND part(rd_ui *u,int id) { return GetDlgItem(u->hwnd,id); }
 static void visible(rd_ui *u,int id,int yes) {
     ShowWindow(part(u,id),yes?SW_SHOWNA:SW_HIDE);
 }
-static HWND input(rd_ui *u,int id,const wchar_t *label,const wchar_t *hint,int limit,DWORD style) {
+static LRESULT CALLBACK id_field(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR data) {
+    (void)data;
+    if(m==WM_PASTE) {
+        /* Never put the password portion of a full invitation in the ID field. */
+        PostMessageW(GetParent(h),WM_COMMAND,H_PASTE,0);
+        return 0;
+    }
+    if(m==WM_NCDESTROY)RemoveWindowSubclass(h,id_field,id);
+    return DefSubclassProc(h,m,a,b);
+}
+static HWND input(rd_ui *u,int id,const wchar_t *hint,int limit,DWORD style) {
     HWND h=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL|style,
         0,0,1,1,u->hwnd,(HMENU)(INT_PTR)id,u->hinstance,NULL);
     rd_edit(h,hint,limit);
-    (void)label;
+    if(id==H_ADDRESS)SetWindowSubclass(h,id_field,1,0);
     return h;
 }
 static void notify(rd_ui *u,const wchar_t *s) {
@@ -34,18 +45,16 @@ void rd_home_init(rd_ui *u) {
     if(u->share) SetWindowLongPtrW(u->share,GWLP_ID,H_HOST);
     rd_button(w,H_NEW,L"Новое окно",RD_QUIET,0xe710);
     rd_button(w,RD_UI_BTN_SETTINGS,L"Настройки",RD_PLAIN,0xe713);
-    input(u,H_ADDRESS,L"Адрес",L"IP или имя компьютера",365,0);
-    input(u,H_PORT,L"Порт",NULL,5,ES_NUMBER);
-    input(u,H_CODE,L"Одноразовый код",L"Введите код",63,ES_PASSWORD);
-    rd_button(w,H_EYE,L"",RD_QUIET,0xe890);
-    rd_button(w,H_PASTE,L"Вставить приглашение",RD_QUIET,0xe77f);
-    HWND remember=CreateWindowExW(0,L"BUTTON",L"Запомнить адрес",WS_CHILD|WS_TABSTOP|WS_VISIBLE|BS_AUTOCHECKBOX,
+    input(u,H_ADDRESS,L"Введите ID",25,0);
+    rd_textfont(part(u,H_ADDRESS),21,500);
+    rd_button(w,H_PASTE,L"Вставить",RD_QUIET,0xe77f);
+    HWND remember=CreateWindowExW(0,L"BUTTON",L"Запомнить ID",WS_CHILD|WS_TABSTOP|WS_VISIBLE|BS_AUTOCHECKBOX,
         0,0,0,0,w,(HMENU)H_REMEMBER,u->hinstance,NULL);
     rd_style(remember,RD_PLAIN,0,PAPER);
-    rd_button(w,H_FILES,L"Файлы",RD_SECONDARY,0xe8b7);
+    rd_button(w,H_FILES,L"Передача файлов",RD_SECONDARY,0xe8b7);
     rd_button(w,RD_UI_BTN_CONNECT,L"Подключиться",RD_PRIMARY,0xe72a);
     create_tabs(u);
-    input(u,H_FILTER,L"Поиск",L"Поиск",80,0);
+    input(u,H_FILTER,L"Поиск",80,0);
     rd_textfont(part(u,H_FILTER),14,400);
     rd_button(w,H_ADD,L"Добавить",RD_SECONDARY,0xe710);
     rd_button(w,H_BACK,L"",RD_QUIET,0xe76b);
@@ -54,59 +63,91 @@ void rd_home_init(rd_ui *u) {
         rd_button(w,H_ITEM+i,L"",RD_PLAIN,0xe7f4);
         rd_button(w,H_MORE+i,L"",RD_QUIET,0xe712);
     }
-    SendMessageW(part(u,H_CODE),EM_SETPASSWORDCHAR,0x2022,0);
-    rd_home_prefill(u,NULL,21117);
+    rd_home_prefill(u,NULL,0);
 }
-void rd_home_prefill(rd_ui *u,const char *address,uint16_t port) {
-    u->editing=1;
-    SetDlgItemTextA(u->hwnd,H_ADDRESS,address?address:"");
-    SetDlgItemInt(u->hwnd,H_PORT,port?port:21117,FALSE);
-    SetDlgItemTextW(u->hwnd,H_CODE,L"");
-    u->editing=0;
-    SetFocus(part(u,address&&*address?H_CODE:H_ADDRESS));
+void rd_home_prefill(rd_ui *u,const char *address,uint16_t unused) {
+    (void)unused;
+    char id[10];
+    wchar_t label[16]=L"";
+    if(address&&!rd_id_parse(address,id))rd_id_label(label,id);
+    SetDlgItemTextW(u->hwnd,H_ADDRESS,label);
+    SetFocus(part(u,H_ADDRESS));
 }
 static int read_address(rd_ui *u,rd_connection_info *out) {
-    char value[370],port[10];
+    char value[64];
     GetDlgItemTextA(u->hwnd,H_ADDRESS,value,sizeof(value));
-    GetDlgItemTextA(u->hwnd,H_PORT,port,sizeof(port));
-    if(!value[0] || strlen(value)>=sizeof(out->host) || strpbrk(value," \t:\r\n/\\")) {
-        notify(u,L"Введите IPv4-адрес или имя удалённого компьютера.");
+    if(rd_id_parse(value,out->id)) {
+        notify(u,L"Введите девятизначный ID удалённого компьютера.");
         SetFocus(part(u,H_ADDRESS));return 0;
     }
-    if(rd_pair_port(port,&out->port)) {
-        notify(u,L"Укажите номер порта от 1 до 65535.");
-        SetFocus(part(u,H_PORT));return 0;
+    if(rd_share_is_self(out->id)) {
+        notify(u,L"Это ваш ID. Введите ID другого компьютера.");
+        return 0;
     }
-    strcpy(out->host,value);
-    snprintf(out->id,sizeof(out->id),"%.55s:%u",out->host,out->port);
-    snprintf(out->name,sizeof(out->name),"%.108s:%u",out->host,out->port);
+    strcpy(out->host,out->id);
+    strcpy(out->name,out->id);
     return 1;
 }
-static int parse_paste(rd_ui *u,char *s) {
-    char *space=strpbrk(s," \r\n\t");
-    if (space) {
-        *space++=0;
-        space+=strspn(space," \r\n\t");
-        space[strcspn(space,"\r\n")]=0;
+static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
+    INT_PTR color=rd_colors(m,a,b,PAPER);
+    if(color)return color;
+    if(m==WM_INITDIALOG) {
+        rd_connection_info *c=(rd_connection_info*)b;
+        SetWindowLongPtrW(w,GWLP_USERDATA,b);
+        rd_brand_window(w);
+        wchar_t label[16],title[50];
+        rd_id_label(label,c->id);
+        swprintf(title,50,L"ID   %ls",label);
+        SetDlgItemTextW(w,1500,title);
+        rd_textfont(GetDlgItem(w,1500),20,600);
+        rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
+        rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
+        rd_style(GetDlgItem(w,H_EYE),RD_PLAIN,0,PAPER);
+        rd_textfont(GetDlgItem(w,H_CODE),17,500);
+        SendDlgItemMessageW(w,H_CODE,EM_SETLIMITTEXT,63,0);
+        SetDlgItemTextA(w,H_CODE,c->code);
+        SetFocus(GetDlgItem(w,H_CODE));
+        return FALSE;
     }
-    char *colon=strchr(s,':');
-    if (!colon) return 0;
-    *colon++=0;
-    uint16_t port;
-    if (!*s || strlen(s)>253 || strpbrk(s," /\\") || rd_pair_port(colon,&port)) return 0;
-    unsigned char key[16];
-    char room[9];
-    if(space && (strlen(space)>63 || rd_invitation_parse(space,room,key))) {
-        SecureZeroMemory(key,sizeof(key)); return 0;
+    if(m==WM_CLOSE || (m==WM_COMMAND && LOWORD(a)==IDCANCEL)) {
+        EndDialog(w,IDCANCEL);return TRUE;
     }
-    SecureZeroMemory(key,sizeof(key));
-    rd_home_prefill(u,s,port);
-    if(space) SetDlgItemTextA(u->hwnd,H_CODE,space);
-    notify(u,space?L"Приглашение вставлено. Проверьте адрес перед подключением.":L"Введите одноразовый код.");
-    return 1;
+    if(m==WM_COMMAND && LOWORD(a)==H_EYE) {
+        SendDlgItemMessageW(w,H_CODE,EM_SETPASSWORDCHAR,IsDlgButtonChecked(w,H_EYE)?0:0x2022,0);
+        InvalidateRect(GetDlgItem(w,H_CODE),NULL,TRUE);
+        return TRUE;
+    }
+    if(m==WM_COMMAND && LOWORD(a)==IDOK) {
+        rd_connection_info *c=(rd_connection_info*)GetWindowLongPtrW(w,GWLP_USERDATA);
+        GetDlgItemTextA(w,H_CODE,c->code,sizeof(c->code));
+        if(!rd_password_valid(c->code)) {
+            SetDlgItemTextW(w,1501,L"Проверьте пароль. Он состоит из 16 символов.");
+            SetFocus(GetDlgItem(w,H_CODE));
+            return TRUE;
+        }
+        SetDlgItemTextW(w,H_CODE,L"");
+        SendDlgItemMessageW(w,H_CODE,EM_EMPTYUNDOBUFFER,0,0);
+        EndDialog(w,IDOK);
+        return TRUE;
+    }
+    return FALSE;
+}
+static void connect_to(rd_ui *u,int files,const char *password) {
+    if (u->sharing || !u->callbacks.on_connect) return;
+    rd_connection_info info={0};
+    if (!read_address(u,&info)) return;
+    if(password && strlen(password)<sizeof(info.code))strcpy(info.code,password);
+    int ok=DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&info)==IDOK;
+    if(ok && !u->sharing) {
+        info.remember=IsDlgButtonChecked(u->hwnd,H_REMEMBER)==BST_CHECKED;
+        u->files_only=info.files_only=files;
+        rd_id_label(u->target,info.id);
+        u->callbacks.on_connect(info.id,0,&info,u->callbacks.user_data);
+    }
+    SecureZeroMemory(info.code,sizeof(info.code));
 }
 static void paste(rd_ui *u) {
-    char buf[370]={0};
+    char buf[128]={0};
     if(OpenClipboard(u->hwnd)) {
         HANDLE mem=GetClipboardData(CF_UNICODETEXT);
         const wchar_t *s=mem?GlobalLock(mem):NULL;
@@ -117,43 +158,34 @@ static void paste(rd_ui *u) {
         }
         CloseClipboard();
     }
-    if(!parse_paste(u,buf)) notify(u,L"Скопируйте приглашение целиком на удалённом ПК.");
-    SecureZeroMemory(buf,sizeof(buf));
-}
-static void connect_to(rd_ui *u,int files) {
-    if (u->sharing || !u->callbacks.on_connect) return;
-    rd_connection_info info={0};
-    if (!read_address(u,&info)) return;
-    unsigned char key[16];char room[9];
-    GetDlgItemTextA(u->hwnd,H_CODE,info.code,sizeof(info.code));
-    int bad=rd_invitation_parse(info.code,room,key);
-    SecureZeroMemory(key,sizeof(key));
-    if(bad) {
-        notify(u,L"Проверьте одноразовый код с удалённого компьютера.");
-        SetFocus(part(u,H_CODE));
-    } else {
-        info.remember=IsDlgButtonChecked(u->hwnd,H_REMEMBER)==BST_CHECKED;
-        u->files_only=info.files_only=files;
-        swprintf(u->target,270,L"%hs:%u",info.host,info.port);
-        SetDlgItemTextW(u->hwnd,H_CODE,L"");
-        SendMessageW(part(u,H_CODE),EM_EMPTYUNDOBUFFER,0,0);
-        SendMessageW(part(u,H_ADDRESS),EM_EMPTYUNDOBUFFER,0,0);
-        if(u->show_code) rd_home_command(u,H_EYE,0);
-        u->callbacks.on_connect(info.host,info.port,&info,u->callbacks.user_data);
+    char id[10];
+    char *password=strpbrk(buf,"/\r\n");
+    if (password) {
+        *password++=0;
+        password+=strspn(password," \t\r\n");
+        password[strcspn(password,"\r\n")]=0;
     }
-    SecureZeroMemory(info.code,sizeof(info.code));
+    if(rd_id_parse(buf,id) || (password&&*password&&!rd_password_valid(password)))
+        notify(u,L"Скопируйте ID или приглашение с удалённого компьютера.");
+    else {
+        rd_home_prefill(u,id,0);
+        if(password&&*password)connect_to(u,0,password);
+    }
+    SecureZeroMemory(buf,sizeof(buf));
 }
 
 static int match(rd_ui *u,const rd_connection_info *c,const wchar_t *needle) {
+    char valid[10];
+    if(c->port||rd_id_parse(c->id,valid))return 0;
     if ((u->tab==0 && !c->last_connected) || (u->tab==1 && !c->favorite)) return 0;
     if(!*needle) return 1;
     wchar_t text[416]={0},name[129]={0};
     MultiByteToWideChar(CP_UTF8,0,c->name,-1,name,129);
-    swprintf(text,416,L"%ls %hs:%u",name,c->host,c->port);
+    swprintf(text,416,L"%ls %hs",name,c->id);
     return FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,FIND_FROMSTART|NORM_IGNORECASE,text,-1,needle,-1,NULL,NULL,NULL,0)>=0;
 }
 static int right_width(int w) {return w-LEFT-32;}
-static int list_top(int h) {return h<645?426:451;}
+static int list_top(int h) {return h<645?365:393;}
 static void paint_list(rd_ui *u,rd_paint *p) {
     int w=right_width(p->w),y=list_top(p->h),height=p->h-y-34;
     if(!u->config.show_connection_bar) return;
@@ -166,7 +198,7 @@ static void paint_list(rd_ui *u,rd_paint *p) {
         return;
     }
     const wchar_t *title[]={L"Здесь появятся недавние подключения",L"В избранном пока нет компьютеров",L"Адресная книга пуста"};
-    const wchar_t *desc[]={L"При подключении выберите «Запомнить адрес».",L"Добавьте компьютер в избранное через меню адреса.",L"Введите адрес и порт выше и нажмите «Добавить»."};
+    const wchar_t *desc[]={L"При подключении выберите «Запомнить ID».",L"Добавьте компьютер в избранное через меню компьютера.",L"Введите ID выше и нажмите «Добавить»."};
     int mid=y+height/2;
     if (height>=129) {
         int x=LEFT+w/2;
@@ -175,7 +207,7 @@ static void paint_list(rd_ui *u,rd_paint *p) {
         mid+=27;
     }
     rd_label(p,LEFT,mid-24,w,23,u->searching?L"Компьютер не найден":title[u->tab],15,600,MUTED,DT_CENTER);
-    if(height>=59)rd_label(p,LEFT,mid+1,w,21,u->searching?L"Попробуйте другое имя или адрес.":desc[u->tab],13,400,MUTED,DT_CENTER);
+    if(height>=59)rd_label(p,LEFT,mid+1,w,21,u->searching?L"Попробуйте другое имя или ID.":desc[u->tab],13,400,MUTED,DT_CENTER);
 }
 void rd_home_paint(rd_ui *u,rd_paint *p) {
     int w=right_width(p->w),x=LEFT,small=p->h<645,off=small?-19:0;
@@ -183,14 +215,10 @@ void rd_home_paint(rd_ui *u,rd_paint *p) {
     rd_logo(p,21,15);
     rd_label(p,64,0,245,54,L"Remote Desktop",18,600,INK,0);
     rd_box(p,0,55,p->w,1,0,LINE,LINE);
-    rd_label(p,x,TOP+19+off/2,w,34,L"Удалённый компьютер",23,600,INK,0);
-    rd_label(p,x,TOP+64+off,w-104,20,L"Адрес компьютера",14,600,MUTED,0);
-    rd_label(p,x+w-90,TOP+64+off,90,20,L"Порт",14,600,MUTED,0);
-    rd_field(p,H_ADDRESS,x,TOP+91+off,w-102,43);
-    rd_glyph(p,x+14,TOP+104+off,17,0xe7f4,MUTED);
-    rd_field(p,H_PORT,x+w-90,TOP+91+off,90,43);
-    rd_label(p,x,TOP+149+off,w-200,22,L"Одноразовый код",14,600,MUTED,0);
-    rd_field(p,H_CODE,x,TOP+177+off,w,43);
+    rd_label(p,x,TOP+22+off/2,w,34,L"Управление удалённым компьютером",22,600,INK,0);
+    rd_field(p,H_ADDRESS,x,TOP+78+off,w,57);
+    rd_glyph(p,x+17,TOP+96+off,21,0xe7f4,MUTED);
+    rd_box(p,x+w-127,TOP+92+off,1,29,0,LINE,LINE);
     paint_list(u,p);
 }
 
@@ -221,8 +249,8 @@ static void position_rows(rd_ui *u,int w,int h) {
         u->visible[j]=i;
         wchar_t label[450],name[129]={0},host[280];
         MultiByteToWideChar(CP_UTF8,0,c->name,-1,name,129);
-        swprintf(host,280,L"%hs:%u",c->host,c->port);
-        if(!*name || !wcscmp(host,name)) wcscpy(label,host);
+        rd_id_label(host,c->id);
+        if(!*name || !strcmp(c->name,c->id)) wcscpy(label,host);
         else swprintf(label,450,L"%ls     ·     %ls",name,host);
         SetDlgItemTextW(win,H_ITEM+j,label);
         rd_style(part(u,H_ITEM+j),RD_PLAIN,c->favorite?0xe735:0xe7f4,PAPER);
@@ -237,7 +265,7 @@ static void position_rows(rd_ui *u,int w,int h) {
 void rd_home_layout(rd_ui *u,int w,int h) {
     HWND win=u->hwnd;
     int on=u->state==RD_UI_STATE_DISCONNECTED||u->state==RD_UI_STATE_ERROR;
-    for(int id=H_ADDRESS;id<H_LAST;id++)visible(u,id,on);
+    for(int id=H_ADDRESS;id<H_LAST;id++)if(part(u,id))visible(u,id,on);
     visible(u,RD_UI_BTN_CONNECT,on);
     ShowWindow(u->share,on?SW_SHOWNA:SW_HIDE);
     if(!on) {
@@ -248,14 +276,11 @@ void rd_home_layout(rd_ui *u,int w,int h) {
     rd_place(win,H_HOST,0,TOP,RD_SHARE_WIDTH,h-TOP-32);
     rd_place(win,H_NEW,w-287,10,135,35);
     rd_place(win,RD_UI_BTN_SETTINGS,w-146,10,127,35);
-    rd_place(win,H_ADDRESS,x+42,d+101,width-156,25);
-    rd_place(win,H_PORT,x+width-78,d+101,66,25);
-    rd_place(win,H_PASTE,x+width-197,d+143,197,31);
-    rd_place(win,H_CODE,x+13,d+187,width-63,25);
-    rd_place(win,H_EYE,x+width-39,d+182,34,32);
-    rd_place(win,H_REMEMBER,x,d+239,157,30);
-    rd_place(win,H_FILES,x+width-276,d+234,100,40);
-    rd_place(win,RD_UI_BTN_CONNECT,x+width-165,d+234,165,40);
+    rd_place(win,H_ADDRESS,x+54,d+92,width-193,31);
+    rd_place(win,H_PASTE,x+width-117,d+89,108,35);
+    rd_place(win,H_REMEMBER,x,d+165,145,30);
+    rd_place(win,H_FILES,x+width-353,d+159,177,41);
+    rd_place(win,RD_UI_BTN_CONNECT,x+width-165,d+159,165,41);
     rd_place(win,H_RECENT,x,y-102,112,50);
     rd_place(win,H_STARS,x+125,y-102,122,50);
     rd_place(win,H_BOOK,x+258,y-102,155,50);
@@ -276,7 +301,7 @@ void rd_home_refresh(rd_ui *u) {
 static void new_window(rd_ui *u) {
     wchar_t path[MAX_PATH];
     DWORD n=GetModuleFileNameW(NULL,path,MAX_PATH);
-    if(!n || n>=MAX_PATH || (INT_PTR)ShellExecuteW(u->hwnd,L"open",path,NULL,NULL,SW_SHOWNORMAL)<=32)
+    if(!n || n>=MAX_PATH || (INT_PTR)ShellExecuteW(u->hwnd,L"open",path,L"--outgoing",NULL,SW_SHOWNORMAL)<=32)
         notify(u,L"Не удалось открыть второе окно.");
 }
 static void rename_entry(rd_ui *u,rd_connection_info *c) {
@@ -291,7 +316,7 @@ static void entry_menu(rd_ui *u,int index,int button) {
     HMENU menu=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,1,c->favorite?L"Убрать из избранного":L"В избранное");
     AppendMenuW(menu,MF_STRING,2,L"Переименовать");
-    AppendMenuW(menu,MF_STRING,3,L"Скопировать адрес");
+    AppendMenuW(menu,MF_STRING,3,L"Скопировать ID");
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
     AppendMenuW(menu,MF_STRING,4,L"Удалить из адресной книги");
     RECT rect;
@@ -302,10 +327,10 @@ static void entry_menu(rd_ui *u,int index,int button) {
     if(id==2)rename_entry(u,c);
     if(id==3) {
         wchar_t text[280];
-        swprintf(text,280,L"%hs:%u",c->host,c->port);
-        notify(u,rd_clip_set(u->hwnd,text)?L"Не удалось скопировать адрес.":L"Адрес скопирован");
+        rd_id_label(text,c->id);
+        notify(u,rd_clip_set(u->hwnd,text)?L"Не удалось скопировать ID.":L"ID скопирован");
     }
-    if(id==4 && MessageBoxW(u->hwnd,L"Удалить сохранённый адрес этого компьютера?",L"Адресная книга",
+    if(id==4 && MessageBoxW(u->hwnd,L"Удалить компьютер из адресной книги?",L"Адресная книга",
             MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES)rd_ui_remove_connection(u,c->id);
     rd_home_refresh(u);
 }
@@ -313,21 +338,10 @@ int rd_home_command(rd_ui *u,int id,int event) {
     HWND w=u->hwnd;
     if(u->state!=RD_UI_STATE_DISCONNECTED && u->state!=RD_UI_STATE_ERROR) return 0;
     if(id==H_NEW) new_window(u);
-    else if(id==H_ADDRESS && event==EN_CHANGE && !u->editing) {
-        char buf[370]={0};
-        GetDlgItemTextA(w,id,buf,sizeof(buf));
-        if(strchr(buf,':')&&strpbrk(buf," \t\r\n"))parse_paste(u,buf);
-        SecureZeroMemory(buf,sizeof(buf));
-    } else if(id==H_FILTER && event==EN_CHANGE) {
+    else if(id==H_FILTER && event==EN_CHANGE) {
         u->page=0;rd_home_refresh(u);
-    } else if(id==H_EYE) {
-        u->show_code=!u->show_code;
-        SendMessageW(part(u,H_CODE),EM_SETPASSWORDCHAR,u->show_code?0:0x2022,0);
-        rd_style(part(u,H_EYE),RD_QUIET,u->show_code?0xed1a:0xe890,PAPER);
-        InvalidateRect(part(u,H_CODE),NULL,TRUE);
-        SetFocus(part(u,H_CODE));
     } else if(id==H_PASTE) paste(u);
-    else if(id==H_FILES || id==RD_UI_BTN_CONNECT) connect_to(u,id==H_FILES);
+    else if(id==H_FILES || id==RD_UI_BTN_CONNECT) connect_to(u,id==H_FILES,NULL);
     else if(id>=H_RECENT && id<=H_BOOK) {
         u->tab=id-H_RECENT;
         u->page=0;
@@ -339,7 +353,7 @@ int rd_home_command(rd_ui *u,int id,int event) {
         rd_connection_info *c=u->connections+u->visible[id-H_ITEM];
         rd_home_prefill(u,c->host,c->port);
         CheckDlgButton(w,H_REMEMBER,BST_CHECKED);
-        notify(u,L"Адрес выбран. Введите новый код.");
+        notify(u,L"ID выбран. Нажмите «Подключиться».");
     } else if(id>=H_MORE && id<H_MORE+u->visible_count) entry_menu(u,u->visible[id-H_MORE],id);
     else if(id==H_ADD) {
         rd_connection_info c={0};
@@ -348,12 +362,12 @@ int rd_home_command(rd_ui *u,int id,int event) {
         c.favorite=u->tab==1;
         for(int i=0;i<u->connection_count;i++) {
             if(!_stricmp(u->connections[i].host,c.host)&&u->connections[i].port==c.port){
-                notify(u,L"Этот адрес уже есть в адресной книге.");return 1;
+                notify(u,L"Этот ID уже есть в адресной книге.");return 1;
             }
         }
-        if(rd_ui_add_connection(u,&c))notify(u,L"Не удалось добавить адрес.");
+        if(rd_ui_add_connection(u,&c))notify(u,L"Не удалось добавить компьютер.");
         else {
-            notify(u,L"Адрес добавлен в адресную книгу.");
+            notify(u,L"Компьютер добавлен в адресную книгу.");
             rd_home_command(u,c.favorite?H_STARS:H_BOOK,0);
         }
     } else return 0;

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define DEFAULT_PORT 21117
+#define DEFAULT_PORT 0   /* An available TCP port is advertised by ID. */
 #define SERVICE_NAME "RemoteDesktopHost"
 
 static int preview_loop(void) {

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- Persistent nine-digit device IDs, temporary passwords, LAN discovery and ID registration on a self-hosted relay.
+- Integrated Windows home page, searchable address book, favorites, dark theme and display presets.
+- File-only sessions, in-session chat, native zoom, snapshots, local AVI recording and monitor switching.
+- Isolated Windows integration tests with separate device profiles and a synthetic video source.
+
+### Changed
+- The connection form asks for an ID and then a password. Both endpoints and the relay should use this version.
+- The address book keeps only the ID and local metadata for new entries. Older IP-based entries are hidden.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

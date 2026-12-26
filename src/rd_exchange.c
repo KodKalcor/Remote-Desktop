@@ -12,7 +12,6 @@ typedef struct prompt {
 } prompt;
 
 static INT_PTR CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if(msg==WM_CTLCOLORDLG)return (INT_PTR)GetStockObject(WHITE_BRUSH);
     INT_PTR color=rd_colors(msg,w,l,PAPER);
     if(color)return color;
     if (msg == WM_INITDIALOG) {

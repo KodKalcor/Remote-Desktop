@@ -687,12 +687,20 @@ static rd_socket_t relay_connect(const rd_transport_config *cfg, char role) {
     rd_socket_t sock;
     if (!cfg->pairing_key || !cfg->bind_address || strlen(cfg->relay_room)!=8 ||
         socket_connect(cfg->bind_address,cfg->port,&sock)) return RD_SOCKET_INVALID;
-    char hello[12]={'R','D','2',role};
+    int registering=role=='H' && cfg->register_id;
+    char hello[12]={'R','D','2',registering?'I':role};
     memcpy(hello+4,cfg->relay_room,8);
     rd_connection raw={.socket=sock};
     if (connection_send_all(&raw,hello,sizeof(hello))) {
         socket_close(sock);
         return RD_SOCKET_INVALID;
+    }
+    if(registering) {
+        char status=0;
+        if(socket_wait_ready(sock,0,5000)<=0 || recv(sock,&status,1,0)!=1 || status!='=') {
+            socket_close(sock);
+            return RD_SOCKET_INVALID;
+        }
     }
     return sock;
 }
@@ -747,168 +755,190 @@ void rd_server_stop(rd_server *server) {
     if (server) server->running = 0;
 }
 
-int rd_server_run(rd_server *server) {
-    if (!server) return -1;
-    server->running = 1;
+static int server_step(rd_server *server,long wait_us) {
+    fd_set read_fds, write_fds;
+    FD_ZERO(&read_fds);
+    FD_ZERO(&write_fds);
 
-    while (server->running) {
-        fd_set read_fds, write_fds;
-        FD_ZERO(&read_fds);
-        FD_ZERO(&write_fds);
+    rd_socket_t max_fd = 0;
+    if (server->listen_socket!=RD_SOCKET_INVALID) {
+        FD_SET(server->listen_socket, &read_fds);
+        max_fd = server->listen_socket;
+    } else if (!server->connection_count) return -1;
 
-        rd_socket_t max_fd = 0;
-        if (server->listen_socket!=RD_SOCKET_INVALID) {
-            FD_SET(server->listen_socket, &read_fds);
-            max_fd = server->listen_socket;
-        } else if (!server->connection_count) break;
-
-        /* Add client sockets */
-        for (size_t i = 0; i < server->connection_count; i++) {
-            rd_connection *conn = server->connections[i];
-            if (conn->socket != RD_SOCKET_INVALID) {
-                FD_SET(conn->socket, &read_fds);
-                if (conn->head) FD_SET(conn->socket, &write_fds);
-                if (conn->socket > max_fd) max_fd = conn->socket;
-            }
-        }
-
-        struct timeval tv = {0, 10000}; /* 10ms timeout */
-        int activity = select((int)max_fd + 1, &read_fds, &write_fds, NULL, &tv);
-        if (activity < 0) {
-#ifdef _WIN32
-            if (WSAGetLastError() == WSAEINTR) continue;
-#else
-            if (errno == EINTR) continue;
-#endif
-            break;
-        }
-
-        /* Accept new connections */
-        if (server->listen_socket!=RD_SOCKET_INVALID && FD_ISSET(server->listen_socket, &read_fds)) {
-            rd_socket_t client_sock;
-            for (int n=0;n<8;++n) {
-                if (server->config.relay_room) {
-                    if (n) break;
-                    if (relay_ack(server->listen_socket)) return -1;
-                    client_sock=server->listen_socket;
-                    server->listen_socket=RD_SOCKET_INVALID;
-                } else if (socket_accept(server->listen_socket,&client_sock)) break;
-                if (server->connection_count >= server->max_connections) {
-                    socket_close(client_sock);
-                    continue;
-                }
-                socket_set_nonblocking(client_sock);
-
-                rd_tls_ctx *tls = NULL;
-                int tls_ok = 1;
-                if (server->config.use_tls) {
-                    tls = calloc(1, sizeof(rd_tls_ctx));
-                    if (!tls) {
-                        tls_ok = 0;
-                    } else if (tls_init_server(tls, &server->config) != 0) {
-                        tls_free(tls);
-                        free(tls);
-                        tls = NULL;
-                        tls_ok = 0;
-                    }
-                }
-
-                if (!tls_ok) {
-                    socket_close(client_sock);
-                    continue;
-                }
-
-                rd_connection *conn = connection_create(client_sock, tls);
-                if (!conn) {
-                    socket_close(client_sock);
-                    if (tls) {
-                        tls_free(tls);
-                        free(tls);
-                    }
-                    continue;
-                }
-
-                conn->user_data = server->config.user_data;
-                conn->on_message = server->config.on_message;
-                conn->callback_user_data = server->config.user_data;
-
-                if (server->connection_count >= server->max_connections) {
-                    connection_destroy(conn);
-                    continue;
-                }
-
-                size_t idx = server->connection_count++;
-                server->connections[idx] = conn;
-                rd_connection *stored = conn;
-
-                if (!tls) {
-                    /* Plaintext connections are immediately usable */
-                    rd_connection_send(stored, RD_MSG_HELLO, NULL, 0);
-                    if (server->config.on_connect) {
-                        server->config.on_connect(stored, server->config.user_data);
-                    }
-                }
-            }
-        }
-
-        /* Process existing connections */
-        for (size_t i = 0; i < server->connection_count; ) {
-            rd_connection *conn = server->connections[i];
-            if (conn->socket == RD_SOCKET_INVALID) {
-                i++;
-                continue;
-            }
-
-            int disconnected = conn->state == RD_CONN_DISCONNECTED || conn->state == RD_CONN_ERROR;
-            if (!disconnected && conn->head && FD_ISSET(conn->socket,&write_fds) &&
-                flush_output(conn)<0) disconnected=1;
-
-            /* Handle handshake */
-            if (conn->state == RD_CONN_HANDSHAKE) {
-                int ret = GetTickCount64() - conn->accepted_ms >= 8000 ? -1 : connection_do_handshake(conn);
-                if (ret < 0) {
-                    disconnected = 1;
-                } else if (ret == 0) {
-                    /* Handshake complete: send HELLO and announce connection */
-                    conn->state = RD_CONN_CONNECTED;
-                    rd_connection_send(conn, RD_MSG_HELLO, NULL, 0);
-                    if (server->config.on_connect) {
-                        server->config.on_connect(conn, server->config.user_data);
-                    }
-                }
-            }
-
-            /* Process messages */
-            if (!disconnected && conn->state == RD_CONN_CONNECTED &&
-                (FD_ISSET(conn->socket, &read_fds) || (conn->tls && tls_pending(conn->tls)))) {
-                int ret = connection_process_messages(conn);
-                if (ret < 0) {
-                    disconnected = 1;
-                }
-            }
-
-            if (disconnected) {
-                if (server->config.on_disconnect) {
-                    server->config.on_disconnect(conn, server->config.user_data);
-                }
-                connection_destroy(conn);
-                /* Remove from array */
-                if (i < server->connection_count - 1) {
-                    server->connections[i] = server->connections[server->connection_count - 1];
-                }
-                server->connection_count--;
-            } else {
-                i++;
-            }
-        }
-
-        /* Periodic housekeeping / streaming work, on the transport thread. */
-        if (server->running && server->config.on_tick) {
-            server->config.on_tick(server->config.user_data);
+    /* Add client sockets */
+    for (size_t i = 0; i < server->connection_count; i++) {
+        rd_connection *conn = server->connections[i];
+        if (conn->socket != RD_SOCKET_INVALID) {
+            FD_SET(conn->socket, &read_fds);
+            if (conn->head) FD_SET(conn->socket, &write_fds);
+            if (conn->socket > max_fd) max_fd = conn->socket;
         }
     }
 
+    struct timeval tv = {0, wait_us};
+    int activity = select((int)max_fd + 1, &read_fds, &write_fds, NULL, &tv);
+    if (activity < 0) {
+#ifdef _WIN32
+        if (WSAGetLastError() == WSAEINTR) return 0;
+#else
+        if (errno == EINTR) return 0;
+#endif
+        return -1;
+    }
+
+    /* Accept new connections */
+    if (server->listen_socket!=RD_SOCKET_INVALID && FD_ISSET(server->listen_socket, &read_fds)) {
+        rd_socket_t client_sock;
+        for (int n=0;n<8;++n) {
+            if (server->config.relay_room) {
+                if (n) break;
+                char ack;
+                if(recv(server->listen_socket,&ack,1,0)!=1)return -1;
+                if(ack=='*' && server->config.register_id)break;
+                if(ack!='+')return -1;
+                client_sock=server->listen_socket;
+                server->listen_socket=RD_SOCKET_INVALID;
+            } else if (socket_accept(server->listen_socket,&client_sock)) break;
+            if (server->connection_count >= server->max_connections) {
+                socket_close(client_sock);
+                continue;
+            }
+            socket_set_nonblocking(client_sock);
+
+            rd_tls_ctx *tls = NULL;
+            int tls_ok = 1;
+            if (server->config.use_tls) {
+                tls = calloc(1, sizeof(rd_tls_ctx));
+                if (!tls) {
+                    tls_ok = 0;
+                } else if (tls_init_server(tls, &server->config) != 0) {
+                    tls_free(tls);
+                    free(tls);
+                    tls = NULL;
+                    tls_ok = 0;
+                }
+            }
+
+            if (!tls_ok) {
+                socket_close(client_sock);
+                continue;
+            }
+
+            rd_connection *conn = connection_create(client_sock, tls);
+            if (!conn) {
+                socket_close(client_sock);
+                if (tls) {
+                    tls_free(tls);
+                    free(tls);
+                }
+                continue;
+            }
+
+            conn->user_data = server->config.user_data;
+            conn->on_message = server->config.on_message;
+            conn->callback_user_data = server->config.user_data;
+
+            if (server->connection_count >= server->max_connections) {
+                connection_destroy(conn);
+                continue;
+            }
+
+            size_t idx = server->connection_count++;
+            server->connections[idx] = conn;
+            rd_connection *stored = conn;
+
+            if (!tls) {
+                /* Plaintext connections are immediately usable */
+                rd_connection_send(stored, RD_MSG_HELLO, NULL, 0);
+                if (server->config.on_connect) {
+                    server->config.on_connect(stored, server->config.user_data);
+                }
+            }
+        }
+    }
+
+    /* Process existing connections */
+    for (size_t i = 0; i < server->connection_count; ) {
+        rd_connection *conn = server->connections[i];
+        if (conn->socket == RD_SOCKET_INVALID) {
+            i++;
+            continue;
+        }
+
+        int disconnected = conn->state == RD_CONN_DISCONNECTED || conn->state == RD_CONN_ERROR;
+        if (!disconnected && conn->head && FD_ISSET(conn->socket,&write_fds) &&
+            flush_output(conn)<0) disconnected=1;
+
+        /* Handle handshake */
+        if (conn->state == RD_CONN_HANDSHAKE) {
+            int ret = GetTickCount64() - conn->accepted_ms >= 8000 ? -1 : connection_do_handshake(conn);
+            if (ret < 0) {
+                disconnected = 1;
+            } else if (ret == 0) {
+                /* Handshake complete: send HELLO and announce connection */
+                conn->state = RD_CONN_CONNECTED;
+                rd_connection_send(conn, RD_MSG_HELLO, NULL, 0);
+                if (server->config.on_connect) {
+                    server->config.on_connect(conn, server->config.user_data);
+                }
+            }
+        }
+
+        /* Process messages */
+        if (!disconnected && conn->state == RD_CONN_CONNECTED &&
+            (FD_ISSET(conn->socket, &read_fds) || (conn->tls && tls_pending(conn->tls)))) {
+            /* A file block spans multiple TLS records. Drain ready data
+             * without making the UI wait one timer interval per record. */
+            ULONGLONG start=GetTickCount64();
+            for(int j=0;j<64;j++) {
+                int ret=connection_process_messages(conn);
+                if(ret<0)disconnected=1;
+                if(ret<=0 || GetTickCount64()-start>=8)break;
+            }
+        }
+
+        if (disconnected) {
+            if (server->config.on_disconnect) {
+                server->config.on_disconnect(conn, server->config.user_data);
+            }
+            connection_destroy(conn);
+            /* Remove from array */
+            if (i < server->connection_count - 1) {
+                server->connections[i] = server->connections[server->connection_count - 1];
+            }
+            server->connection_count--;
+        } else {
+            i++;
+        }
+    }
+
+    /* Periodic housekeeping / streaming work, on the transport thread. */
+    if (server->running && server->config.on_tick) {
+        server->config.on_tick(server->config.user_data);
+    }
     return 0;
+}
+
+int rd_server_run(rd_server *server) {
+    if (!server) return -1;
+    server->running=1;
+    while(server->running) if(server_step(server,10000))return -1;
+    return 0;
+}
+
+/* Modeless sharing panels use the UI timer instead of a nested message loop. */
+int rd_transport_poll_server(rd_transport *t) {
+    if(!t||!t->server)return -1;
+    return server_step(t->server,0);
+}
+
+uint16_t rd_transport_listening_port(rd_transport *t) {
+    struct sockaddr_in local={0};
+    int len=sizeof(local);
+    if(!t || !t->server || t->server->config.relay_room ||
+        getsockname(t->server->listen_socket,(struct sockaddr*)&local,&len))return 0;
+    return ntohs(local.sin_port);
 }
 
 /* Client connection */

@@ -82,6 +82,7 @@ typedef struct rd_transport_config {
     const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
     int single_peer;
     const char *relay_room; /* 8 hex characters, separate from the key */
+    int register_id;
     rd_on_connect_fn on_connect;
     rd_on_disconnect_fn on_disconnect;
     rd_on_message_fn on_message;
@@ -97,6 +98,7 @@ void rd_transport_config_default(rd_transport_config *config);
 typedef struct rd_transport rd_transport;
 
 /* Create transport (client or server) */
+int rd_transport_init(void);
 rd_transport *rd_transport_create(const rd_transport_config *config);
 
 /* Destroy transport */
@@ -104,6 +106,8 @@ void rd_transport_destroy(rd_transport *transport);
 
 /* Start transport (server listens, client connects) */
 int rd_transport_start(rd_transport *transport, rd_router *router);
+int rd_transport_poll_server(rd_transport *transport);
+uint16_t rd_transport_listening_port(rd_transport *transport);
 
 /* Stop transport */
 void rd_transport_stop(rd_transport *transport);

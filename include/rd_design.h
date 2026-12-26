@@ -3,15 +3,17 @@
 #include "rd_session.h"
 #include <commctrl.h>
 
-#define INK RGB(23,39,66)
-#define MUTED RGB(88,105,131)
-#define BRAND RGB(24,100,226)
-#define LINE RGB(218,227,240)
-#define PAPER RGB(255,255,255)
-#define SIDE RGB(243,247,253)
-#define SOFT RGB(228,239,255)
-#define DANGER RGB(197,50,62)
-#define GREEN RGB(13,139,102)
+extern int rd_dark;
+#define INK (rd_dark?RGB(235,241,252):RGB(23,39,66))
+#define MUTED (rd_dark?RGB(164,184,212):RGB(88,105,131))
+#define BLUE RGB(24,100,226)
+#define BRAND (rd_dark?RGB(123,181,255):BLUE)
+#define LINE (rd_dark?RGB(52,70,95):RGB(218,227,240))
+#define PAPER (rd_dark?RGB(23,33,49):RGB(255,255,255))
+#define SIDE (rd_dark?RGB(15,24,39):RGB(243,247,253))
+#define SOFT (rd_dark?RGB(35,59,94):RGB(228,239,255))
+#define DANGER (rd_dark?RGB(255,150,155):RGB(197,50,62))
+#define GREEN (rd_dark?RGB(57,208,161):RGB(13,139,102))
 
 enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT };
 typedef struct rd_paint {
@@ -33,6 +35,8 @@ void rd_label(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,int 
 void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color);
 void rd_logo(rd_paint *p,int x,int y);
 void rd_brand_window(HWND w);
+void rd_update_palette(HWND w);
+void rd_read_palette(void);
 void rd_style(HWND w,enum rd_variant style,wchar_t icon,COLORREF base);
 HWND rd_button(HWND w,int id,const wchar_t *title,enum rd_variant style,wchar_t icon);
 void rd_textfont(HWND w,int size,int weight);
@@ -44,4 +48,7 @@ INT_PTR rd_colors(UINT msg,WPARAM wp,LPARAM lp,COLORREF bg);
 HWND rd_share_create(HWND parent);
 int rd_share_run(int loopback,uint16_t port);
 int rd_share_stop(void);
+void rd_share_suspend(int pause);
+void rd_share_options(int loopback,int outgoing);
+int rd_share_is_self(const char *id);
 #endif

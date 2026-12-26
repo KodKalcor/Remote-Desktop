@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.1.0 LANGUAGES C RC)
+project(remote_desktop VERSION 0.2.0 LANGUAGES C RC)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -31,9 +31,11 @@ find_package(FFmpeg QUIET)
 add_library(rd_core
     src/rd_protocol.c
     src/rd_session.c
+    src/rd_identity.c
     src/rd_exchange.c
     src/rd_file.c
     src/rd_audio.c
+    src/rd_record.c
     src/rd_calls.c
     src/rd_approval.c
     src/rd_bridge.c
@@ -62,7 +64,7 @@ else()
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto
         libjpeg-turbo::turbojpeg)
 endif()
-target_link_libraries(rd_core PRIVATE bcrypt comdlg32 iphlpapi winmm yyjson)
+target_link_libraries(rd_core PRIVATE bcrypt comdlg32 iphlpapi winmm avifil32 yyjson)
 if(MINGW)
     target_link_options(rd_core INTERFACE -static -static-libgcc)
 endif()
@@ -110,12 +112,15 @@ if (BUILD_TESTING)
     add_test(NAME rd_core_tests COMMAND rd_tests)
     rd_desktop_app(rd_session_tests tests/test_session.c)
     add_test(NAME session COMMAND rd_session_tests)
-    option(RD_TEST_GUI "Run local interactive Windows desktop tests" OFF)
+    option(RD_TEST_GUI "Run loopback GUI tests on an isolated Windows desktop" OFF)
     if(RD_TEST_GUI)
+        rd_desktop_app(rd-test-host src/host_main.c)
+        target_sources(rd-test-host PRIVATE tests/test_surface.c)
         add_executable(rd_windows_tests tests/test_windows.c)
+        add_dependencies(rd_windows_tests rd-test-host rd-client rd-host rd-codex rd-relay)
         target_link_libraries(rd_windows_tests PRIVATE rd_core)
         add_test(NAME windows_session COMMAND rd_windows_tests)
-        set_tests_properties(windows_session PROPERTIES TIMEOUT 90)
+        set_tests_properties(windows_session PROPERTIES TIMEOUT 120)
     endif()
 endif()
 

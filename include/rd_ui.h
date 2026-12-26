@@ -64,6 +64,7 @@ typedef struct rd_ui_config {
     int enable_clipboard;
     int enable_file_transfer;
     char theme[32];           /* "dark", "light", "system" */
+    int dark;
     int dpi_aware;
     int remember_window_pos;
 } rd_ui_config;
@@ -105,6 +106,7 @@ void rd_ui_set_state(rd_ui *ui, rd_ui_state state, const char *message);
 void rd_ui_set_access(rd_ui *ui, unsigned mode);
 void rd_ui_status(rd_ui *ui, const wchar_t *message);
 void rd_ui_ping(rd_ui *ui, unsigned latency);
+void rd_ui_recording(rd_ui *ui,int active);
 void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port);
 
 /* Update frame (called from decoder thread) */
@@ -145,6 +147,9 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_SNAPSHOT    1013
 #define RD_UI_BTN_ZOOM        1014
 #define RD_UI_BTN_OFFER       1015
+#define RD_UI_BTN_MORE        1016
+#define RD_UI_BTN_RECORD      1017
+#define RD_UI_BTN_DISPLAY     1018
 
 /* Status bar parts */
 #define RD_UI_STATUS_CONNECTION 0

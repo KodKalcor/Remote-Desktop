@@ -34,7 +34,7 @@ static void prefs(rd_ui *u,int save) {
     struct {const wchar_t *name; int *field,low,high;} entries[]={
         {L"quality",&c->quality,20,95},{L"fps",&c->fps_limit,1,30},
         {L"history",&c->show_connection_bar,0,1},{L"stats",&c->show_statusbar,0,1},
-        {L"audio",&c->enable_audio,0,1}
+        {L"audio",&c->enable_audio,0,1},{L"dark",&c->dark,0,1}
     };
     for(size_t i=0;i<ARRAYSIZE(entries);i++){
         if(save) {
@@ -60,7 +60,7 @@ static const action_button actions[]={
     {RD_UI_BTN_CLIPBOARD,93,L"Буфер",0xe77f},
     {RD_UI_BTN_FILE_XFER,93,L"Файл",0xe8a5},
     {RD_UI_BTN_AI,98,L"Codex",0xe943},
-    {RD_UI_BTN_SNAPSHOT,102,L"Снимок",0xe722},
+    {RD_UI_BTN_MORE,102,L"Ещё",0xe712},
     {RD_UI_BTN_ZOOM,89,L"100 %",0xe8a3},
     {RD_UI_BTN_DISCONNECT,144,L"Отключиться",0xe8bb}
 };
@@ -159,6 +159,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     wc.lpfnWndProc=video_wnd_proc;wc.lpszClassName=VIDEO_CLASS_NAME;
     RegisterClassExW(&wc);
     prefs(ui,0);
+    rd_dark=ui->config.dark;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     int width=min(work.right-work.left,MulDiv(ui->config.width,GetDpiForSystem(),96));
@@ -179,6 +180,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     ui->hwnd_video=CreateWindowExW(0,VIDEO_CLASS_NAME,NULL,WS_CHILD|WS_CLIPSIBLINGS,
         0,0,0,0,w,(HMENU)1090,ui->hinstance,NULL);
     ui_layout(ui);
+    rd_update_palette(w);
     rd_ui_status(ui,L"Готов к подключению");
     if (ui->callbacks.on_settings_changed)ui->callbacks.on_settings_changed(&ui->config,ui->callbacks.user_data);
     return ui;
@@ -203,7 +205,7 @@ int rd_ui_run(rd_ui *ui) {
 
     ShowWindow(ui->hwnd, SW_SHOW);
     UpdateWindow(ui->hwnd);
-    SetFocus(GetDlgItem(ui->hwnd,GetWindowTextLengthW(GetDlgItem(ui->hwnd,H_ADDRESS))?H_CODE:H_ADDRESS));
+    SetFocus(GetDlgItem(ui->hwnd,H_ADDRESS));
     SetTimer(ui->hwnd, 1, 20, NULL);
 
     MSG msg;
@@ -211,10 +213,8 @@ int rd_ui_run(rd_ui *ui) {
         if(rd_chat_route(&msg))continue;
         if (idle(ui)) {
             int id=GetDlgCtrlID(msg.hwnd);
-            if(msg.message==WM_KEYDOWN && msg.wParam==VK_RETURN && (id==H_ADDRESS||id==H_PORT||id==H_CODE)) {
-                if(id!=H_CODE && !GetWindowTextLengthW(GetDlgItem(ui->hwnd,H_CODE)))
-                    SetFocus(GetDlgItem(ui->hwnd,H_CODE));
-                else rd_home_command(ui,RD_UI_BTN_CONNECT,0);
+            if(msg.message==WM_KEYDOWN && msg.wParam==VK_RETURN && id==H_ADDRESS) {
+                rd_home_command(ui,RD_UI_BTN_CONNECT,0);
                 continue;
             }
             if (IsDialogMessageW(ui->hwnd,&msg)) continue;
@@ -253,6 +253,12 @@ void rd_ui_status(rd_ui *u,const wchar_t *message) {
     invalidate_footer(u);
 }
 void rd_ui_ping(rd_ui *u,unsigned latency) { u->current_latency=(int)latency;invalidate_footer(u); }
+void rd_ui_recording(rd_ui *u,int active) {
+    u->recording=active;
+    HWND b=GetDlgItem(u->hwnd,RD_UI_BTN_MORE);
+    SetWindowTextW(b,active?L"Запись":L"Ещё");
+    rd_style(b,active?RD_DANGER:RD_PLAIN,active?0xe7c8:0xe712,PAPER);
+}
 void rd_ui_set_access(rd_ui *u,unsigned mode) {
     u->access=mode;
     ui_layout(u);
@@ -262,6 +268,7 @@ void rd_ui_set_access(rd_ui *u,unsigned mode) {
 void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(!u)return;
     u->state=state;
+    rd_share_suspend(!idle(u));
     if(state!=RD_UI_STATE_CONNECTED) {
         if(u->config.fullscreen)fullscreen(u);
         u->access=0;u->has_new_frame=0;
@@ -277,7 +284,7 @@ void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(message)MultiByteToWideChar(CP_UTF8,0,message,-1,text,256);
     rd_ui_status(u,text);
     ui_layout(u);
-    if(idle(u)) SetFocus(GetDlgItem(u->hwnd,H_CODE));
+    if(idle(u)) SetFocus(GetDlgItem(u->hwnd,H_ADDRESS));
     else if(state==RD_UI_STATE_CONNECTED&&!u->files_only) SetFocus(u->hwnd_video);
     if(u->callbacks.on_status_change)u->callbacks.on_status_change(state,message,u->callbacks.user_data);
 }
@@ -525,7 +532,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     if(!u) return DefWindowProcW(w,m,a,b);
     switch(m) {
     case WM_CLOSE:
-        if(u->sharing && rd_share_stop())return 0;
+        if(rd_share_stop())return 0;
         break;
     case WM_DESTROY:
         KillTimer(w,1);u->running=0;PostQuitMessage(0);return 0;
@@ -540,7 +547,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         if(u->sharing!=(int)a) {
             u->sharing=(int)a;
             ui_layout(u);
-            rd_ui_status(u,a?L"Показ экрана · для исходящего подключения откройте новое окно":L"Готов к подключению");
+            rd_ui_status(u,a?L"Входящее подключение · для исходящего откройте новое окно":L"Готов к подключению");
         }
         return 0;
     case RD_UI_FRAME_READY:return u->state==RD_UI_STATE_CONNECTED&&u->frame_bitmap!=NULL;
@@ -569,11 +576,27 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             u->busy=1;
             if(rd_ui_show_settings_dialog(u,&u->config)==IDOK) {
                 prefs(u,1);
+                rd_dark=u->config.dark;
+                rd_update_palette(w);
                 ui_layout(u);
                 if(u->callbacks.on_settings_changed)u->callbacks.on_settings_changed(&u->config,u->callbacks.user_data);
             }
             u->busy=0;break;
+        case RD_UI_BTN_MORE: {
+            if(u->state!=RD_UI_STATE_CONNECTED || u->files_only)break;
+            HMENU menu=CreatePopupMenu();
+            AppendMenuW(menu,MF_STRING,RD_UI_BTN_SNAPSHOT,L"Сохранить снимок экрана…");
+            AppendMenuW(menu,MF_STRING,RD_UI_BTN_RECORD,u->recording?L"Завершить запись":L"Записать видео…");
+            AppendMenuW(menu,MF_STRING,RD_UI_BTN_DISPLAY,L"Запросить следующий монитор");
+            RECT r;
+            GetWindowRect(GetDlgItem(w,id),&r);
+            int command=TrackPopupMenu(menu,TPM_RETURNCMD,r.left,r.bottom,0,w,NULL);
+            DestroyMenu(menu);
+            if(command) PostMessageW(w,WM_COMMAND,command,0);
+            break;
+        }
         case RD_UI_BTN_SNAPSHOT:u->busy=1;snapshot(u);u->busy=0;break;
+        case RD_UI_BTN_RECORD:case RD_UI_BTN_DISPLAY:
         case RD_UI_BTN_OFFER:case RD_UI_BTN_FILE_XFER:case RD_UI_BTN_CLIPBOARD:
         case RD_UI_BTN_CHAT:case RD_UI_BTN_AI:
             if(!u->busy&&u->callbacks.on_action){
@@ -669,13 +692,12 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
 }
 
 static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if(msg==WM_CTLCOLORDLG)return (INT_PTR)GetStockObject(WHITE_BRUSH);
     INT_PTR color=rd_colors(msg,w,l,PAPER);
     if(color)return color;
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
-        for(int i=1002;i<=1004;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
+        for(int i=1002;i<=1005;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDCANCEL),RD_SECONDARY,0,PAPER);
         rd_ui_config *c=(rd_ui_config *)l;
@@ -683,6 +705,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         CheckDlgButton(hwnd,1002,c->show_statusbar);
         CheckDlgButton(hwnd,1003,c->show_connection_bar);
         CheckDlgButton(hwnd,1004,c->enable_audio);
+        CheckDlgButton(hwnd,1005,c->dark);
         SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
@@ -711,6 +734,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
             c->enable_audio=IsDlgButtonChecked(hwnd,1004);
+            c->dark=IsDlgButtonChecked(hwnd,1005);
             c->quality=(int)SendDlgItemMessageW(hwnd,2001,TBM_GETPOS,0,0);
             c->fps_limit=(int)SendDlgItemMessageW(hwnd,2002,TBM_GETPOS,0,0);
         }

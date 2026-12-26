@@ -61,6 +61,8 @@ typedef enum rd_message_type {
     RD_MSG_SOUND = 22,
     RD_MSG_SOUND_REQUEST = 23,
     RD_MSG_FILE_SESSION = 24,
+    RD_MSG_SELECT_DISPLAY = 25,
+    RD_MSG_DISPLAY_CHANGED = 26,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

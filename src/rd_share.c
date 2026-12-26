@@ -2,21 +2,34 @@
 #include "rd_codex.h"
 #include "rd_audio.h"
 #include "rd_design.h"
-#include <iphlpapi.h>
-#include <bcrypt.h>
-#include <ws2tcpip.h>
+#include "rd_identity.h"
+#include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
-#define DEFAULT_PORT 21117
-#define INVITE_LIFETIME 300000
 #define CONSENT_TIMEOUT 60000
 
 static HWND panel;
 static int local_only;
 static int closing;
+
+static int suspended,outgoing,accepting,ticking,discard_worker;
+static uint16_t listen_port;
+static char device_id[10];
+static HANDLE worker,instance;
+static SOCKET discovery=INVALID_SOCKET;
+static ULONGLONG issued,retry_after;
+static struct {
+    rd_network net;
+    char password[20],room[9];
+    unsigned char key[16];
+    rd_transport *server;
+} registration;
+static int prepare_view(void);
+static void retire(int renew);
+
 static rd_monitor_info monitors[16];
 static int monitor_count;
 
@@ -26,10 +39,12 @@ typedef struct sharing {
     rd_input_injector *input;
     rd_screen_capture *capture;
     rd_monitor_info monitor;
-    unsigned char key[16], access;
+    unsigned char access;
     unsigned char held[256], buttons[3];
-    ULONGLONG started, last_seen, last_frame, last_display_check;
+    ULONGLONG last_seen, last_frame, last_display_check;
     uint32_t seq, waiting_ack;
+    int changing;
+    ULONGLONG last_display_request;
     int quality, fps, stopped, files_only;
     int width, height;
     rd_call approved;
@@ -56,16 +71,18 @@ static void arrange(void) {
     int request=session.peer&&!paired;
     int compact=h<536;
     int offset=compact?-15:0;
-    rd_place(panel,1101,left,83+offset,span-83,185);
-    rd_place(panel,1102,w-83,86+offset,53,22);
-    rd_place(panel,1110,left,212+offset,active?half:span,38);
-    rd_place(panel,1118,left,212+offset,half,38);
-    rd_place(panel,1111,left+half+8,212+offset,span-half-8,38);
-    ShowWindow(GetDlgItem(panel,1110),!active||request?SW_SHOW:SW_HIDE);
-    ShowWindow(GetDlgItem(panel,1118),active&&!session.peer?SW_SHOW:SW_HIDE);
-    ShowWindow(GetDlgItem(panel,1111),active?SW_SHOW:SW_HIDE);
+    rd_place(panel,1119,w-158,51+offset,136,29);
+    rd_place(panel,1120,w-126,125+offset,104,29);
+    ShowWindow(GetDlgItem(panel,1120),active&&!session.peer?SW_SHOWNA:SW_HIDE);
+    rd_place(panel,1110,left,212+offset,request?half:span,38);
+    rd_place(panel,1118,left,212+offset,span-79,38);
+    rd_place(panel,1111,request?left+half+8:w-93,212+offset,request?span-half-8:71,38);
+    if(paired)rd_place(panel,1111,left,212+offset,span,38);
+    ShowWindow(GetDlgItem(panel,1110),!accepting||request?SW_SHOWNA:SW_HIDE);
+    ShowWindow(GetDlgItem(panel,1118),accepting&&!session.peer?SW_SHOWNA:SW_HIDE);
+    ShowWindow(GetDlgItem(panel,1111),accepting?SW_SHOWNA:SW_HIDE);
     rd_place(panel,1103,left,288+offset,span,185);
-    rd_place(panel,1116,left,321+offset,span,26);
+    rd_place(panel,1116,left,320+offset,span,31);
     rd_place(panel,1105,left,392+offset,half,27);
     rd_place(panel,1106,left+half+6,392+offset,half+2,27);
     rd_place(panel,1117,left,422+offset,half,27);
@@ -83,35 +100,30 @@ static void paint_share(void) {
     rd_paint p;
     rd_begin(&p,panel);
     int w=p.w,span=w-44,y=p.h<536?-15:0;
-    int relay=IsDlgButtonChecked(panel,1116)==BST_CHECKED;
     rd_box(&p,0,0,w+2,p.h+2,0,SIDE,SIDE);
     rd_box(&p,w-1,0,1,p.h,0,LINE,LINE);
     rd_label(&p,22,17+y/2,span-28,32,L"Ваш компьютер",21,600,INK,0);
     rd_glyph(&p,w-44,24+y/2,19,0xe7f4,BRAND);
-    rd_label(&p,22,56+y,span-75,21,relay?L"Адрес ретранслятора":L"Ваш адрес",14,600,MUTED,0);
-    rd_label(&p,w-94,56+y,74,21,L"Порт",14,600,MUTED,0);
-    rd_field(&p,1102,w-94,81+y,72,31);
-    rd_label(&p,22,125+y,span,22,session.peer?L"Состояние сеанса":L"Одноразовый код",14,600,MUTED,0);
-    wchar_t text[64]={0};
-    GetDlgItemTextW(panel,1104,text,64);
-    if (session.peer) {
+    rd_label(&p,22,55+y,span-140,23,L"Ваш ID",14,600,MUTED,0);
+    wchar_t label[16];
+    rd_id_label(label,device_id);
+    rd_label(&p,22,80+y,span,39,label,28,600,BRAND,0);
+    rd_label(&p,22,128+y,span-103,22,session.peer?L"Состояние сеанса":L"Временный пароль",14,600,MUTED,0);
+    if(session.peer) {
         int ok=session.peer->authenticated;
         rd_box(&p,22,156+y,span,42,7,SOFT,SOFT);
         rd_glyph(&p,34,168+y,18,ok?0xe73e:0xe823,ok?GREEN:BRAND);
         rd_label(&p,63,156+y,span-48,42,session.files_only?L"Передача файлов":
                  ok?L"Идёт показ экрана":L"Входящий запрос",16,600,INK,0);
-    } else if (*text) {
-        size_t len=wcslen(text);
-        int split=len>37?27:17;
-        if (len>=(size_t)split) {
-            rd_label(&p,22,175+y,span,23,text+split,16,600,BRAND,0);
-            text[split]=0;
-        }
-        rd_label(&p,22,152+y,span,23,text,16,600,BRAND,0);
+    } else if (session.server) {
+        wchar_t password[24];
+        GetDlgItemTextW(panel,1104,password,24);
+        rd_label(&p,22,157+y,span,35,password,19,600,INK,0);
+        SecureZeroMemory(password,sizeof(password));
     } else {
-        rd_label(&p,22,151+y,span,44,L"Получите код и передайте его тому, кто будет подключаться.",14,400,MUTED,DT_WORDBREAK);
+        rd_label(&p,22,157+y,span,35,!accepting?L"Приём отключён":
+            (retry_after>GetTickCount64()?L"Нет соединения":L"Подключение…"),17,500,MUTED,0);
     }
-    SecureZeroMemory(text,sizeof(text));
     rd_label(&p,22,261+y,span,21,L"Экран для показа",14,600,MUTED,0);
     rd_box(&p,22,354+y,span,1,0,LINE,LINE);
     rd_label(&p,22,362+y,span,25,L"Разрешения",16,600,INK,0);
@@ -128,9 +140,10 @@ static void style_share(void) {
         SetWindowPos(panel,NULL,(work.right+work.left-width)/2,(work.bottom+work.top-height)/2,
                      width,height,SWP_NOZORDER|SWP_NOACTIVATE);
     }
-    rd_textfont(GetDlgItem(panel,1101),17,600);
+    rd_style(GetDlgItem(panel,1119),RD_QUIET,0xe8c8,SIDE);
+    rd_style(GetDlgItem(panel,1120),RD_QUIET,0xe72c,SIDE);
+    rd_style(GetDlgItem(panel,1116),RD_PLAIN,0xe774,SIDE);
     rd_textfont(GetDlgItem(panel,1103),15,400);
-    rd_edit(GetDlgItem(panel,1102),NULL,5);
     rd_textfont(GetDlgItem(panel,1108),13,400);
     rd_textfont(GetDlgItem(panel,1115),13,400);
     rd_style(GetDlgItem(panel,1110),RD_PRIMARY,0xe710,SIDE);
@@ -139,7 +152,7 @@ static void style_share(void) {
     rd_style(GetDlgItem(panel,1112),RD_SECONDARY,0xe77f,SIDE);
     rd_style(GetDlgItem(panel,1113),RD_SECONDARY,0xe8a5,SIDE);
     rd_style(GetDlgItem(panel,1114),RD_SECONDARY,0xe8bd,SIDE);
-    int ids[]={1105,1106,1107,1116,1117};
+    int ids[]={1105,1106,1107,1117};
     for(size_t i=0;i<ARRAYSIZE(ids);i++) rd_style(GetDlgItem(panel,ids[i]),RD_PLAIN,0,SIDE);
 }
 
@@ -153,24 +166,26 @@ static void enable(int id, int yes) {
 
 static void controls(void) {
     int active = session.server != NULL;
-    if (embedded) SendMessageW(root(),RD_SHARING,active,0);
+    if (embedded && !closing) SendMessageW(root(),RD_SHARING,session.peer!=NULL,0);
     arrange();
     int paired = session.peer && session.peer->authenticated;
-    for (int id=1101; id<=1103; ++id) enable(id,!active);
-    enable(1116,!active);
+    enable(1103,!session.peer);
+    if(paired && !session.files_only && monitor_count>1) enable(1103,1);
+    enable(1116,!session.peer);
+    enable(1118,active && !session.peer);
+    enable(1119,*device_id!=0);
     enable(1107,!session.files_only && IsDlgButtonChecked(panel,1105)==BST_CHECKED);
     enable(1105,!session.files_only);
     enable(1106,!session.files_only);
     enable(1117,!session.files_only);
-    enable(1110,!active || (session.peer && !paired));
-    enable(1111,active);
+    enable(1110,(!accepting&&*device_id) || (session.peer && !paired));
+    enable(1111,accepting);
     enable(1112,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1113,paired && (session.access & RD_ACCESS_EXCHANGE));
     enable(1114,paired);
-    SetDlgItemTextW(panel,1110,paired ? L"Подключено" : session.peer ? L"Разрешить" :
-                    active ? L"Ожидание" : L"Создать код");
-    rd_style(GetDlgItem(panel,1110),RD_PRIMARY,active?0xe73e:0xe710,SIDE);
-    SetDlgItemTextW(panel,1111,session.peer && !paired ? L"Отклонить" : L"Отключить");
+    SetDlgItemTextW(panel,1110,session.peer?L"Разрешить":L"Принимать запросы");
+    rd_style(GetDlgItem(panel,1110),RD_PRIMARY,session.peer?0xe73e:0xe710,SIDE);
+    SetDlgItemTextW(panel,1111,session.peer?(paired?L"Отключить":L"Отклонить"):L"Стоп");
 }
 
 static void release_input(void) {
@@ -199,6 +214,9 @@ static void stop_session(const wchar_t *reason) {
 
 static void grant_access(void) {
     if (!session.peer || session.stopped) return;
+    if(!session.peer->authenticated && !session.files_only && prepare_view()) {
+        stop_session(L"Не удалось открыть выбранный экран.");return;
+    }
     unsigned char mode = RD_ACCESS_VIEW;
     if (IsDlgButtonChecked(panel,1105)==BST_CHECKED && session.input) {
         mode |= RD_ACCESS_CONTROL;
@@ -231,9 +249,12 @@ static void connected(rd_connection *c, void *ctx) {
     (void)ctx;
     session.peer = c;
     session.last_seen = GetTickCount64();
-    SetDlgItemTextW(panel,1104,L"Код использован");
+    SetDlgItemTextW(panel,1104,L"");
+    SecureZeroMemory(registration.password,sizeof(registration.password));
+    SetDlgItemTextW(panel,1115,RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12)?
+        L"Ctrl + Alt + F12     Завершить показ":L"Для отключения закройте это окно.");
     wchar_t text[196];
-    swprintf(text,196,L"Запрос от %hs. Разрешить показ выбранного экрана?",c->peer_addr);
+    wcscpy(text,L"Пароль подтверждён. Разрешить показ выбранного экрана?");
     status(text);
     controls();
     if (IsIconic(root())) ShowWindow(root(),SW_RESTORE);
@@ -246,12 +267,12 @@ static void disconnected(rd_connection *c, void *ctx) {
     (void)ctx;
     if (session.peer == c) {
         session.peer = NULL;
-        stop_session(L"Участник отключился. Для нового сеанса создайте код.");
+        stop_session(L"Участник отключился. Пароль будет обновлён.");
     }
 }
 
 static int apply_input(rd_input_event *e) {
-    if (!(session.access & RD_ACCESS_CONTROL) || !session.input) return -1;
+    if (!(session.access & RD_ACCESS_CONTROL) || !session.input || session.changing) return -1;
     HWND foreground = GetForegroundWindow();
     if (e->type <= RD_INPUT_MOUSE_WHEEL) {
         int x = session.monitor.x + MulDiv(e->data.mouse.x,session.monitor.width-1,65535);
@@ -274,6 +295,7 @@ static int apply_input(rd_input_event *e) {
     return rd_input_inject(session.input,e);
 }
 
+static int swap_monitor(int index);
 static int message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
     (void)ctx;
     if (session.stopped || session.peer!=c) return -1;
@@ -284,7 +306,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         CheckDlgButton(panel,1117,BST_UNCHECKED);
         controls();
         wchar_t request[190];
-        swprintf(request,190,L"Запрос от %hs. Разрешить обмен файлами и сообщениями без показа экрана?",c->peer_addr);
+        wcscpy(request,L"Разрешить обмен файлами и сообщениями без показа экрана?");
         status(request);
         return 0;
     }
@@ -294,6 +316,23 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     session.last_seen = GetTickCount64();
     const uint8_t *p = data;
     switch (h->type) {
+    case RD_MSG_SELECT_DISPLAY: {
+        if(h->payload_size)return -1;
+        uint8_t denied=0;
+        ULONGLONG now=GetTickCount64();
+        if(monitor_count>1 && !session.changing &&
+           (!session.last_display_request || now-session.last_display_request>=10000)) {
+            release_input();
+            session.last_display_request=now;
+            int next=(session.monitor.index+1)%monitor_count;
+            wchar_t prompt[175];
+            swprintf(prompt,175,L"Показать участнику экран %d (%d × %d)? Доступ Codex к снимкам будет отключён.",
+                     next+1,monitors[next].width,monitors[next].height);
+            if(MessageBoxW(root(),prompt,L"Смена монитора",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES &&
+               !session.stopped && !swap_monitor(next))return 0;
+        }
+        return rd_connection_send(c,RD_MSG_DISPLAY_CHANGED,&denied,1);
+    }
     case RD_MSG_SOUND_REQUEST:
         if (h->payload_size!=1 || p[0]>1) return -1;
         if (!p[0]) rd_sound_close(&session.audio);
@@ -368,7 +407,10 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         uint32_t seq;
         if (h->payload_size!=sizeof(seq)) return -1;
         memcpy(&seq,data,sizeof(seq));
-        if (ntohl(seq)==session.seq) session.waiting_ack=0;
+        if (ntohl(seq)==session.seq) {
+            session.waiting_ack=0;
+            if(session.changing && session.width && session.height) session.changing=0;
+        }
         return 0;
     }
     case RD_MSG_PING:
@@ -423,20 +465,36 @@ static int same_monitor(void) {
     return n->x==m->x && n->y==m->y && n->width==m->width && n->height==m->height;
 }
 
-static void host_on_tick(void *ctx) {
-    (void)ctx;
-    MSG msg;
-    for (int i=0;i<64 && PeekMessageW(&msg,NULL,0,0,PM_REMOVE);++i) {
-        if (msg.message==WM_QUIT) {
-            closing=1;
-            stop_session(L"Закрытие");
-            return;
-        }
-        if (!rd_chat_route(&msg) && !IsDialogMessageW(root(),&msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+static int swap_monitor(int index) {
+    rd_monitor_info current[16];
+    if(index<0||index>=monitor_count||session.changing||session.files_only ||
+       !session.peer||!session.peer->authenticated||session.stopped||
+       rd_screen_get_monitors(current,16)!=monitor_count)return -1;
+    rd_monitor_info *m=&current[index],*old=&monitors[index];
+    if(m->x!=old->x||m->y!=old->y||m->width!=old->width||m->height!=old->height)return -1;
+    rd_screen_config cfg={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
+        .output_format=RD_FRAME_BGRA32,.capture_cursor=1};
+    rd_screen_capture *capture=rd_screen_create(&cfg);
+    if(!capture || host_ensure_buffer(&session.pixels,&session.pixel_cap,(size_t)m->width*m->height*4)) {
+        rd_screen_destroy(capture);return -1;
     }
+    release_input();
+    CheckDlgButton(panel,1107,BST_UNCHECKED);
+    rd_screen_destroy(session.capture);
+    session.capture=capture;
+    session.monitor=*m;
+    session.width=session.height=0;
+    session.changing=1;
+    session.prev_len=0;
+    SendDlgItemMessageW(panel,1103,CB_SETCURSEL,index,0);
+    grant_access();
+    uint8_t display=(uint8_t)(index+1);
+    if(rd_connection_send(session.peer,RD_MSG_DISPLAY_CHANGED,&display,1))
+        stop_session(L"Соединение прервано.");
+    return 0;
+}
+
+static void host_on_tick(void) {
     if (session.stopped) return;
     ULONGLONG now=GetTickCount64();
     if (session.approved_until && session.approved_until<now) {
@@ -444,9 +502,8 @@ static void host_on_tick(void *ctx) {
         SecureZeroMemory(&session.approved,sizeof(session.approved));
     }
     if (!session.peer || !session.peer->authenticated) {
-        if (now-session.started > INVITE_LIFETIME ||
-            (session.peer && now-session.last_seen>CONSENT_TIMEOUT))
-            stop_session(L"Время ожидания истекло. Создайте новый код.");
+        if(session.peer && now-session.last_seen>CONSENT_TIMEOUT)
+            stop_session(L"Время ожидания истекло.");
         return;
     }
     if (now-session.last_seen>120000) {
@@ -518,74 +575,23 @@ static void list_monitors(void) {
     SendMessageW(box,CB_SETCURSEL,primary,0);
 }
 
-static void share(void) {
+static int prepare_view(void) {
     int index=(int)SendDlgItemMessageW(panel,1103,CB_GETCURSEL,0,0);
-    char port_text[16];
-    uint16_t port;
-    GetDlgItemTextA(panel,1102,port_text,sizeof(port_text));
-    if (rd_pair_port(port_text,&port) || index<0 || index>=monitor_count) {
-        status(L"Проверьте порт и выбранный монитор.");
-        return;
-    }
-    session=(sharing){.fps=20,.quality=80,.monitor=monitors[index]};
-    char code[RD_CODE_SIZE], invite[64], relay_host[256], room[9];
-    if (rd_pair_new(session.key,code)) { status(L"Ошибка генерации кода."); return; }
-    rd_transport_config cfg={0};
-    rd_transport_config_default(&cfg);
-    cfg.port=port;
-    if (IsDlgButtonChecked(panel,1116)) {
-        unsigned int r;
-        if (BCryptGenRandom(NULL,(PUCHAR)&r,sizeof(r),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
-            goto done;
-        snprintf(room,sizeof(room),"%08X",r);
-        GetDlgItemTextA(panel,1101,relay_host,sizeof(relay_host));
-        if (!relay_host[0]) { status(L"Введите адрес ретранслятора."); goto done; }
-        cfg.bind_address=relay_host;
-        cfg.relay_room=room;
-        snprintf(invite,sizeof(invite),"R%s-%s",room,code);
-    } else snprintf(invite,sizeof(invite),"%s",code);
-    if (!cfg.relay_room) {
-        struct in_addr address;
-        GetDlgItemTextA(panel,1101,relay_host,sizeof(relay_host));
-        if (inet_pton(AF_INET,relay_host,&address)!=1 || address.s_addr==INADDR_ANY) {
-            status(L"Выберите локальный IPv4-адрес.");
-            goto done;
-        }
-        cfg.bind_address=relay_host;
-    }
-    if (local_only) cfg.bind_address="127.0.0.1";
-    cfg.pairing_key=session.key;
-    cfg.single_peer=1;
-    cfg.is_server=1;
-    cfg.on_connect=connected;
-    cfg.on_disconnect=disconnected;
-    cfg.on_message=message;
-    cfg.on_tick=host_on_tick;
-    session.server=rd_transport_create(&cfg);
-    if (!session.server) {
-        status(cfg.relay_room ? L"Не удалось подключиться к ретранслятору." : L"Не удалось открыть порт. Выберите другой.");
-        goto done;
-    }
-    rd_screen_config capture={.monitor_index=index, .preferred_backend=RD_SCREEN_GDI,
-                              .output_format=RD_FRAME_BGRA32, .capture_cursor=1};
+    if(index<0||index>=monitor_count)return -1;
+    session.monitor=monitors[index];
+    rd_screen_config capture={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
+                              .output_format=RD_FRAME_BGRA32,.capture_cursor=1};
     session.capture=rd_screen_create(&capture);
     session.input=rd_input_create(NULL);
-    if (!session.capture || !session.input || !same_monitor() ||
-        host_ensure_buffer(&session.pixels,&session.pixel_cap,
-                           (size_t)session.monitor.width*session.monitor.height*4)) {
-        status(L"Проверьте доступ к выбранному монитору.");
-        goto done;
-    }
-    SetDlgItemTextA(panel,1104,invite);
-    SetDlgItemTextW(panel,1115,RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12)?
-        L"Ctrl + Alt + F12     Завершить показ":L"Для отключения закройте это окно.");
-    controls();
-    status(L"Передайте адрес, порт и код участнику. Код действует 5 минут.");
-    session.started=GetTickCount64();
-    rd_transport_start(session.server,NULL);
-    if (!session.stopped) status(L"Канал закрыт. Создайте новый код.");
-done:
-    rd_chat_close();
+    if(!session.capture || !session.input || !same_monitor() ||
+       host_ensure_buffer(&session.pixels,&session.pixel_cap,
+                          (size_t)session.monitor.width*session.monitor.height*4))return -1;
+    return 0;
+}
+
+static void destroy_server(void) {
+    int used=session.peer!=NULL || session.access;
+    if(used)rd_chat_close();
     UnregisterHotKey(panel,1);
     rd_sound_close(&session.audio);
     rd_file_close(&session.file);
@@ -597,38 +603,154 @@ done:
     free(session.scaled);
     free(session.previous);
     rd_image_free(&session.jpeg);
+    if(discovery!=INVALID_SOCKET)closesocket(discovery);
+    discovery=INVALID_SOCKET;
     SecureZeroMemory(&session,sizeof(session));
-    SecureZeroMemory(code,sizeof(code));
-    SecureZeroMemory(invite,sizeof(invite));
     SetDlgItemTextW(panel,1104,L"");
-    for (int i=1105;i<=1107;++i) CheckDlgButton(panel,i,BST_UNCHECKED);
-    CheckDlgButton(panel,1117,BST_UNCHECKED);
-    list_monitors();
-    controls();
-    if (closing) {
-        if (embedded) PostMessageW(root(),WM_CLOSE,0,0);
-        else EndDialog(panel,0);
+    if(used) {
+        for(int i=1105;i<=1107;i++)CheckDlgButton(panel,i,BST_UNCHECKED);
+        CheckDlgButton(panel,1117,BST_UNCHECKED);
     }
+    controls();
 }
 
-static void addresses(HWND box) {
-    ULONG bytes=0;
-    GetAdaptersAddresses(AF_INET,0,NULL,NULL,&bytes);
-    IP_ADAPTER_ADDRESSES *all=malloc(bytes);
-    if (!local_only && all && GetAdaptersAddresses(AF_INET,0,NULL,all,&bytes)==NO_ERROR) {
-        for (IP_ADAPTER_ADDRESSES *a=all; a; a=a->Next) {
-            if (a->OperStatus!=IfOperStatusUp || a->IfType==IF_TYPE_SOFTWARE_LOOPBACK) continue;
-            for (IP_ADAPTER_UNICAST_ADDRESS *u=a->FirstUnicastAddress; u; u=u->Next) {
-                struct sockaddr_in *v=(struct sockaddr_in*)u->Address.lpSockaddr;
-                char ip[INET_ADDRSTRLEN];
-                if (v && v->sin_family==AF_INET && inet_ntop(AF_INET,&v->sin_addr,ip,sizeof(ip)))
-                    SendMessageA(box,CB_ADDSTRING,0,(LPARAM)ip);
-            }
-        }
+static unsigned __stdcall register_host(void *unused) {
+    (void)unused;
+    if(rd_network_load(&registration.net))return 0;
+    if(local_only && registration.net.relay[0] && strcmp(registration.net.relay,"127.0.0.1"))return 0;
+    if(rd_password_key(device_id,registration.password,registration.key))return 0;
+    rd_transport_config cfg;
+    rd_transport_config_default(&cfg);
+    cfg.port=listen_port;
+    cfg.bind_address=local_only?"127.0.0.1":NULL;
+    if(*registration.net.relay) {
+        rd_id_room(device_id,registration.room);
+        cfg.bind_address=registration.net.relay;
+        cfg.port=registration.net.port;
+        cfg.relay_room=registration.room;
+        cfg.register_id=1;
     }
-    free(all);
-    SendMessageW(box,CB_ADDSTRING,0,(LPARAM)L"127.0.0.1");
-    SendMessageW(box,CB_SETCURSEL,0,0);
+    cfg.pairing_key=registration.key;
+    cfg.single_peer=1;
+    cfg.is_server=1;
+    cfg.on_connect=connected;
+    cfg.on_disconnect=disconnected;
+    cfg.on_message=message;
+    registration.server=rd_transport_create(&cfg);
+    return 0;
+}
+
+/* The worker owns registration until its thread handle signals. After that,
+ * the UI thread alone drives the transport and any dialogs it creates. */
+static void retire(int renew) {
+    if(worker) {
+        discard_worker=1;
+        return;
+    }
+    if(session.server)destroy_server();
+    if(renew) {
+        SecureZeroMemory(&registration,sizeof(registration));
+        issued=0;
+    }
+    retry_after=0;
+}
+static void registration_tick(void) {
+    ULONGLONG now=GetTickCount64();
+    if(worker) {
+        if(WaitForSingleObject(worker,0)!=WAIT_OBJECT_0)return;
+        CloseHandle(worker);
+        worker=NULL;
+        if(discard_worker || suspended || !accepting || closing) {
+            discard_worker=0;
+            rd_transport_destroy(registration.server);
+            retire(1);
+            return;
+        }
+        session.server=registration.server;
+        registration.server=NULL;
+        if(session.server && !*registration.net.relay) {
+            discovery=rd_discovery_open(local_only);
+            if(discovery==INVALID_SOCKET)destroy_server();
+        }
+        if(!session.server) {
+            status(*registration.net.relay ? L"Сервер ID недоступен или ID занят. Повтор через 10 секунд." :
+                L"Не удалось начать приём запросов. Закройте второй экземпляр приложения.");
+            retry_after=now+10000;
+            controls();
+            return;
+        }
+        session.quality=80;
+        session.fps=20;
+        SetDlgItemTextA(panel,1104,registration.password);
+        status(*registration.net.relay?L"Сервер ID подключён. Показ начнётся только с вашего разрешения.":
+               L"Доступно в локальной сети. Для интернета настройте общий сервер ID.");
+        controls();
+    }
+    if(suspended || !accepting || closing)return;
+    if(!session.server) {
+        if(now<retry_after || !IsWindowVisible(panel))return;
+        if(!issued || now-issued>=RD_ID_TTL) {
+            if(rd_password_new(registration.password)) {
+                status(L"Не удалось создать пароль.");retry_after=now+10000;return;
+            }
+            issued=now;
+        }
+        worker=(HANDLE)_beginthreadex(NULL,0,register_host,NULL,0,NULL);
+        if(!worker){status(L"Ошибка запуска регистрации.");retry_after=now+10000;}
+        return;
+    }
+    if(!session.peer && now-issued>=RD_ID_TTL) {
+        retire(1);
+        return;
+    }
+    if(!session.peer && discovery!=INVALID_SOCKET)
+        rd_discovery_tick(discovery,device_id,rd_transport_listening_port(session.server));
+    int rc=rd_transport_poll_server(session.server);
+    if(!rc && !session.stopped)host_on_tick();
+    if(rc || session.stopped) {
+        int rotate=session.stopped || session.peer || session.access;
+        if(!rotate)status(L"Повторное подключение к серверу ID…");
+        retire(rotate);
+        retry_after=now+(rotate?1400:800);
+    }
+}
+static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
+    INT_PTR color=rd_colors(m,a,b,PAPER);
+    if(color)return color;
+    if(m==WM_INITDIALOG) {
+        rd_brand_window(w);
+        rd_textfont(GetDlgItem(w,1500),20,600);
+        rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
+        rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
+        SendDlgItemMessageW(w,1601,EM_SETLIMITTEXT,265,0);
+        SendDlgItemMessageW(w,1601,EM_SETCUEBANNER,TRUE,(LPARAM)L"Локальная сеть");
+        rd_network net;
+        if(!rd_network_load(&net) && *net.relay) {
+            wchar_t address[288];
+            swprintf(address,288,L"%hs:%u",net.relay,net.port);
+            SetDlgItemTextW(w,1601,address);
+        }
+        SetFocus(GetDlgItem(w,1601));
+        return FALSE;
+    }
+    if(m==WM_CLOSE || (m==WM_COMMAND && LOWORD(a)==IDCANCEL)) {
+        EndDialog(w,IDCANCEL);return TRUE;
+    }
+    if(m==WM_COMMAND && LOWORD(a)==IDOK) {
+        char address[280];
+        GetDlgItemTextA(w,1601,address,sizeof(address));
+        rd_network net;
+        if(rd_network_parse(address,&net)) {
+            SetDlgItemTextW(w,1602,L"Введите имя сервера или адрес в формате сервер:порт.");
+            return TRUE;
+        }
+        if(rd_network_save(&net)) {
+            SetDlgItemTextW(w,1602,L"Не удалось сохранить настройки сервера.");
+            return TRUE;
+        }
+        EndDialog(w,IDOK);return TRUE;
+    }
+    return FALSE;
 }
 
 static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
@@ -636,14 +758,46 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         panel=hwnd;
         embedded=!!(GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_CHILD);
         style_share();
-        addresses(GetDlgItem(hwnd,1101));
-        SetDlgItemInt(hwnd,1102,(UINT)l,FALSE);
-        SendDlgItemMessageW(hwnd,1102,EM_SETLIMITTEXT,5,0);
+        listen_port=(uint16_t)l;
         list_monitors();
+        if(rd_transport_init() || rd_id_load(device_id)) {
+            device_id[0]=0;
+            status(L"Не удалось получить ID. Проверьте доступ к локальному профилю.");
+        } else {
+            wchar_t name[80];
+            swprintf(name,80,L"Local\\RemoteDesktop.ID.%hs",device_id);
+            instance=CreateMutexW(NULL,FALSE,name);
+            accepting=!outgoing && instance && GetLastError()!=ERROR_ALREADY_EXISTS;
+            SetDlgItemTextA(hwnd,1101,device_id);
+            status(accepting?L"Ожидание регистрации ID…":L"Для входящих подключений используйте первое окно.");
+        }
         controls();
+        SetTimer(hwnd,42,16,NULL);
         return TRUE;
     }
-    if (msg==WM_DESTROY) { UnregisterHotKey(hwnd,1); panel=NULL; return FALSE; }
+    if(msg==WM_TIMER && w==42) {
+        if(!ticking && (session.peer || IsWindowEnabled(root()))) {
+            ticking=1;
+            registration_tick();
+            ticking=0;
+            if(closing)PostMessageW(root(),WM_CLOSE,0,0);
+        }
+        return TRUE;
+    }
+    if (msg==WM_DESTROY) {
+        KillTimer(hwnd,42);
+        closing=1;
+        if(worker) {
+            WaitForSingleObject(worker,INFINITE);
+            CloseHandle(worker);worker=NULL;
+            rd_transport_destroy(registration.server);
+        }
+        if(session.server)destroy_server();
+        if(instance)CloseHandle(instance);
+        SecureZeroMemory(&registration,sizeof(registration));
+        UnregisterHotKey(hwnd,1);panel=NULL;
+        return FALSE;
+    }
     if (msg==WM_PAINT) { paint_share();return TRUE; }
     if (msg==WM_SIZE && panel && GetDlgItem(hwnd,1101)) arrange();
     if (msg==WM_ERASEBKGND) return TRUE;
@@ -651,42 +805,66 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (color) return color;
     if (msg==WM_HOTKEY && session.server) { stop_session(L"Сеанс остановлен."); return TRUE; }
     if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {
-        if (embedded) { if(session.server) stop_session(L"Показ завершён.");return TRUE; }
-        closing=1;
-        if (session.server) stop_session(L"Отключение");
-        else EndDialog(hwnd,0);
+        if (embedded) {
+            if(session.peer) stop_session(L"Показ завершён.");
+            return TRUE;
+        }
+        if(!rd_share_stop())EndDialog(hwnd,0);
         return TRUE;
     }
     if (msg==WM_COMMAND) {
         int id=LOWORD(w);
-        if (id==1118 && session.server && !session.peer) {
-            wchar_t address[256],port[10],code[64],invite[350];
-            GetDlgItemTextW(hwnd,1101,address,256);
-            GetDlgItemTextW(hwnd,1102,port,10);
-            GetDlgItemTextW(hwnd,1104,code,64);
-            swprintf(invite,350,L"%ls:%ls %ls",address,port,code);
-            status(rd_clip_set(root(),invite) ? L"Не удалось скопировать приглашение." :
-                   L"Адрес и код скопированы. Отправьте их личным сообщением.");
-            SecureZeroMemory(code,sizeof(code));
+        if(id==1103 && HIWORD(w)==CBN_SELCHANGE && session.peer && session.peer->authenticated) {
+            int index=(int)SendDlgItemMessageW(hwnd,1103,CB_GETCURSEL,0,0);
+            if(index!=session.monitor.index && swap_monitor(index)) {
+                SendDlgItemMessageW(hwnd,1103,CB_SETCURSEL,session.monitor.index,0);
+                status(L"Не удалось сменить монитор. Проверьте параметры экрана.");
+            }
+            return TRUE;
+        }
+
+        if(id==1119 || (id==1118 && session.server && !session.peer)) {
+            wchar_t invite[80],label[16];
+            rd_id_label(label,device_id);
+            if(id==1119)wcscpy(invite,label);
+            else swprintf(invite,80,L"%ls / %hs",label,registration.password);
+            status(rd_clip_set(root(),invite)?L"Не удалось скопировать данные.":
+                   id==1119?L"ID скопирован":L"ID и пароль скопированы. Передайте их личным сообщением.");
             SecureZeroMemory(invite,sizeof(invite));
             return TRUE;
         }
-        if (id==1116 && !session.server) {
-            InvalidateRect(hwnd,NULL,FALSE);
-            int relay=IsDlgButtonChecked(hwnd,1116);
-            SetDlgItemInt(hwnd,1102,relay ? 21118 : DEFAULT_PORT,FALSE);
-            if (relay) SetDlgItemTextW(hwnd,1101,L"");
-            else SendDlgItemMessageW(hwnd,1101,CB_SETCURSEL,0,0);
-            status(relay ? L"Введите адрес вашего ретранслятора и его порт." :
-                           L"Прямое соединение. Выберите адрес для передачи участнику.");
+        if(id==1120 && session.server && !session.peer && !ticking) {
+            retire(1);
+            status(L"Обновление пароля…");
             return TRUE;
         }
-        if (id==1110 && IsWindowEnabled(GetDlgItem(hwnd,id))) {
-            if (!session.server) share();
-            else if (session.peer && !session.peer->authenticated) grant_access();
+        if(id==1116 && !session.peer && !ticking) {
+            ticking=1;
+            int ok=DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(108),root(),network_proc,0)==IDOK;
+            ticking=0;
+            if(ok) {
+                retire(1);
+                status(accepting?L"Применение настроек сети…":L"Настройки сети сохранены.");
+            }
             return TRUE;
         }
-        if (id==1111 && session.server) { stop_session(L"Показ завершён."); return TRUE; }
+        if(id==1110 && IsWindowEnabled(GetDlgItem(hwnd,id))) {
+            if(session.peer && !session.peer->authenticated)grant_access();
+            else if(!accepting && device_id[0]) {
+                accepting=1;retry_after=0;
+                status(L"Подключение…");controls();
+            }
+            return TRUE;
+        }
+        if(id==1111) {
+            if(session.peer)stop_session(L"Сеанс завершён.");
+            else if(!ticking) {
+                accepting=0;
+                retire(1);controls();
+                status(L"Новые запросы не принимаются.");
+            }
+            return TRUE;
+        }
         if ((id>=1105 && id<=1107) || id==1117) {
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
@@ -710,15 +888,30 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 
 
 HWND rd_share_create(HWND parent) {
-    return CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(105),parent,host_proc,DEFAULT_PORT);
+    return CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(105),parent,host_proc,0);
 }
 int rd_share_stop(void) {
-    if (!session.server) return 0;
     closing=1;
-    stop_session(L"Отключение");
-    return 1;
+    if(ticking && session.server) {
+        stop_session(L"Отключение");
+        return 1;
+    }
+    return 0;
+}
+void rd_share_suspend(int pause) {
+    if(!panel || suspended==pause)return;
+    suspended=pause;
+    if(pause)retire(1);
+}
+void rd_share_options(int loopback,int only_outgoing) {
+    local_only=loopback;
+    outgoing=only_outgoing;
+}
+int rd_share_is_self(const char *id) {
+    return !strcmp(id,device_id);
 }
 int rd_share_run(int loopback,uint16_t port) {
     local_only=loopback;
+    rd_read_palette();
     return DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(103),NULL,host_proc,port)<0;
 }
