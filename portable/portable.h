@@ -1,6 +1,10 @@
 #pragma once
 #include "rd_protocol.h"
+#ifdef RD_BROADCAST
+#include "ios_worker.h"
+#else
 #include <SDL.h>
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +35,12 @@ void system_input(const uint32_t v[5]);
 void system_release(void);
 void system_stop(void);
 void system_init(void);
+#if defined(__IPHONEOS__) && !defined(RD_BROADCAST)
+int broadcast_start(App *app);
+int broadcast_tick(App *app);
+void broadcast_stop(void);
+int broadcast_allow(void);
+#endif
 #if defined(__ANDROID__)
 int touch_available(void);
 #endif

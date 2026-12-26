@@ -32,6 +32,7 @@ static int random_bytes(void *buf,size_t n) {
     mbedtls_entropy_free(&ctx);
     return rc;
 }
+#ifndef RD_BROADCAST
 int rd_identity(App *a) {
     char *dir=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
     if(!dir)return -1;
@@ -50,6 +51,7 @@ int rd_identity(App *a) {
     int ok=fwrite(a->id,1,9,f)==9;
     return fclose(f)||!ok?-1:0;
 }
+#endif
 int rd_code(App *a) {
     unsigned char r[16];
     if(random_bytes(r,sizeof(r)))return -1;

@@ -14,8 +14,12 @@
 static App app;
 static int running=1,click,mx,my;
 static int allowed_control;
+static int broadcasting;
 static SDL_Rect area;
 static void stop(const char *text) {
+#ifdef __IPHONEOS__
+    if(broadcasting){broadcast_stop();broadcasting=0;}
+#endif
     if(app.hosting)system_stop();
     rd_end(&app);
     SDL_DestroyTexture(app.image);app.image=NULL;
@@ -96,6 +100,13 @@ static void connect_now(void) {
     if(rd_open(&app))stop("Connection failed");
 }
 static void approve(int control) {
+#ifdef __IPHONEOS__
+    if(broadcasting) {
+        if(!broadcast_allow()){stop("Broadcast unavailable");return;}
+        app.access=1;app.state=ACTIVE;strcpy(app.status,"Stop here or in Control Center");
+        return;
+    }
+#endif
     if(!system_ready(control)){stop("Screen access unavailable. Check system permissions.");return;}
     app.access=control?3:1;
     app.state=ACTIVE;
@@ -141,7 +152,14 @@ static void screen(int w,int h) {
         if(button(20,325,360,"Receive a connection",navy)) {
             select_field(0);app.hosting=1;
             strcpy(app.status,"Registering ID...");
-            if(rd_code(&app)||rd_open(&app))stop("Cannot register ID");
+            if(rd_code(&app))stop("Cannot create password");
+#ifdef __IPHONEOS__
+            else if((broadcasting=broadcast_start(&app))) {
+                app.state=DIAL;app.started=SDL_GetTicks();
+                strcpy(app.status,"Tap the system broadcast button above");
+            }
+#endif
+            else if(rd_open(&app))stop("Cannot register ID");
         }
     } else if(app.state==VERIFY) {
         edit(3,128,"Authenticator code");
@@ -152,7 +170,7 @@ static void screen(int w,int h) {
         }
     } else if(app.state==APPROVE) {
         text((SDL_Rect){10,122,380,42},"Incoming request. Allow sharing?",navy,1.6f);
-        if(button(20,182,360,"Share screen only",blue))approve(0);
+        if(button(20,182,360,broadcasting?"Share entire device screen":"Share screen only",blue))approve(0);
 #ifdef __ANDROID__
         if(touch_available()) {
             if(button(20,240,360,"Share screen + taps in one app",navy))approve(1);
@@ -354,9 +372,12 @@ int main(int argc,char **argv) {
         click=0;
         SDL_Event e;
         while(SDL_PollEvent(&e))events(e);
+#ifdef __IPHONEOS__
+        if(broadcasting && !broadcast_tick(&app))stop("Broadcast ended");
+#endif
         if(app.link && (app.state==ENDED||rd_poll(&app)))stop("Session ended or device unavailable");
         Uint32 now=SDL_GetTicks();
-        if(app.state==ACTIVE && app.hosting && app.seq-app.ack<2 && now-app.last_frame>=1000/app.fps) {
+        if(app.state==ACTIVE && app.hosting && !broadcasting && app.seq-app.ack<2 && now-app.last_frame>=1000/app.fps) {
             app.last_frame=now;capture(&app);
         } else if(app.state==ACTIVE && !app.hosting && now-app.ping>=1800) {
             app.ping=now;uint64_t stamp=now;rd_send(&app,RD_MSG_PING,&stamp,8);

@@ -50,10 +50,25 @@ if(APPLE)
         MACOSX_BUNDLE_BUNDLE_VERSION 3 MACOSX_BUNDLE_SHORT_VERSION_STRING 0.3.0
         XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
     if(IOS)
-        target_sources(${APP} PRIVATE replay.m)
-        set_source_files_properties(replay.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(${APP} PRIVATE replay.m ios_picker.m)
+        set_source_files_properties(replay.m ios_picker.m broadcast.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        add_executable(ScreenBroadcast broadcast.m link.c ../src/rd_protocol.c)
+        target_compile_definitions(ScreenBroadcast PRIVATE RD_BROADCAST=1 RD_SERVERS="${RD_SERVERS}")
+        target_include_directories(ScreenBroadcast PRIVATE ../include ${stb_SOURCE_DIR})
+        target_compile_options(ScreenBroadcast PRIVATE -fapplication-extension)
+        target_link_options(ScreenBroadcast PRIVATE -fapplication-extension -Wl,-e,_NSExtensionMain)
+        target_link_libraries(ScreenBroadcast PRIVATE mbedtls mbedx509 mbedcrypto m "-framework Foundation"
+            "-framework ReplayKit" "-framework CoreMedia" "-framework CoreVideo")
+        add_dependencies(${APP} ScreenBroadcast)
+        set(extension "$<TARGET_BUNDLE_DIR:${APP}>/PlugIns/ScreenBroadcast.appex")
+        add_custom_command(TARGET ${APP} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${extension}"
+            COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:ScreenBroadcast>" "${extension}/ScreenBroadcast"
+            COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/Broadcast.plist" "${extension}/Info.plist"
+            VERBATIM)
         target_link_libraries(${APP} PRIVATE "-framework ReplayKit" "-framework CoreMedia" "-framework CoreVideo" "-framework UIKit")
-        set_target_properties(${APP} PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist")
+        set_target_properties(${APP} PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist"
+            XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/RemoteDesktop.entitlements")
     else()
         target_link_libraries(${APP} PRIVATE "-framework ApplicationServices" "-framework CoreGraphics")
     endif()
