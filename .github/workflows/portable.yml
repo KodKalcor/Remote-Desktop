@@ -5,45 +5,57 @@ on:
       platform:
         description: Target
         type: choice
-        options: [all, linux, macos, ios, android]
+        options: [all, apple, linux, macos, ios, android]
         default: all
 permissions:
   contents: read
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - id: list
+        env:
+          REQUEST: ${{ inputs.platform }}
+        run: |
+          targets=$(jq -c --arg os "$REQUEST" '[.[] | select($os == "all" or .system == $os or ($os == "apple" and (.system == "ios" or .system == "macos")))]' <<'JSON'
+          [
+            {"system":"linux","runner":"ubuntu-24.04","target":"linux-x86_64"},
+            {"system":"macos","runner":"macos-15-intel","target":"macos-universal"},
+            {"system":"ios","runner":"macos-26","target":"ios-simulator-arm64","sdk":"iphonesimulator"},
+            {"system":"ios","runner":"macos-15-intel","target":"ios-device-arm64-unsigned","sdk":"iphoneos"},
+            {"system":"android","runner":"ubuntu-24.04","target":"android-arm64"}
+          ]
+          JSON
+          )
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
   build:
+    needs: select
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: linux, runner: ubuntu-24.04, target: linux-x86_64 }
-          - { system: macos, runner: macos-15, target: macos-universal }
-          - { system: ios, runner: macos-15, target: ios-simulator-arm64, sdk: iphonesimulator }
-          - { system: ios, runner: macos-15, target: ios-device-arm64-unsigned, sdk: iphoneos }
-          - { system: android, runner: ubuntu-24.04, target: android-arm64 }
+        include: ${{ fromJSON(needs.select.outputs.targets) }}
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
       RD_SERVERS: ${{ vars.RD_SERVERS }}
     steps:
-      - name: Select target
+      - name: Check relay configuration
         run: |
           test -n "$RD_SERVERS"
           echo "::add-mask::$RD_SERVERS"
-          if [[ '${{ inputs.platform }}' == all || '${{ inputs.platform }}' == '${{ matrix.system }}' ]]; then
-            echo "BUILD_THIS=1" >> "$GITHUB_ENV"
-          fi
       - uses: actions/checkout@v4
-        if: env.BUILD_THIS
         with:
           persist-credentials: false
       - name: Install Linux dependencies
-        if: env.BUILD_THIS && matrix.system == 'linux'
+        if: matrix.system == 'linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev xvfb xauth
       - name: Configure and build
-        if: env.BUILD_THIS && matrix.system != 'android'
+        if: matrix.system != 'android'
         run: |
           options=()
           case '${{ matrix.system }}' in
@@ -68,16 +80,16 @@ jobs:
             ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.3.0-${{ matrix.target }}.zip
           fi
       - uses: actions/setup-java@v4
-        if: env.BUILD_THIS && matrix.system == 'android'
+        if: matrix.system == 'android'
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        if: env.BUILD_THIS && matrix.system == 'android'
+        if: matrix.system == 'android'
         with:
           gradle-version: '8.9'
       - name: Build Android
-        if: env.BUILD_THIS && matrix.system == 'android'
+        if: matrix.system == 'android'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.2.12479018'
           mkdir sdl dist
@@ -88,7 +100,6 @@ jobs:
           cp portable/android/build/outputs/apk/debug/*.apk dist/Remote-Desktop-0.3.0-android-arm64-debug.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
       - uses: actions/upload-artifact@v4
-        if: env.BUILD_THIS
         with:
           name: ${{ matrix.target }}
           path: dist/*
