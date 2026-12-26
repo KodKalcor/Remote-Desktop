@@ -82,6 +82,8 @@ typedef struct rd_transport_config {
     const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
     int single_peer;
     const char *relay_room; /* 8 hex characters, separate from the key */
+    const char *alternate_relay;
+    uint16_t alternate_port;
     int register_id;
     rd_on_connect_fn on_connect;
     rd_on_disconnect_fn on_disconnect;

@@ -1,8 +1,21 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.2.0 LANGUAGES C RC)
+project(remote_desktop VERSION 0.2.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+
+add_executable(rd-relay src/relay_main.c)
+target_include_directories(rd-relay PRIVATE include)
+if(NOT WIN32)
+    install(TARGETS rd-relay RUNTIME DESTINATION bin)
+    return()
+endif()
+
+enable_language(RC)
+target_link_libraries(rd-relay PRIVATE ws2_32)
+if(MINGW)
+    target_link_options(rd-relay PRIVATE -static -static-libgcc)
+endif()
 
 # Find mbedTLS
 find_package(MbedTLS 3.6 CONFIG REQUIRED)
@@ -56,6 +69,23 @@ add_library(rd_core
     src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
+set(RD_DEFAULT_RELAY "" CACHE STRING "One or two ID servers separated by a comma")
+if(RD_DEFAULT_RELAY MATCHES ";|^,|,$|,.*,")
+    message(FATAL_ERROR "Use one or two comma-separated ID servers")
+endif()
+string(REPLACE "," ";" relay_addresses "${RD_DEFAULT_RELAY}")
+foreach(address IN LISTS relay_addresses)
+    if(NOT address MATCHES "^([a-zA-Z0-9.-]+)(:([0-9]+))?$")
+        message(FATAL_ERROR "RD_DEFAULT_RELAY must be a hostname with optional TCP port")
+    endif()
+    string(LENGTH "${CMAKE_MATCH_1}" host_length)
+    string(LENGTH "${CMAKE_MATCH_3}" port_length)
+    if(host_length GREATER 253 OR port_length GREATER 5 OR
+       (port_length AND (CMAKE_MATCH_3 LESS 1 OR CMAKE_MATCH_3 GREATER 65535)))
+        message(FATAL_ERROR "Invalid RD_DEFAULT_RELAY host length or port")
+    endif()
+endforeach()
+target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
 set_source_files_properties(src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
@@ -100,10 +130,9 @@ endfunction()
 
 rd_desktop_app(rd-host src/host_main.c)
 rd_desktop_app(rd-client src/client_main.c)
-add_executable(rd-relay src/relay_main.c)
-target_link_libraries(rd-relay PRIVATE rd_core)
 add_executable(rd-codex src/codex_main.c)
 target_link_libraries(rd-codex PRIVATE rd_core yyjson)
+target_compile_definitions(rd-codex PRIVATE RD_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
 if (BUILD_TESTING)
@@ -125,6 +154,8 @@ if (BUILD_TESTING)
 endif()
 
 install(TARGETS rd-host rd-client rd-relay rd-codex RUNTIME DESTINATION bin COMPONENT desktop)
+install(FILES res/rd-server.ini.example DESTINATION bin COMPONENT desktop)
+install(FILES deploy/rd-relay.service DESTINATION deploy COMPONENT desktop)
 install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES res/logo-header.svg DESTINATION res COMPONENT desktop)

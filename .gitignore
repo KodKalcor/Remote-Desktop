@@ -10,3 +10,5 @@
 *.pem
 .env
 .env.*
+rd-server.ini
+rd-relay.conf

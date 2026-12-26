@@ -127,7 +127,7 @@ static void request(char *line,size_t length) {
             yyjson_equals_str(version,"2024-11-05")?"2024-11-05":"2025-11-25";
         char reply[512];
         snprintf(reply,sizeof(reply),"{\"protocolVersion\":\"%s\",\"capabilities\":{\"tools\":{}},"
-                  "\"serverInfo\":{\"name\":\"remote-desktop\",\"version\":\"0.2.0\"}}",selected);
+                  "\"serverInfo\":{\"name\":\"remote-desktop\",\"version\":\"" RD_VERSION "\"}}",selected);
         result(id,reply);
         initialized=1;
     } else if (yyjson_equals_str(method,"ping")) result(id,"{}");

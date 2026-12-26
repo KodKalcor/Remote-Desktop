@@ -4,6 +4,7 @@
 #include "rd_transport.h"
 #include "rd_screen.h"
 #include "rd_input.h"
+#include "rd_port.h"
 
 #define RD_ACCESS_VIEW 1
 #define RD_ACCESS_CONTROL 2
@@ -18,7 +19,6 @@
 int rd_pair_new(unsigned char key[16], char code[RD_CODE_SIZE]);
 int rd_pair_parse(const char *code, unsigned char key[16]);
 int rd_invitation_parse(const char *text, char room[9], unsigned char key[16]);
-int rd_pair_port(const char *text, uint16_t *value);
 RECT rd_fit(int w, int h, int fw, int fh);
 int rd_map_pointer(RECT view, POINT point, int *x, int *y, int clamp);
 void rd_input_pack(uint8_t buf[RD_INPUT_SIZE], const rd_input_event *event);

@@ -44,6 +44,7 @@ struct rd_tls_ctx {
 /* Server structure */
 struct rd_server {
     rd_socket_t listen_socket;
+    uint64_t relay_seen_ms;
     rd_transport_config config;
     rd_connection **connections;
     size_t max_connections;
@@ -319,10 +320,12 @@ static int socket_wait_ready(rd_socket_t sock, int for_write, int timeout_ms) {
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
 
+    fd_set errors=fds;
     int ret = select((int)sock + 1,
                      for_write ? NULL : &fds,
                      for_write ? &fds : NULL,
-                     NULL, &tv);
+                     &errors, &tv);
+    if(ret>0 && FD_ISSET(sock,&errors))return -1;
     if (ret < 0) {
 #ifdef _WIN32
         return WSAGetLastError() == WSAEINTR ? 0 : -1;
@@ -457,47 +460,49 @@ static int socket_accept(rd_socket_t listen_sock, rd_socket_t *client_sock) {
     return 0;
 }
 
-static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock) {
-    *sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (*sock == RD_SOCKET_INVALID) {
-        return -1;
-    }
-
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = inet_addr(host);
-    if (addr.sin_addr.s_addr == INADDR_NONE) {
-        /* Try DNS resolution */
-        struct hostent *he = gethostbyname(host);
-        if (!he) {
-            socket_close(*sock);
-            return -1;
-        }
-        memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
-    }
-
-    if (socket_set_nonblocking(*sock) != 0) { socket_close(*sock); return -1; }
-    if (connect(*sock, (struct sockaddr *)&addr, sizeof(addr)) == RD_SOCKET_ERROR) {
+static int connect_address(rd_socket_t s, const struct addrinfo *addr, int timeout_ms) {
+    if (socket_set_nonblocking(s))return -1;
+    if (connect(s,addr->ai_addr,(int)addr->ai_addrlen)==RD_SOCKET_ERROR) {
 #ifdef _WIN32
         int err = WSAGetLastError();
-        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+        if (err!=WSAEWOULDBLOCK && err!=WSAEINPROGRESS)return -1;
+        int n=sizeof(int);
 #else
-        if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+        if (errno!=EINPROGRESS && errno!=EWOULDBLOCK)return -1;
+        socklen_t n=sizeof(int);
 #endif
-            socket_close(*sock);
-            return -1;
-        }
-        int status = 0;
-        int n = sizeof(status);
-        if (socket_wait_ready(*sock, 1, 5000) <= 0 ||
-            getsockopt(*sock, SOL_SOCKET, SO_ERROR, (char *)&status, &n) != 0 || status) {
-            socket_close(*sock);
-            return -1;
-        }
+        int status=0;
+        if(socket_wait_ready(s,1,timeout_ms)<=0 ||
+           getsockopt(s,SOL_SOCKET,SO_ERROR,(char *)&status,&n) || status)return -1;
     }
-
     return 0;
+}
+
+static int socket_connect(const char *host, uint16_t port, rd_socket_t *sock) {
+    struct addrinfo hints={0},*addresses=NULL;
+    hints.ai_family=AF_UNSPEC;
+    hints.ai_socktype=SOCK_STREAM;
+    hints.ai_protocol=IPPROTO_TCP;
+    char service[6];
+    snprintf(service,sizeof(service),"%u",port);
+    *sock=RD_SOCKET_INVALID;
+    if(!host || getaddrinfo(host,service,&hints,&addresses))return -1;
+    uint64_t deadline=GetTickCount64()+6000;
+    for (struct addrinfo *addr=addresses;addr;addr=addr->ai_next) {
+        uint64_t now=GetTickCount64();
+        if(now>=deadline)break;
+        int timeout=(int)(deadline-now);
+        if(addr->ai_next && timeout>2000)timeout=2000;
+        rd_socket_t s=socket(addr->ai_family,addr->ai_socktype,addr->ai_protocol);
+        if(s==RD_SOCKET_INVALID)continue;
+        if(!connect_address(s,addr,timeout)) {
+            *sock=s;
+            break;
+        }
+        socket_close(s);
+    }
+    freeaddrinfo(addresses);
+    return *sock==RD_SOCKET_INVALID?-1:0;
 }
 
 static int socket_set_nonblocking(rd_socket_t sock) {
@@ -525,17 +530,17 @@ static void socket_close(rd_socket_t sock) {
 static void connection_get_peer_addr(rd_socket_t sock, char *buf, size_t buf_size) {
     if (!buf || buf_size == 0) return;
     buf[0] = '\0';
-    struct sockaddr_in peer;
+    struct sockaddr_storage peer;
 #ifdef _WIN32
     int len = (int)sizeof(peer);
 #else
     socklen_t len = sizeof(peer);
 #endif
     if (getpeername(sock, (struct sockaddr *)&peer, &len) == 0) {
-        char ip[INET_ADDRSTRLEN] = "";
-        if (inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip))) {
-            snprintf(buf, buf_size, "%s:%u", ip, (unsigned)ntohs(peer.sin_port));
-        }
+        char ip[INET6_ADDRSTRLEN+12],port[6];
+        if(!getnameinfo((struct sockaddr*)&peer,len,ip,sizeof(ip),port,sizeof(port),
+                        NI_NUMERICHOST|NI_NUMERICSERV))
+            snprintf(buf,buf_size,peer.ss_family==AF_INET6?"[%s]:%s":"%s:%s",ip,port);
     }
 }
 
@@ -683,7 +688,7 @@ static int connection_process_messages(rd_connection *conn) {
 
 /* The relay only sees a role and room number. The TLS handshake runs
  * between the two desktop apps once the relay acknowledges the pairing. */
-static rd_socket_t relay_connect(const rd_transport_config *cfg, char role) {
+static rd_socket_t relay_try(const rd_transport_config *cfg, char role) {
     rd_socket_t sock;
     if (!cfg->pairing_key || !cfg->bind_address || strlen(cfg->relay_room)!=8 ||
         socket_connect(cfg->bind_address,cfg->port,&sock)) return RD_SOCKET_INVALID;
@@ -695,9 +700,9 @@ static rd_socket_t relay_connect(const rd_transport_config *cfg, char role) {
         socket_close(sock);
         return RD_SOCKET_INVALID;
     }
-    if(registering) {
+    if(registering || role=='C') {
         char status=0;
-        if(socket_wait_ready(sock,0,5000)<=0 || recv(sock,&status,1,0)!=1 || status!='=') {
+        if(socket_wait_ready(sock,0,5000)<=0 || recv(sock,&status,1,0)!=1 || status!=(registering?'=':'+')) {
             socket_close(sock);
             return RD_SOCKET_INVALID;
         }
@@ -705,9 +710,13 @@ static rd_socket_t relay_connect(const rd_transport_config *cfg, char role) {
     return sock;
 }
 
-static int relay_ack(rd_socket_t sock) {
-    char ack=0;
-    return recv(sock,&ack,1,0)==1 && ack=='+' ? 0 : -1;
+static rd_socket_t relay_connect(const rd_transport_config *cfg,char role) {
+    rd_socket_t s=relay_try(cfg,role);
+    if(s!=RD_SOCKET_INVALID || !cfg->alternate_relay)return s;
+    rd_transport_config alternate=*cfg;
+    alternate.bind_address=cfg->alternate_relay;
+    alternate.port=cfg->alternate_port;
+    return relay_try(&alternate,role);
 }
 
 /* Server implementation */
@@ -735,6 +744,7 @@ rd_server *rd_server_create(const rd_transport_config *config) {
         return NULL;
     }
     server->listen_socket = (rd_socket_t)listen_sock;
+    server->relay_seen_ms=GetTickCount64();
     socket_set_nonblocking(server->listen_socket);
 
     return server;
@@ -788,6 +798,11 @@ static int server_step(rd_server *server,long wait_us) {
     }
 
     /* Accept new connections */
+    /* A lost Wi-Fi or NAT mapping may not generate a TCP close. Waiting
+       registrations receive '*' every 25s. Retry after two missed pulses. */
+    if(server->config.register_id && server->listen_socket!=RD_SOCKET_INVALID &&
+       !FD_ISSET(server->listen_socket,&read_fds) &&
+       GetTickCount64()-server->relay_seen_ms>65000)return -1;
     if (server->listen_socket!=RD_SOCKET_INVALID && FD_ISSET(server->listen_socket, &read_fds)) {
         rd_socket_t client_sock;
         for (int n=0;n<8;++n) {
@@ -795,7 +810,10 @@ static int server_step(rd_server *server,long wait_us) {
                 if (n) break;
                 char ack;
                 if(recv(server->listen_socket,&ack,1,0)!=1)return -1;
-                if(ack=='*' && server->config.register_id)break;
+                if(ack=='*' && server->config.register_id) {
+                    server->relay_seen_ms=GetTickCount64();
+                    break;
+                }
                 if(ack!='+')return -1;
                 client_sock=server->listen_socket;
                 server->listen_socket=RD_SOCKET_INVALID;
@@ -949,10 +967,6 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
     if (config->relay_room) {
         sock=relay_connect(config,'C');
         if (sock==RD_SOCKET_INVALID) return NULL;
-        if (socket_wait_ready(sock,0,5000)<=0 || relay_ack(sock)) {
-            socket_close(sock);
-            return NULL;
-        }
     } else if (socket_connect(host, port, &sock) < 0) {
         return NULL;
     }

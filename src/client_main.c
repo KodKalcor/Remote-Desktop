@@ -221,18 +221,19 @@ static unsigned __stdcall dial(void *unused) {
     rd_transport_config cfg;
     rd_transport_config_default(&cfg);
     dial_error="Не удалось загрузить настройки сети";
-    if(rd_network_load(&network) || (loopback && *network.relay && strcmp(network.relay,"127.0.0.1")))goto done;
+    int rc=rd_network_load(&network);
+    if(rc==RD_NETWORK_MISSING)dial_error="Укажите сервер ID в настройках сети";
+    if(rc)goto done;
     dial_error="Не удалось подготовить подключение";
     if(rd_password_key(address.id,password,pairing))goto done;
     SecureZeroMemory(password,sizeof(password));
     if(*network.relay) {
         rd_id_room(address.id,room);
         cfg.relay_room=room;
-        cfg.bind_address=network.relay;
-        cfg.port=network.port;
+        if(rd_network_route(&network,address.id,0,loopback,&cfg))goto done;
         dial_error="Проверьте ID, пароль и доступность сервера ID";
     } else {
-        dial_error="ID не найден в локальной сети. Для интернета укажите общий сервер ID в настройках сети.";
+        dial_error="ID не найден. В настройках сети включён режим «Только локальная сеть».";
         if(rd_discovery_resolve(address.id,loopback,resolved,&cfg.port))goto done;
         cfg.bind_address=resolved;
         dial_error="Проверьте пароль и доступность удалённого компьютера";

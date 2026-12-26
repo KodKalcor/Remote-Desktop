@@ -23,6 +23,7 @@ static SOCKET discovery=INVALID_SOCKET;
 static ULONGLONG issued,retry_after;
 static struct {
     rd_network net;
+    int network_error;
     char password[20],room[9];
     unsigned char key[16];
     rd_transport *server;
@@ -616,8 +617,8 @@ static void destroy_server(void) {
 
 static unsigned __stdcall register_host(void *unused) {
     (void)unused;
-    if(rd_network_load(&registration.net))return 0;
-    if(local_only && registration.net.relay[0] && strcmp(registration.net.relay,"127.0.0.1"))return 0;
+    registration.network_error=rd_network_load(&registration.net);
+    if(registration.network_error)return 0;
     if(rd_password_key(device_id,registration.password,registration.key))return 0;
     rd_transport_config cfg;
     rd_transport_config_default(&cfg);
@@ -625,8 +626,7 @@ static unsigned __stdcall register_host(void *unused) {
     cfg.bind_address=local_only?"127.0.0.1":NULL;
     if(*registration.net.relay) {
         rd_id_room(device_id,registration.room);
-        cfg.bind_address=registration.net.relay;
-        cfg.port=registration.net.port;
+        if(rd_network_route(&registration.net,device_id,1,local_only,&cfg))return 0;
         cfg.relay_room=registration.room;
         cfg.register_id=1;
     }
@@ -673,7 +673,9 @@ static void registration_tick(void) {
             if(discovery==INVALID_SOCKET)destroy_server();
         }
         if(!session.server) {
-            status(*registration.net.relay ? L"Сервер ID недоступен или ID занят. Повтор через 10 секунд." :
+            status(registration.network_error==RD_NETWORK_MISSING ? L"Откройте настройки сети и укажите сервер ID для подключения через интернет." :
+                registration.network_error ? L"Проверьте адрес сервера ID в настройках сети." :
+                *registration.net.relay ? L"Сервер ID недоступен или ID занят. Повтор через 10 секунд." :
                 L"Не удалось начать приём запросов. Закройте второй экземпляр приложения.");
             retry_after=now+10000;
             controls();
@@ -682,8 +684,8 @@ static void registration_tick(void) {
         session.quality=80;
         session.fps=20;
         SetDlgItemTextA(panel,1104,registration.password);
-        status(*registration.net.relay?L"Сервер ID подключён. Показ начнётся только с вашего разрешения.":
-               L"Доступно в локальной сети. Для интернета настройте общий сервер ID.");
+        status(*registration.net.relay?L"Сервер ID подключён. Запросы требуют вашего разрешения.":
+               L"Включён режим «Только локальная сеть».");
         controls();
     }
     if(suspended || !accepting || closing)return;
@@ -714,6 +716,18 @@ static void registration_tick(void) {
         retry_after=now+(rotate?1400:800);
     }
 }
+static void display_server(HWND w,const rd_network *net) {
+    wchar_t address[544];
+    rd_network_format(net,address);
+    SetDlgItemTextW(w,1601,address);
+}
+static void network_mode(HWND w) {
+    int lan=IsDlgButtonChecked(w,1603)==BST_CHECKED;
+    EnableWindow(GetDlgItem(w,1601),!lan);
+    EnableWindow(GetDlgItem(w,1604),!lan);
+    SetDlgItemTextW(w,1602,lan?L"Поиск по ID будет работать только в одной сети.":
+                              L"Можно указать два связанных сервера через запятую.");
+}
 static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     INT_PTR color=rd_colors(m,a,b,PAPER);
     if(color)return color;
@@ -722,29 +736,45 @@ static INT_PTR CALLBACK network_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         rd_textfont(GetDlgItem(w,1500),20,600);
         rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
-        SendDlgItemMessageW(w,1601,EM_SETLIMITTEXT,265,0);
-        SendDlgItemMessageW(w,1601,EM_SETCUEBANNER,TRUE,(LPARAM)L"Локальная сеть");
+        SendDlgItemMessageW(w,1601,EM_SETLIMITTEXT,528,0);
+        SendDlgItemMessageW(w,1601,EM_SETCUEBANNER,TRUE,(LPARAM)L"Имя сервера ID");
         rd_network net;
-        if(!rd_network_load(&net) && *net.relay) {
-            wchar_t address[288];
-            swprintf(address,288,L"%hs:%u",net.relay,net.port);
-            SetDlgItemTextW(w,1601,address);
+        if(!rd_network_default(&net)) {
+            rd_style(GetDlgItem(w,1604),RD_QUIET,0,PAPER);
+            display_server(w,&net);
+        } else ShowWindow(GetDlgItem(w,1604),SW_HIDE);
+        if(!rd_network_load(&net)) {
+            if(*net.relay)display_server(w,&net);
+            else CheckDlgButton(w,1603,BST_CHECKED);
         }
-        SetFocus(GetDlgItem(w,1601));
+        network_mode(w);
+        SetFocus(GetDlgItem(w,IsWindowEnabled(GetDlgItem(w,1601))?1601:1603));
         return FALSE;
+    }
+    if(m==WM_COMMAND && LOWORD(a)==1603) { network_mode(w); return TRUE; }
+    if(m==WM_COMMAND && LOWORD(a)==1604) {
+        rd_network net;
+        if(!rd_network_default(&net))display_server(w,&net);
+        network_mode(w);
+        return TRUE;
     }
     if(m==WM_CLOSE || (m==WM_COMMAND && LOWORD(a)==IDCANCEL)) {
         EndDialog(w,IDCANCEL);return TRUE;
     }
     if(m==WM_COMMAND && LOWORD(a)==IDOK) {
-        char address[280];
-        GetDlgItemTextA(w,1601,address,sizeof(address));
-        rd_network net;
-        if(rd_network_parse(address,&net)) {
-            SetDlgItemTextW(w,1602,L"Введите имя сервера или адрес в формате сервер:порт.");
+        int lan=IsDlgButtonChecked(w,1603)==BST_CHECKED;
+        char address[544]={0};
+        if(!lan)GetDlgItemTextA(w,1601,address,sizeof(address));
+        rd_network net,bundled;
+        if((!lan && !*address)||rd_network_parse(address,&net)) {
+            SetDlgItemTextW(w,1602,L"Укажите имя сервера ID. После имени можно добавить порт.");
+            SetFocus(GetDlgItem(w,1601));
             return TRUE;
         }
-        if(rd_network_save(&net)) {
+        int use_default=!lan && !rd_network_default(&bundled) &&
+            !_stricmp(bundled.relay,net.relay) && net.port==bundled.port &&
+            !_stricmp(bundled.second,net.second) && net.second_port==bundled.second_port;
+        if(rd_network_save(use_default?NULL:&net)) {
             SetDlgItemTextW(w,1602,L"Не удалось сохранить настройки сервера.");
             return TRUE;
         }

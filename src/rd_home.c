@@ -136,6 +136,11 @@ static void connect_to(rd_ui *u,int files,const char *password) {
     if (u->sharing || !u->callbacks.on_connect) return;
     rd_connection_info info={0};
     if (!read_address(u,&info)) return;
+    rd_network net;
+    if(rd_network_load(&net)) {
+        SendMessageW(u->share,WM_COMMAND,1116,0);
+        if(rd_network_load(&net) || u->sharing)return;
+    }
     if(password && strlen(password)<sizeof(info.code))strcpy(info.code,password);
     int ok=DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&info)==IDOK;
     if(ok && !u->sharing) {

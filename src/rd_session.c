@@ -45,14 +45,6 @@ int rd_invitation_parse(const char *text, char room[9], unsigned char key[16]) {
     return rd_pair_parse(text,key);
 }
 
-int rd_pair_port(const char *text, uint16_t *value) {
-    if (!text || !*text || strlen(text) > 5 || text[strspn(text, "0123456789")]) return -1;
-    unsigned long p = strtoul(text, NULL, 10);
-    if (!p || p > 65535) return -1;
-    *value = (uint16_t)p;
-    return 0;
-}
-
 RECT rd_fit(int w, int h, int fw, int fh) {
     if (w <= 0 || h <= 0 || fw <= 0 || fh <= 0) return (RECT){0};
     int dw = w, dh = h;

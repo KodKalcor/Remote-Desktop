@@ -1,0 +1,30 @@
+[Unit]
+Description=Remote Desktop ID relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/rd-relay.conf
+ExecStart=/usr/local/bin/rd-relay $RD_PEER_ARGS
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=64M
+TasksMax=4
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

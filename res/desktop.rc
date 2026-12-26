@@ -74,15 +74,17 @@ BEGIN
  DEFPUSHBUTTON "Подключиться",IDOK,141,111,107,23
 END
 
-108 DIALOGEX 0,0,306,160
+108 DIALOGEX 0,0,306,185
 STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
 CAPTION "Remote Desktop   ·   Настройки сети"
 FONT 10, "Segoe UI"
 BEGIN
- LTEXT "Сервер ID",1500,16,11,270,18
- LTEXT "Для подключения через интернет укажите на обоих ПК один и тот же сервер Remote Desktop.",-1,16,34,275,29
- EDITTEXT 1601,16,66,274,20,ES_AUTOHSCROLL
- LTEXT "Оставьте поле пустым для работы в локальной сети.",1602,16,92,274,21
- PUSHBUTTON "Отмена",IDCANCEL,113,124,80,22
- DEFPUSHBUTTON "Применить",IDOK,200,124,90,22
+ LTEXT "Подключение через интернет",1500,16,11,274,18
+ LTEXT "Серверы ID", -1,16,38,274,14
+ EDITTEXT 1601,16,54,274,20,ES_AUTOHSCROLL
+ LTEXT "",1602,16,80,274,24
+ PUSHBUTTON "Сервер из сборки",1604,16,102,125,18
+ AUTOCHECKBOX "Только локальная сеть",1603,16,125,274,16
+ PUSHBUTTON "Отмена",IDCANCEL,113,150,80,22
+ DEFPUSHBUTTON "Применить",IDOK,200,150,90,22
 END

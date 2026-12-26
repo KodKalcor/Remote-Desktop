@@ -12,7 +12,7 @@
 
 ## Connect
 
-Run `rd-client.exe` on both computers. It is in `bin` in the portable distribution. If you have the source code, [build the project](#build-for-windows) first.
+Run `bin/rd-client.exe` on both computers and wait for **Сервер ID подключён** (Connected to ID server). They can be on different networks. If the package has no server yet, [configure it once before distribution](#relay).
 
 1. **On the computer that needs help**, select a monitor. Share the nine-digit **Ваш ID** (Your ID) and **Временный пароль** (Temporary password) from the left panel through a private channel.
 2. **On the second computer**, enter the ID and click **Подключиться** (Connect). Enter the password when prompted. Spaces in the ID and hyphens in the password are optional.
@@ -42,15 +42,31 @@ By default, the other person can view the selected screen and send messages. The
 
 ## Relay
 
-**On the same LAN**, ID discovery works without a server. It uses UDP `21119` and an automatically selected TCP port. If the network isolates clients or blocks broadcasts, configure an ID server.
+Both computers make outbound connections to the ID servers. Home routers need no port forwarding. Relays see the ID and network addresses, match the two parties and forward the encrypted stream. The desktop apps establish TLS with each other. The owner approves each session.
 
-**Over the internet**, both computers need a common server. No public server is configured.
+When configured with a pair, the host registers its ID on one server and the viewer connects to the other. If either server is unavailable, both computers can start a new session through the surviving server. An interrupted session requires a fresh connection.
 
-1. Run `rd-relay.exe` on a Windows machine reachable from both computers. It listens on TCP `21118` by default.
-2. Open **Настройки сети** (Network settings) on both computers. Enter the same server name, optionally followed by a colon and port number.
-3. Wait for registration to complete. Connect using the ID and password as usual.
+**For administrators.** The source distribution has no public server configured. Run one instance with a publicly reachable TCP port. To use Docker on Linux, run these commands from the project root.
 
-The host and client establish TLS with each other. The server matches participants by ID and forwards the encrypted stream. Clear the **Сервер ID** field to return to LAN mode. Use version 0.2.0 on both endpoints and the server.
+```sh
+docker build -t rd-relay .
+docker run -d --name rd-relay --restart unless-stopped --read-only --cap-drop ALL -p 21118:21118/tcp rd-relay
+```
+
+For native Linux, run `cmake -S . -B build && cmake --build build`, then `./build/rd-relay`. On Windows run `bin/rd-relay.exe`. Each relay accepts up to 60 sockets including waiting devices and inter-server connections. ID registration is open, so monitor bandwidth usage on public deployments.
+
+**Two servers.** Run each relay with `--peer IPv4:21118` using the other server's public IPv4. Both nodes must see each other's source IPs. For automatic startup on Linux, install the executable at `/usr/local/bin/rd-relay` and the [service unit](../deploy/rd-relay.service) in `/etc/systemd/system/`. Put `RD_PEER_ARGS="--peer 192.0.2.2:21118"` in `/etc/rd-relay.conf`, replacing the example with the partner address. Run `systemctl daemon-reload` and `systemctl enable --now rd-relay`.
+
+Copy `bin/rd-server.ini.example` to `bin/rd-server.ini`, replace the example hostname and port with the external TCP endpoint, and distribute the whole `bin` folder. Users only need an ID and password.
+
+```ini
+[connection]
+relay=one.example.org:21118,two.example.org:21118
+```
+
+To embed one or two endpoints at [build time](#build-for-windows), add `"-DRD_DEFAULT_RELAY=one.example.org,two.example.org"`. Personal **Настройки сети** (Network settings) take priority over `rd-server.ini`, followed by the built-in addresses. Select **Сервер из сборки** to restore the package default.
+
+**Только локальная сеть** (LAN only) explicitly enables discovery over UDP `21119` and an automatically selected TCP session port. If the ID server goes offline, the app retries registration without switching to LAN discovery.
 
 ## Codex
 

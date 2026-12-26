@@ -1,0 +1,2 @@
+[connection]
+relay=one.example.org:21118,two.example.org:21118

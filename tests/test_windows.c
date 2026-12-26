@@ -6,7 +6,8 @@
 #include <stdio.h>
 
 static wchar_t desktop_name[80];
-static PROCESS_INFORMATION server,client,relay;
+static PROCESS_INFORMATION server,client,relay,partner;
+static int live;
 static HWND panel,window;
 
 static HWND prompt_for(DWORD pid, HWND exclude) {
@@ -56,7 +57,8 @@ static int file_round_trip(void) {
     unsigned char data[65536],actual[65536];
     DWORD n;
     for (size_t j=0;j<sizeof(data);++j) data[j]=(unsigned char)(j*31);
-    for (int i=0;i<145;++i) {
+    int chunks=live?4:145;
+    for (int i=0;i<chunks;++i) {
         data[0]=(unsigned char)i;
         if (!WriteFile(f,data,sizeof(data),&n,NULL) || n!=sizeof(data)) { CloseHandle(f); return 0; }
     }
@@ -85,7 +87,7 @@ static int file_round_trip(void) {
         return 0;
     }
     int ok=1;
-    for (int i=0;i<145;++i) {
+    for (int i=0;i<chunks;++i) {
         data[0]=(unsigned char)i;
         if (!ReadFile(f,actual,sizeof(actual),&n,NULL) || n!=sizeof(data) || memcmp(data,actual,n)) ok=0;
     }
@@ -168,7 +170,7 @@ static HWND find_window(DWORD pid,const wchar_t *cls) {
 }
 static int wait_flag(HWND h,int id,int expected) {
     wchar_t last[256]={0};
-    for (int i=0;i<140;++i) {
+    for (int i=0;i<(live?500:140);++i) {
         if (!!IsWindowEnabled(GetDlgItem(h,id))==expected) return 1;
         if(h==panel) {
             wchar_t status[256]={0};
@@ -245,7 +247,18 @@ static int use_profile(const wchar_t *path,int relay_port) {
         net.port=(uint16_t)relay_port;
     }
     return SetEnvironmentVariableW(L"APPDATA",path)&&SetEnvironmentVariableW(L"LOCALAPPDATA",path)
-        && !rd_network_save(&net);
+        && !rd_network_save(live?NULL:&net);
+}
+/* Install the same portable client settings on both test endpoints. The
+ * current directory stays unchanged so only EXE-relative lookup works. */
+static int use_package(const wchar_t *path,unsigned port) {
+    wchar_t file[MAX_PATH],address[64];
+    if(!use_profile(path,0)||rd_network_save(NULL))return 0;
+    swprintf(file,MAX_PATH,L"%ls\\rd-client.exe",path);
+    if(!CopyFileW(L".\\rd-client.exe",file,TRUE))return 0;
+    swprintf(file,MAX_PATH,L"%ls\\rd-server.ini",path);
+    swprintf(address,64,L"127.0.0.1:%u",port);
+    return WritePrivateProfileStringW(L"connection",L"relay",address,file);
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
@@ -257,10 +270,14 @@ static void remove_profile(const wchar_t *path) {
     }
     swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop",path);
     RemoveDirectoryW(name);
+    swprintf(name,MAX_PATH,L"%ls\\rd-client.exe",path);
+    DeleteFileW(name);
+    swprintf(name,MAX_PATH,L"%ls\\rd-server.ini",path);
+    DeleteFileW(name);
     RemoveDirectoryW(path);
 }
 static int issued(char *pass,const char *previous) {
-    for(int i=0;i<180;i++) {
+    for(int i=0;i<(live?500:180);i++) {
         Sleep(40);
         if(SendDlgItemMessageA(panel,1104,WM_GETTEXT,64,(LPARAM)pass)==19 &&
            rd_password_valid(pass) && strcmp(pass,previous))return 1;
@@ -278,18 +295,26 @@ static int check_book(const wchar_t *base,const char *id,const char *password) {
     fclose(f);
     return ok;
 }
-int main(void) {
+int main(int argc,char **argv) {
+    /* Explicit opt-in runs synthetic video and file-only sessions.
+       CTest always uses loopback. No input or Codex requests in live mode. */
+    live=argc==2 && !strcmp(argv[1],"--internet");
+    if(argc>1 && !live)return 2;
+    if(live) {
+        rd_network defaults;
+        if(rd_network_default(&defaults) || !*defaults.relay)return 2;
+    }
     HWND main_host=NULL;
     int result=1;
     unsigned port=30000+(GetCurrentProcessId()%25000);
-    wchar_t cmd[128],host_path[MAX_PATH]={0},client_path[MAX_PATH]={0};
+    wchar_t cmd[MAX_PATH+80],host_path[MAX_PATH]={0},client_path[MAX_PATH]={0};
     char code[64]={0},previous[64]={0},id[10]={0},actual[10]={0};
     swprintf(desktop_name,80,L"RDTest%lu%llu",GetCurrentProcessId(),GetTickCount64());
     HDESK desktop=CreateDesktopW(desktop_name,NULL,NULL,0,GENERIC_ALL,NULL);
     CHECK(desktop && SetThreadDesktop(desktop));
     CHECK(make_profile(host_path,L'H') && make_profile(client_path,L'C'));
     CHECK(!rd_transport_init());
-    for (int run=0;run<4;run++) {
+    for (int run=live?1:0;run<4;run+=live?2:1) {
         if(run>0) {
             close_child(&server,panel);
             server=(PROCESS_INFORMATION){0};
@@ -297,13 +322,17 @@ int main(void) {
         }
         if(run==2) {
             ++port;
-            swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u",port);
+            swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u --peer 127.0.0.1:%u",port,port+1);
             CHECK(launch(&relay,cmd));
+            swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u --peer 127.0.0.1:%u",port+1,port);
+            CHECK(launch(&partner,cmd));
             Sleep(350);
         }
         {
-            CHECK(use_profile(host_path,run==2?port:0));
-            if(run==3)swprintf(cmd,128,L".\\rd-client.exe --loopback");
+            CHECK(run==3&&!live?use_package(host_path,port):use_profile(host_path,run==2?port:0));
+            if(live && run==3)swprintf(cmd,128,L".\\rd-client.exe");
+            else if(live)swprintf(cmd,128,L".\\rd-test-host.exe --server");
+            else if(run==3)swprintf(cmd,ARRAYSIZE(cmd),L"\"%ls\\rd-client.exe\" --loopback",host_path);
             else swprintf(cmd,128,L".\\%ls.exe --server --loopback --port %u",run?L"rd-test-host":L"rd-host",port);
             CHECK(launch(&server,cmd));
             if(run==3) {
@@ -314,8 +343,40 @@ int main(void) {
             CHECK(panel&&GetDlgItem(panel,1110));
         }
         CHECK(issued(code,previous));
+        if(run>=2 && !live) {
+            SOCKET probe=rd_discovery_open(1);
+            CHECK(probe!=INVALID_SOCKET);
+            closesocket(probe);
+        }
+        if(run==3 && !live) {
+            PostMessageW(panel,WM_COMMAND,1116,0);
+            HWND settings=prompt_for(server.dwProcessId,NULL);
+            CHECK(settings && GetDlgItem(settings,1603) && IsWindowVisible(GetDlgItem(settings,1604)));
+            wchar_t entered[64],expected[64];
+            swprintf(expected,64,L"127.0.0.1:%u",port);
+            CHECK(SendDlgItemMessageW(settings,1601,WM_GETTEXT,64,(LPARAM)entered));
+            CHECK(!wcscmp(expected,entered) && IsWindowEnabled(GetDlgItem(settings,1601)));
+            SendDlgItemMessageW(settings,1603,BM_CLICK,0,0);
+            CHECK(!IsWindowEnabled(GetDlgItem(settings,1601)));
+            SendDlgItemMessageW(settings,1603,BM_CLICK,0,0);
+            CHECK(SendDlgItemMessageW(settings,1601,WM_SETTEXT,0,(LPARAM)L""));
+            SendMessageW(settings,WM_COMMAND,IDOK,0);
+            CHECK(IsWindowVisible(settings));
+            SendDlgItemMessageW(settings,1604,BM_CLICK,0,0);
+            CHECK(SendDlgItemMessageW(settings,1601,WM_GETTEXT,64,(LPARAM)entered));
+            CHECK(!wcscmp(expected,entered));
+            PostMessageW(settings,WM_COMMAND,IDCANCEL,0);
+            CHECK(TerminateProcess(relay.hProcess,0));
+            close_child(&relay,NULL);
+            relay=(PROCESS_INFORMATION){0};
+            CHECK(wait_flag(panel,1118,0));
+            swprintf(cmd,128,L".\\rd-relay.exe --loopback --port %u",port);
+            CHECK(launch(&relay,cmd));
+            CHECK(wait_flag(panel,1118,1) && issued(code,previous));
+            puts("Packaged ID server, no UDP listener, automatic re-registration after relay restart passed");
+        }
         CHECK(SendDlgItemMessageA(panel,1101,WM_GETTEXT,sizeof(actual),(LPARAM)actual)==9);
-        if(!run)strcpy(id,actual);
+        if(!run || (live && run==1))strcpy(id,actual);
         CHECK(!strcmp(id,actual));
         CHECK(!IsWindowVisible(GetDlgItem(panel,1102)));
         if (!run) {
@@ -338,8 +399,10 @@ int main(void) {
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1110)));
             puts("LAN ID resolution and expired password rejection passed");
         }
-        CHECK(use_profile(client_path,run==2?port:0));
-        swprintf(cmd,128,L".\\rd-client.exe --outgoing --loopback");
+        CHECK(run==3&&!live?use_package(client_path,port):use_profile(client_path,run==2?port+1:0));
+        if(live)swprintf(cmd,128,L".\\rd-client.exe --outgoing");
+        else if(run==3)swprintf(cmd,ARRAYSIZE(cmd),L"\"%ls\\rd-client.exe\" --outgoing --loopback",client_path);
+        else swprintf(cmd,128,L".\\rd-client.exe --outgoing --loopback");
         CHECK(launch(&client,cmd));
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
         CHECK(window && GetDlgItem(window,3001) && !GetDlgItem(window,3002));
@@ -378,7 +441,7 @@ int main(void) {
             CHECK(chat_round_trip() && frame(0));
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
-            puts("Stable ID across restarts, embedded host and file-only session passed without video");
+            puts("Stable ID, two packaged apps, file-only session and chat via relay passed without video");
         } else {
             PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1114,1));
@@ -392,7 +455,7 @@ int main(void) {
                 CHECK(frame(1) && GetDlgItem(window,1090));
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
                 CHECK(file_round_trip());
-                puts("9 MiB + 64 KiB transfer matched byte for byte");
+                puts(live?"Internet session, 256 KiB matched byte for byte":"9 MiB + 64 KiB transfer matched byte for byte");
                 CHECK(chat_round_trip());
                 puts("Bidirectional chat passed");
             }
@@ -440,6 +503,8 @@ cleanup:
     close_child(&server,main_host?main_host:panel);
     if (relay.hProcess) TerminateProcess(relay.hProcess,0);
     close_child(&relay,NULL);
+    if (partner.hProcess) TerminateProcess(partner.hProcess,0);
+    close_child(&partner,NULL);
     remove_profile(host_path);
     remove_profile(client_path);
     return result;
