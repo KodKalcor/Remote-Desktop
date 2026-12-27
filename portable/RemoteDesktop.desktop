@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Desktop
+Exec=RemoteDesktop
+Icon=RemoteDesktop
+Terminal=false
+Categories=Network;RemoteAccess;

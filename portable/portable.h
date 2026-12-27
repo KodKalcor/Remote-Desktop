@@ -22,7 +22,8 @@ typedef struct App {
     rd_displays displays;
     int menu;
     Uint32 switch_seq;
-    char target[10], pass[20], otp[7], id[10], status[128];
+    char target[10], pass[193], otp[7], id[10], status[192], comparison[10];
+    int personal,method,registered;
     Uint32 started, last, last_frame, seq, ack, ping;
 } App;
 int rd_open(App *app);
@@ -51,4 +52,6 @@ int broadcast_allow(void);
 #endif
 #if defined(__ANDROID__)
 int touch_available(void);
+void touch_settings(void);
+void share_id(const char *id);
 #endif

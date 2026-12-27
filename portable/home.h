@@ -1,0 +1,224 @@
+static void navigate(int p) {
+    select_field(0);pane=p;guide=ask=0;app.personal=0;
+    memset(app.pass,0,sizeof(app.pass));memset(newpass,0,sizeof(newpass));memset(repeat,0,sizeof(repeat));
+    app.status[0]=0;
+}
+static void receive_connection(void) {
+    navigate(0);app.hosting=1;
+    strcpy(app.status,"Регистрация ID...");
+    if(rd_code(&app))stop("Не удалось создать пароль");
+#ifdef __IPHONEOS__
+    else if((broadcasting=broadcast_start(&app))) {
+        app.state=DIAL;app.started=SDL_GetTicks();
+        strcpy(app.status,"Запустите трансляцию в системном окне");
+    }
+#endif
+    else if(rd_open(&app))stop("Ошибка регистрации");
+}
+static void paste_value(int field_id) {
+    char *value=SDL_GetClipboardText();
+    if(value){select_field(field_id);typed(value);SDL_free(value);}
+}
+static void header(int inner,const char *s) {
+    box((SDL_Rect){0,0,400,62},PAPER);
+    if(inner) {
+        color(BLUE);
+        for(int i=0;i<2;i++) {
+            SDL_RenderDrawLine(app.render,19,31+i,38,31+i);
+            SDL_RenderDrawLine(app.render,19,31+i,28,22+i);
+            SDL_RenderDrawLine(app.render,19,31+i,28,40+i);
+        }
+        if(hit((SDL_Rect){0,3,56,56}))navigate(0);
+    } else {
+        for(int i=0;i<3;i++)box((SDL_Rect){19,24+i*7,20,2},INK);
+        SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){92,15,32,32});
+        if(hit((SDL_Rect){0,3,56,56}))navigate(1);
+    }
+    label((SDL_Rect){inner?55:132,0,inner?320:202,62},s,INK,25,1);
+    if(!inner) {
+        rounded((SDL_Rect){354,20,22,22},11,app.hosting?GREEN:BLUE);
+        label((SDL_Rect){354,18,22,24},"i",PAPER,20,0);
+        if(hit((SDL_Rect){340,0,60,62}))navigate(3);
+    }
+}
+static void profile(int index,int y) {
+    int *setting=index<0?&book.quality:&book.people[index].quality;
+    const char *names[]={"Скорость","Баланс","Качество"};
+    for(int i=0;i<3;i++)
+        if(button(18+i*123,y,117,names[i],*setting==i?BLUE:TINT)){*setting=i;library(1);}
+}
+static int toggle(int y,const char *s,int *value) {
+    SDL_Rect r={18,y,364,46};
+    rounded(r,9,PAPER);
+    label((SDL_Rect){31,y,278,46},s,INK,19,1);
+    rounded((SDL_Rect){319,y+10,47,26},13,*value?BLUE:LINE);
+    rounded((SDL_Rect){*value?343:322,y+13,20,20},10,PAPER);
+    if(hit(r)){*value=!*value;library(1);return 1;}return 0;
+}
+static void contacts(int h) {
+    const char *titles[]={"Все","Избранные","Недавние"};
+    int widths[]={58,117,112},x=14;
+    for(int i=0;i<3;i++) {
+        SDL_Rect r={x,302,widths[i],44};
+        label(r,titles[i],tab==i?BLUE:MUTED,19,0);
+        if(i==tab)box((SDL_Rect){x+7,344,widths[i]-14,3},BLUE);
+        if(hit(r)){tab=i;page=0;}x+=widths[i];
+    }
+    for(int i=0;i<(book.layout?3:4);i++)
+        rounded((SDL_Rect){347+(book.layout?0:(i%2)*11),315+(book.layout?i*6:(i/2)*11),book.layout?20:8,book.layout?3:8},1,MUTED);
+    if(hit((SDL_Rect){326,302,60,44})){book.layout=!book.layout;page=0;library(1);}
+    int ids[24],n=0;
+    for(int i=0;i<24;i++)if(*book.people[i].id&&
+        (tab!=1||book.people[i].star)&&(tab!=2||book.history))ids[n++]=i;
+    int rows=SDL_max(1,(h-452)/(book.layout?64:112)),cols=book.layout?1:2,cap=rows*cols;
+    page=SDL_min(page,n?(n-1)/cap:0);
+    if(!n) {
+        rounded((SDL_Rect){18,362,364,98},13,PAPER);
+        label((SDL_Rect){29,369,338,36},tab==1?"Избранные устройства":"Подключитесь по ID",INK,22,0);
+        label((SDL_Rect){28,405,340,36},tab==1?"Нажмите звезду на карточке устройства":"Здесь появятся сохранённые устройства",MUTED,17,0);
+    }
+    for(int i=0;i<cap&&i+cap*page<n;i++) {
+        int idx=ids[page*cap+i];Contact *c=book.people+idx;
+        int x=18+(i%cols)*187,y=360+(i/cols)*(book.layout?64:112);
+        SDL_Rect r={x,y,book.layout?364:177,book.layout?56:102};
+        rounded(r,11,PAPER);
+        if(book.preview) {
+            SDL_Rect icon={x+12,y+11,34,34};
+            SDL_RenderCopy(app.render,logo,NULL,&icon);
+        }
+        char id[16];format_id(id,c->id);
+        int dx=book.layout?(book.preview?57:13):12;
+        label((SDL_Rect){x+dx,y+(book.layout?6:51),r.w-dx-(book.layout?50:9),book.layout?43:38},*c->alias?c->alias:id,INK,21,1);
+        star(x+r.w-25,y+25,c->star);
+        if(hit((SDL_Rect){x+r.w-47,y,47,49})){c->star=!c->star;library(1);}
+        if(hit(r)){chosen=idx;strcpy(app.target,c->id);strcpy(alias,c->alias);navigate(5);}
+    }
+    if(n>cap) {
+        if(page&&button(18,h-92,115,"Назад",TINT))page--;
+        if((page+1)*cap<n&&button(265,h-92,117,"Далее",TINT))page++;
+    }
+}
+static void home(int h) {
+    char id[16];format_id(id,app.id);
+    if(pane==0||pane==1) {
+        int drawer=pane==1,pressed=click;
+        if(drawer)click=0;
+        header(0,"Remote Desktop");
+        edit(1,74,"Введите удалённый ID");
+        if(button(20,126,230,"Подключиться",BLUE)) {
+            if(strlen(app.target)==9&&strcmp(app.target,app.id)) {
+                if(*app.pass)connect_now();else navigate(4);
+            } else strcpy(app.status,"Проверьте ID удалённого устройства");
+        }
+        if(button(258,126,122,"Вставить",TINT))paste_value(1);
+        label((SDL_Rect){16,178,368,25},"Ваш адрес",MUTED,18,0);
+        label((SDL_Rect){34,197,332,52},id,RED,43,0);
+        if(hit((SDL_Rect){30,180,340,65}))
+            strcpy(app.status,SDL_SetClipboardText(app.id)?"Не удалось скопировать":"ID скопирован");
+        if(button(18,252,174,"Принять сеанс",BLUE))receive_connection();
+        if(button(200,252,58,"?",TINT))navigate(3);
+        if(button(266,252,116,"Поделиться",TINT)) {
+#ifdef __ANDROID__
+            share_id(app.id);
+#else
+            strcpy(app.status,SDL_SetClipboardText(app.id)?"Не удалось скопировать":"ID скопирован");
+#endif
+        }
+        contacts(h);
+        if(drawer) {
+            click=pressed;
+            SDL_SetRenderDrawBlendMode(app.render,SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(app.render,5,21,40,130);SDL_RenderFillRect(app.render,&(SDL_Rect){0,0,400,h});
+            box((SDL_Rect){0,0,294,h},PAPER);
+            SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){21,31,42,42});
+            label((SDL_Rect){75,28,208,46},"Remote Desktop",INK,25,1);
+            const char *items[]={"Мои устройства","Избранные","Недавние сеансы","Настройки","Пароль и доступ","Как подключиться","О программе","Выход"};
+            for(int i=0;i<8;i++){
+                SDL_Rect r={12,100+52*i,270,48};
+                if(i==0)rounded(r,10,TINT);
+                label((SDL_Rect){27,r.y,240,48},items[i],i==0?BLUE:i==7?RED:INK,21,1);
+                if(hit(r)) {
+                    if(i<3){tab=i;page=0;navigate(0);}
+                    else if(i==7)running=0;
+                    else navigate(i==3?2:i==4?6:i==5?3:7);
+                }
+            }
+            if(click)navigate(0);
+        }
+    } else if(pane==2) {
+        header(1,"Настройки");
+        label((SDL_Rect){21,74,354,33},"Изображение и скорость",MUTED,19,1);
+        profile(-1,115);
+        toggle(172,"Качество для каждого устройства",&book.per_device);
+        toggle(225,"Сохранять историю сеансов",&book.history);
+        toggle(278,"Показывать значки устройств",&book.preview);
+        if(button(18,333,364,"Пароль и доступ",BLUE))navigate(6);
+#ifdef __ANDROID__
+        if(button(18,385,364,touch_available()?"Управление включено в Android":"Настроить управление с ПК",TINT))touch_settings();
+#endif
+        if(button(18,439,364,ask?"Подтвердить очистку":"Очистить историю сеансов",ask?RED:TINT)){
+            if(ask){
+                for(int i=0;i<24;i++)if(!book.people[i].star)book.people[i]=(Contact){0};
+                library(1);ask=0;strcpy(app.status,"История очищена");
+            }else ask=1;
+        }
+    } else if(pane==3) {
+        header(1,"Как подключиться");
+        const char *titles[]={"Ваш адрес","Удалённое устройство","Проверка запроса"};
+        const char *tips[]={"Нажмите «Принять сеанс» на своём устройстве.","Введите ID другого устройства на главном экране.","Сверьте код с собеседником перед показом."};
+        const char *more[]={"Передайте собеседнику свой ID.","Запросите доступ или введите пароль.","Остановить показ можно в любой момент."};
+        rounded((SDL_Rect){18,103,364,244},16,PAPER);
+        SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){170,123,60,60});
+        label((SDL_Rect){25,193,350,48},titles[guide],INK,27,0);
+        label((SDL_Rect){32,247,336,32},tips[guide],MUTED,18,0);
+        label((SDL_Rect){32,278,336,32},more[guide],MUTED,18,0);
+        for(int i=0;i<3;i++)rounded((SDL_Rect){178+i*18,361,9,9},4,i==guide?BLUE:LINE);
+        if(button(18,396,364,guide==2?"Готово":"Далее",BLUE)){if(++guide==3)navigate(0);}
+    } else if(pane==4) {
+        format_id(id,app.target);header(1,"Подключение");
+        label((SDL_Rect){15,83,370,52},id,INK,32,0);
+        if(button(18,149,364,"Запросить доступ у владельца",BLUE)){
+            app.pass[0]=0;connect_now();
+        }
+        label((SDL_Rect){18,211,364,32},"Или войдите по паролю",MUTED,19,0);
+        if(toggle(252,"Постоянный пароль",&app.personal))memset(app.pass,0,sizeof(app.pass));
+        edit(2,314,app.personal?"Введите постоянный пароль":"Одноразовый пароль");
+        if(button(18,376,230,"Войти по паролю",BLUE)&&*app.pass)connect_now();
+        if(button(256,376,126,"Вставить",TINT))paste_value(2);
+    } else if(pane==5) {
+        Contact *c=book.people+chosen;
+        format_id(id,c->id);header(1,id);
+        edit(4,91,"Название устройства");
+        if(button(20,148,360,c->star?"Убрать из избранного":"В избранное",TINT)){
+            c->star=!c->star;library(1);
+        }
+        if(book.per_device)profile(chosen,209);
+        if(button(20,277,360,"Сохранить",BLUE)){strcpy(c->alias,alias);library(1);navigate(0);}
+        if(button(20,333,360,"Подключиться",TINT)){strcpy(c->alias,alias);library(1);navigate(4);}
+        if(button(20,417,360,"Удалить устройство",RED)){*c=(Contact){0};library(1);navigate(0);}
+    } else if(pane==6) {
+        header(1,"Пароль и доступ");
+        label((SDL_Rect){20,83,360,36},"Постоянный пароль",INK,24,1);
+        label((SDL_Rect){20,124,360,32},"От 12 символов. Одноразовый тоже работает.",MUTED,18,1);
+        edit(5,173,"Новый пароль");edit(6,231,"Повторите пароль");
+        if(button(20,297,360,"Установить пароль",BLUE)) {
+            if(!rd_personal_valid(newpass)||strcmp(newpass,repeat))strcpy(app.status,"Проверьте длину и совпадение паролей");
+            else if(change_password(newpass))strcpy(app.status,"Не удалось сохранить пароль");
+            else {navigate(0);strcpy(app.status,"Постоянный пароль установлен");}
+        }
+        if(button(20,354,360,"Удалить постоянный пароль",TINT)){
+            int rc=change_password(NULL);navigate(0);strcpy(app.status,rc?"Пароль не удалён":"Постоянный пароль удалён");
+        }
+        label((SDL_Rect){17,413,366,32},"Показ начинается с вашего согласия.",MUTED,18,0);
+#ifdef __IPHONEOS__
+        label((SDL_Rect){14,451,372,31},"Для ReplayKit используйте одноразовый пароль.",MUTED,16,0);
+#endif
+    } else {
+        header(1,"О программе");
+        SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){160,107,80,80});
+        label((SDL_Rect){20,218,360,38},"Remote Desktop 0.4.0",INK,27,0);
+        label((SDL_Rect){20,274,360,40},"Для подключения нужны ID и разрешение.",MUTED,18,0);
+        label((SDL_Rect){20,316,360,40},"Содержимое экрана видно участнику сеанса.",MUTED,17,0);
+        if(button(18,390,364,"Как подключиться",BLUE))navigate(3);
+    }
+}

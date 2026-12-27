@@ -36,28 +36,45 @@ public final class TouchAssist extends AccessibilityService {
         ui.post(()->{if(service!=null)service.apply(token,type,x,y);});
     }
     private void apply(int token,int type,int x,int y){
-        String allowed=DesktopActivity.selected;
         if(token==0 || token!=DesktopActivity.pending || DesktopActivity.stopped ||
-           !DesktopActivity.ready || allowed==null || !allowed.equals(foreground) ||
+           !DesktopActivity.ready || foreground==null || !DesktopActivity.allowed.contains(foreground) ||
            getSystemService(KeyguardManager.class).isDeviceLocked()){
             down=0;return;
         }
         DisplayMetrics m=new DisplayMetrics();
         getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(m);
+        if(m.widthPixels!=DesktopActivity.width || m.heightPixels!=DesktopActivity.height) {
+            down=0;DesktopActivity.stopped=true;return;
+        }
+        if(type==5) {
+            down=0;
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            return;
+        }
         int px=(int)(x*(m.widthPixels-1)/65535.0),py=(int)(y*(m.heightPixels-1)/65535.0);
         if(py<40*m.density || py>=m.heightPixels-48*m.density){down=0;return;}
+        if(type==3||type==4) {
+            int length=m.heightPixels/4;
+            int center=Math.max(length+Math.round(48*m.density),Math.min(py,m.heightPixels-length-Math.round(64*m.density)));
+            int shift=type==3?length:-length;
+            Path swipe=new Path();
+            swipe.moveTo(px,center-shift/2);swipe.lineTo(px,center+shift/2);
+            dispatchGesture(new GestureDescription.Builder().addStroke(
+                new GestureDescription.StrokeDescription(swipe,0,240)).build(),null,null);
+            down=0;return;
+        }
         if(type==1){
             down=token;startX=px;startY=py;started=SystemClock.uptimeMillis();return;
         }
         if(type!=2 || down!=token){down=0;return;}
         down=0;
         long duration=SystemClock.uptimeMillis()-started;
-        if(duration>2000)return;
+        if(duration>3500)return;
         Path path=new Path();
         path.moveTo(startX,startY);
         if(px!=startX || py!=startY)path.lineTo(px,py);
         GestureDescription.StrokeDescription gesture=new GestureDescription.StrokeDescription(
-            path,0,Math.min(700,Math.max(45,duration)));
+            path,0,Math.min(1100,Math.max(45,duration)));
         dispatchGesture(new GestureDescription.Builder().addStroke(gesture).build(),null,null);
     }
 }

@@ -1,8 +1,8 @@
 #include "portable.h"
 #include <signal.h>
 #include <ctype.h>
-#define STB_EASY_FONT_IMPLEMENTATION
-#include "stb_easy_font.h"
+#include <math.h>
+#define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
 #define STB_IMAGE_IMPLEMENTATION
@@ -15,7 +15,9 @@ static App app;
 static int running=1,click,mx,my;
 static int allowed_control;
 static int broadcasting;
-static SDL_Rect area;
+static void color(unsigned rgb);
+#include "widgets.h"
+#include "library.h"
 static void stop(const char *text) {
 #ifdef __IPHONEOS__
     if(broadcasting){broadcast_stop();broadcasting=0;}
@@ -24,7 +26,7 @@ static void stop(const char *text) {
     rd_end(&app);
     SDL_DestroyTexture(app.image);app.image=NULL;
     app.access=app.hosting=app.focus=app.mouse_down=0;
-    app.state=OFF;
+    app.state=OFF;pane=0;app.comparison[0]=0;app.personal=0;
     app.seq=app.ack=0;
     app.menu=app.switch_seq=0;
     app.displays=(rd_displays){0};
@@ -40,52 +42,41 @@ static void color(unsigned rgb) {
 static void box(SDL_Rect r,int bg) {
     color(bg);SDL_RenderFillRect(app.render,&r);
 }
-static void text(SDL_Rect r,const char *label,int fg,float sz) {
-    unsigned char v[32768];
-    int w=stb_easy_font_width((char*)label);
-    if(!w)return;
-    if(w*sz>r.w-10)sz=(float)(r.w-10)/w;
-    int count=stb_easy_font_print(0,0,(char*)label,NULL,v,sizeof(v));
-    color(fg);
-    for(int i=0;i<count;i++) {
-        float a[3],b[3];
-        memcpy(a,v+64*i,12);memcpy(b,v+64*i+32,12);
-        SDL_FRect q={r.x+(r.w-w*sz)/2+a[0]*sz,r.y+(r.h-10*sz)/2+a[1]*sz,(b[0]-a[0])*sz,(b[1]-a[1])*sz};
-        SDL_RenderFillRectF(app.render,&q);
-    }
-}
-static int button(int x,int y,int w,const char *s,int bg) {
-    SDL_Rect r={x,y,w,42};
-    box(r,bg);text(r,s,0xffffff,1.58f);
-    if(click&&mx>=x&&mx<x+w&&my>=y&&my<y+42){click=0;return 1;}
-    return 0;
-}
 static void select_field(int f) {
     app.focus=f;
     if(f)SDL_StartTextInput();else SDL_StopTextInput();
 }
-static char *field(void) {
-    return app.focus==1?app.target:app.focus==2?app.pass:app.otp;
+static char *value_of(int i) {
+    return i==1?app.target:i==2?app.pass:i==3?app.otp:i==4?alias:i==5?newpass:repeat;
 }
+static char *field(void){return value_of(app.focus);}
 static void typed(const char *s) {
-    for(;*s && app.focus;s++) {
-        unsigned char c=toupper((unsigned char)*s);
-        if(app.focus==1 && strlen(app.target)==9 && (c=='/'||c=='\n'))app.focus=2;
+    while(*s&&app.focus) {
         char *buf=field();
         int n=(int)strlen(buf);
-        if((app.focus==2?strchr("ABCDEFGHJKLMNPQRSTUVWXYZ23456789",c)!=NULL:isdigit(c)) &&
-            n<(app.focus==1?9:app.focus==2?16:6)) {buf[n]=c;buf[n+1]=0;}
+        unsigned char c=(unsigned char)*s++;
+        if(app.focus>=4||(app.focus==2&&app.personal)) {
+            int width=c<128?1:c<224?2:c<240?3:4;
+            if(c<32||c==127)continue;
+            if(n+width>(app.focus==4?64:192)||strlen(s)<(size_t)width-1)return;
+            memcpy(buf+n,s-1,width);buf[n+width]=0;s+=width-1;
+        } else if(app.focus==1&&n==9&&(c=='/'||c=='\n')){app.focus=2;app.personal=0;}
+        else {
+            c=toupper(c);
+            if((app.focus==2?strchr("ABCDEFGHJKLMNPQRSTUVWXYZ23456789",c)!=NULL:isdigit(c))&&
+               n<(app.focus==1?9:app.focus==2?16:6)){buf[n]=c;buf[n+1]=0;}
+        }
     }
 }
 static void edit(int i,int y,const char *hint) {
     SDL_Rect r={20,y,360,42};
-    if(click&&my>=y&&my<y+42){click=0;select_field(i);}
-    box(r,i==app.focus?0x286add:0xd9e1eb);
-    SDL_Rect inner={21,y+1,358,40};box(inner,0xffffff);
-    char *value=i==1?app.target:i==2?app.pass:app.otp;
-    char mask[25]="";
-    if(i!=1)memset(mask,'*',strlen(value));
-    text(inner,*value?(i==1?value:mask):hint,*value?0x1b2b47:0x71819a,1.65f);
+    if(hit(r))select_field(i);
+    rounded(r,9,i==app.focus?BLUE:LINE);
+    SDL_Rect inner={21,y+1,358,40};rounded(inner,8,PAPER);
+    char *value=value_of(i);
+    char mask[30]={0};
+    memset(mask,'*',SDL_min(strlen(value),sizeof(mask)-1));
+    label((SDL_Rect){34,y,331,42},*value?(i==1||i==4?value:mask):hint,*value?INK:MUTED,20,1);
 }
 static void input(unsigned type,int x,int y,int key) {
     if(app.state!=ACTIVE||app.hosting||!(app.access&2))return;
@@ -94,12 +85,12 @@ static void input(unsigned type,int x,int y,int key) {
 }
 static void capture(App *a);
 static void connect_now(void) {
-    if(strlen(app.target)!=9||strlen(app.pass)!=16||!strcmp(app.target,app.id)) {
-        strcpy(app.status,"Check the remote ID and password");return;
+    if(strlen(app.target)!=9||(*app.pass&&(app.personal?!rd_personal_valid(app.pass):strlen(app.pass)!=16))||!strcmp(app.target,app.id)) {
+        strcpy(app.status,"Проверьте ID и пароль");return;
     }
     select_field(0);
-    strcpy(app.status,"Connecting...");
-    if(rd_open(&app))stop("Connection failed");
+    strcpy(app.status,"Подключение...");
+    if(rd_open(&app))stop("Не удалось подключиться");
 }
 static void approve(int control) {
 #ifdef __IPHONEOS__
@@ -109,7 +100,7 @@ static void approve(int control) {
         return;
     }
 #endif
-    if(!system_ready(control)){stop("Screen access unavailable. Check system permissions.");return;}
+    if(!system_ready(control)){stop("Проверьте разрешения системы");return;}
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
     if(!system_displays(&app.displays)){stop("No usable display");return;}
 #endif
@@ -125,9 +116,10 @@ static void approve(int control) {
     app.last=SDL_GetTicks();
     app.quality=72;app.fps=15;
 }
+#include "home.h"
 static void screen(int w,int h) {
     int blue=0x2566cd,navy=0x142a43,red=0xc23444;
-    color(0xf1f5fa);SDL_RenderClear(app.render);
+    color(BG);SDL_RenderClear(app.render);
     if(app.state==ACTIVE && !app.hosting) {
         box((SDL_Rect){0,0,w,h},0x101924);
         if(app.image && app.w && app.h) {
@@ -138,13 +130,13 @@ static void screen(int w,int h) {
         }
         if(app.displays.count>1) {
             char title[32];
-            snprintf(title,sizeof(title),"Screen %u / %u",app.displays.active,app.displays.count);
+            snprintf(title,sizeof(title),"Экран %u / %u",app.displays.active,app.displays.count);
             if(button(7,4,126,title,navy))app.menu=!app.menu;
-        } else text((SDL_Rect){6,3,130,42},app.access&2?"Control":"View only",0xffffff,1.5);
-        if(button(w-260,4,106,"Keyboard",blue)) {
+        } else text((SDL_Rect){6,3,130,42},app.access&2?"Управление":"Просмотр",0xffffff,1.5);
+        if(button(w-260,4,106,"Клавиатура",blue)) {
             if(SDL_IsTextInputActive())SDL_StopTextInput();else SDL_StartTextInput();
         }
-        if(button(w-147,4,135,"Disconnect",red))stop("Disconnected");
+        if(button(w-147,4,135,"Завершить",red))stop("Соединение закрыто");
         if(app.menu) {
             for(int i=0;i<app.displays.count;i++) {
                 char label[32];
@@ -163,70 +155,58 @@ static void screen(int w,int h) {
         }
         return;
     }
-    int x=(w-400)/2,y=SDL_max(0,(h-504)/2);
-    area=(SDL_Rect){x,y,400,504};
+    int width=400,x=(w-width)/2,y=SDL_max(0,(h-834)/2);h=SDL_min(h,834);
+    SDL_Rect area={x,y,width,h};
     SDL_RenderSetViewport(app.render,&area);
     mx-=x;my-=y;
-    box((SDL_Rect){0,0,400,504},0xffffff);
-    text((SDL_Rect){16,14,368,40},"REMOTE DESKTOP",navy,2.25f);
-    char id[64];
-    snprintf(id,sizeof(id),"Your ID    %.3s %.3s %.3s",app.id,app.id+3,app.id+6);
-    text((SDL_Rect){16,59,368,48},id,red,2.15f);
-    if(app.state==OFF) {
-        edit(1,124,"Remote ID");edit(2,175,"Temporary password");
-        if(button(20,232,230,"Connect",blue))connect_now();
-        if(button(258,232,122,"Paste",navy)) {
-            char *p=SDL_GetClipboardText();
-            if(p){if(!app.focus)select_field(1);typed(p);SDL_free(p);}
-        }
-        if(button(20,325,360,"Receive a connection",navy)) {
-            select_field(0);app.hosting=1;
-            strcpy(app.status,"Registering ID...");
-            if(rd_code(&app))stop("Cannot create password");
-#ifdef __IPHONEOS__
-            else if((broadcasting=broadcast_start(&app))) {
-                app.state=DIAL;app.started=SDL_GetTicks();
-                strcpy(app.status,"Tap the system broadcast button above");
-            }
-#endif
-            else if(rd_open(&app))stop("Cannot register ID");
-        }
-    } else if(app.state==VERIFY) {
-        edit(3,128,"Authenticator code");
-        if(button(20,186,360,"Verify",blue)&&strlen(app.otp)==6) {
+    if(app.state==OFF){
+        home(h);
+        if(pane!=1)label((SDL_Rect){14,h-43,372,31},app.status,MUTED,17,0);
+        SDL_RenderSetViewport(app.render,NULL);return;
+    }
+    char id[16];format_id(id,app.hosting?app.id:app.target);
+    label((SDL_Rect){14,35,372,38},app.hosting?"Ваш адрес":"Подключение",MUTED,21,0);
+    label((SDL_Rect){14,74,372,43},id,BLUE,32,0);
+    if(app.comparison[0]&&app.state!=ACTIVE){
+        char code[110];snprintf(code,sizeof(code),"Сверьте код    %s",app.comparison);
+        label((SDL_Rect){16,307,368,43},code,INK,25,0);
+    }
+    if(app.state==VERIFY) {
+        edit(3,128,"Код аутентификатора");
+        if(button(20,186,360,"Проверить",blue)&&strlen(app.otp)==6) {
             select_field(0);app.state=WAIT;
             rd_send(&app,RD_MSG_TOTP_CODE,app.otp,6);
             memset(app.otp,0,sizeof(app.otp));
         }
     } else if(app.state==APPROVE) {
-        text((SDL_Rect){10,122,380,42},allowed_control?"Allow sharing and display switching?":"Incoming request. Allow sharing?",navy,1.6f);
-        if(button(20,182,360,broadcasting?"Share entire device screen":"Share screen only",blue))approve(0);
+        text((SDL_Rect){10,122,380,42},"Входящий запрос на показ экрана",navy,1.6f);
+        if(button(20,182,360,broadcasting?"Показать весь экран":"Только просмотр",blue))approve(0);
 #ifdef __ANDROID__
         if(touch_available()) {
-            if(button(20,240,360,"Share screen + taps in one app",navy))approve(1);
-        } else text((SDL_Rect){10,240,380,42},"Touch assistance disabled in Android",navy,1.3);
+            if(button(20,240,360,"Управление в выбранных приложениях",navy))approve(1);
+        } else if(button(20,240,360,"Настроить управление с ПК",navy))touch_settings();
 #else
-        if(allowed_control && button(20,240,360,"Allow mouse and keyboard",navy))approve(1);
+        if(allowed_control && button(20,240,360,"Разрешить мышь и клавиатуру",navy))approve(1);
 #endif
     } else if(app.state==ACTIVE && app.hosting) {
-        char title[40]="SHARING SCREEN";
-        if(app.displays.count>1)snprintf(title,sizeof(title),"SHARING SCREEN %u / %u",app.displays.active,app.displays.count);
+        char title[80]="ИДЁТ ПОКАЗ ЭКРАНА";
+        if(app.displays.count>1)snprintf(title,sizeof(title),"ПОКАЗ ЭКРАНА %u / %u",app.displays.active,app.displays.count);
         text((SDL_Rect){15,155,370,60},title,red,2.35f);
-        text((SDL_Rect){15,215,370,60},app.access&2?"Remote input enabled":"View only",navy,1.7);
-        if((app.access&2)&&button(20,295,360,"Revoke control",navy)) {
+        text((SDL_Rect){15,215,370,60},app.access&2?"Управление разрешено":"View only",navy,1.7);
+        if((app.access&2)&&button(20,295,360,"Отключить управление",navy)) {
             system_release();
 #ifdef __ANDROID__
-            stop("Control revoked. Sharing stopped.");SDL_RenderSetViewport(app.render,NULL);return;
+            stop("Управление и показ отключены");SDL_RenderSetViewport(app.render,NULL);return;
 #endif
             app.access=1;unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
         }
     } else if(app.hosting && app.state==DIAL) {
         char label[32];
         snprintf(label,32,"%.4s-%.4s-%.4s-%.4s",app.pass,app.pass+4,app.pass+8,app.pass+12);
-        text((SDL_Rect){20,121,360,40},"Temporary password",navy,1.6);
+        text((SDL_Rect){20,121,360,40},"Одноразовый пароль",navy,1.6);
         text((SDL_Rect){20,170,360,49},label,blue,2.15f);
-    } else text((SDL_Rect){20,160,360,60},app.state==WAIT?"Waiting for owner approval":"Connecting...",navy,1.7);
-    if(app.state!=OFF && button(20,375,360,app.state==ACTIVE?"End session":"Cancel",red))stop("Session closed");
+    } else text((SDL_Rect){20,160,360,60},app.state==WAIT?"Ожидание ответа владельца":"Подключение...",navy,1.7);
+    if(app.state!=OFF && button(20,375,360,app.state==ACTIVE?"Завершить":"Отмена",red))stop("Сеанс завершён");
     text((SDL_Rect){12,430,376,43},app.status,navy,1.43f);
     SDL_RenderSetViewport(app.render,NULL);
 }
@@ -239,7 +219,9 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(!a->hosting && type==RD_MSG_ACCESS && n==1 && (p[0]&1) && p[0]<=31) {
         if(a->state==WAIT) {
             a->state=ACTIVE;
-            unsigned char quality[]={72,15};
+                        int idx=remember();
+            int preset=idx>=0&&book.per_device?book.people[idx].quality:book.quality;
+            unsigned char quality[]={preset==0?48:preset==1?72:91,preset==0?22:preset==1?15:12};
             rd_send(a,RD_MSG_QUALITY,quality,2);
         }
         a->access=p[0];return 0;
@@ -327,7 +309,7 @@ static void write_jpg(void *ctx,void *buf,int n) {
 static void capture(App *a) {
     int w,h;unsigned char *rgb=NULL;
     int rc=system_capture(&rgb,&w,&h);
-    if(rc<0){stop("Screen capture stopped");return;}
+    if(rc<0){stop("Показ остановлен");return;}
     if(!rc||!rgb)return;
     Frame f={.size=40};
     int ok=stbi_write_jpg_to_func(write_jpg,&f,w,h,3,rgb,a->quality);
@@ -370,10 +352,11 @@ static void events(SDL_Event e) {
         if(app.state==ACTIVE&&!app.hosting) {
             int v=vk(k);if(v)input(down?4:5,v,0,0);
         } else if(down) {
-            if(k==SDLK_BACKSPACE&&app.focus) {char *f=field();if(*f)f[strlen(f)-1]=0;}
-            if(k==SDLK_TAB&&app.state==OFF)select_field(app.focus==1?2:1);
-            if(k==SDLK_RETURN&&app.state==OFF)connect_now();
-            if(k==SDLK_ESCAPE&&app.state!=OFF)stop("Cancelled");
+            if(k==SDLK_BACKSPACE&&app.focus) {char *f=field();size_t n=strlen(f);if(n){do {n--;}while(n&&(f[n]&192)==128);f[n]=0;}}
+            if(k==SDLK_TAB&&pane==6)select_field(app.focus==5?6:5);
+            if((k==SDLK_ESCAPE||k==SDLK_AC_BACK)&&app.state==OFF)navigate(0);
+            if(k==SDLK_RETURN&&app.state==OFF&&(pane==0||pane==4))connect_now();
+            if(k==SDLK_ESCAPE&&app.state!=OFF)stop("Отменено");
             if(k==SDLK_v&&app.focus&&(e.key.keysym.mod&(KMOD_CTRL|KMOD_GUI))) {
                 char *s=SDL_GetClipboardText();if(s){typed(s);SDL_free(s);}
             }
@@ -403,6 +386,9 @@ int main(int argc,char **argv) {
     app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_ACCELERATED);
     if(!app.render)app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_SOFTWARE);
     if(!app.render||rd_identity(&app))return 1;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");
+    if(!prepare_fonts())return 1;
+    library(0);
     if(argc==2 && !strcmp(argv[1],"--self-test")) {
         int w=0,h=0;
         unsigned char *rgb=NULL;
@@ -419,14 +405,16 @@ int main(int argc,char **argv) {
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
     allowed_control=1;
 #endif
-    strcpy(app.status,"Connections require owner approval");
+    strcpy(app.status,"Для входящего подключения нажмите «Принять сеанс»");
     while(running) {
         int w=0,h=0;
         SDL_GetRendererOutputSize(app.render,&w,&h);
         int drawable=w>0&&h>0;
-        if(!drawable){w=400;h=520;}
-        float ratio=SDL_min(w/400.f,h/520.f);
+        if(!drawable){w=400;h=565;}
+        float ratio=SDL_min(w/400.f,h/565.f);
+        #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
         if(ratio>1.5f&&w>=700)ratio=1.5f;
+#endif
         w=(int)(w/ratio);h=(int)(h/ratio);
         if(drawable)SDL_RenderSetLogicalSize(app.render,w,h);
         click=0;
@@ -435,7 +423,7 @@ int main(int argc,char **argv) {
 #ifdef __IPHONEOS__
         if(broadcasting && !broadcast_tick(&app))stop("Broadcast ended");
 #endif
-        if(app.link && (app.state==ENDED||rd_poll(&app)))stop("Session ended or device unavailable");
+        if(app.link && (app.state==ENDED||rd_poll(&app)))stop("Сеанс завершён или устройство недоступно");
         Uint32 now=SDL_GetTicks();
         if(app.state==ACTIVE && app.hosting && !broadcasting && app.seq-app.ack<2 && now-app.last_frame>=1000/app.fps) {
             app.last_frame=now;capture(&app);

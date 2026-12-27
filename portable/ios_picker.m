@@ -11,7 +11,7 @@ static Uint32 lastCheck;
 void broadcast_stop(void) {
     [picker removeFromSuperview];picker=nil;
     if(ticket && [getValue(@"session") isEqualToString:ticket]) {
-        erase(@"session");erase(@"grant");erase(@"credentials");erase(@"incoming");erase(@"ready");
+        erase(@"session");erase(@"grant");erase(@"credentials");erase(@"comparison");erase(@"incoming");erase(@"ready");
     }
     ticket=nil;
 }
@@ -47,13 +47,15 @@ int broadcast_tick(App *app) {
         if(now-app->started>=300000)return 0;
         if([getValue(@"ready") isEqualToString:ticket]){
             [picker removeFromSuperview];picker=nil;
-            strcpy(app->status,"Ready. Share the temporary password privately.");
+            strcpy(app->status,"Передайте ID собеседнику");
         }
         if([getValue(@"incoming") isEqualToString:ticket]) {
             [picker removeFromSuperview];picker=nil;
             memset(app->pass,0,sizeof(app->pass));
+            NSString *comparison=getValue(@"comparison");
+            if(!comparison||![comparison getCString:app->comparison maxLength:sizeof(app->comparison) encoding:NSASCIIStringEncoding])return 0;
             app->state=APPROVE;
-            strcpy(app->status,"Only accept requests you expected.");
+            strcpy(app->status,"Принимайте только ожидаемые запросы");
         }
     }
     return 1;

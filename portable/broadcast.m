@@ -41,7 +41,7 @@ static void append_jpeg(void *ctx,void *buf,int n) {
     closed=YES;atomic_store(&enabled,false);
     if(tick){dispatch_source_cancel(tick);tick=nil;}
     if(nonce && [getValue(@"session") isEqualToString:nonce]){
-        erase(@"session");erase(@"credentials");erase(@"grant");erase(@"incoming");erase(@"ready");
+        erase(@"session");erase(@"credentials");erase(@"grant");erase(@"comparison");erase(@"incoming");erase(@"ready");
     }
     rd_end(&peer);
     memset(&peer,0,sizeof(peer));
@@ -52,11 +52,11 @@ static void append_jpeg(void *ctx,void *buf,int n) {
 - (void)pollConnection {
     if(closed)return;
     if(![getValue(@"session") isEqualToString:nonce]||rd_poll(&peer)){[self shutdown:YES];return;}
-    if(peer.state==DIAL && !registered && strstr(peer.status,"Ready"))registered=put(@"ready",nonce);
+    if(peer.state==DIAL && !registered && peer.registered)registered=put(@"ready",nonce);
     if(peer.state==APPROVE) {
         if(!announced) {
             memset(peer.pass,0,sizeof(peer.pass));
-            announced=put(@"incoming",nonce);
+            announced=put(@"comparison",[NSString stringWithUTF8String:peer.comparison]) && put(@"incoming",nonce);
         }
         if(announced && [getValue(@"grant") isEqualToString:nonce]) {
             erase(@"grant");

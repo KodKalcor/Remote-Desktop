@@ -1,3 +1,3 @@
 <resources>
-    <string name="touch_help">During a session you approve, your helper can tap or swipe inside one app you select. The service checks the foreground package. It does not read view contents or keystrokes. End sharing with Stop in the notification.</string>
+    <string name="touch_help">Во время подтверждённого показа экрана помощник может нажимать, прокручивать и возвращаться назад в выбранных приложениях. Служба проверяет имя активного приложения, не читает поля и нажатия клавиш. Нажмите «Остановить» в уведомлении для завершения сеанса.</string>
 </resources>

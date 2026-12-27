@@ -22,6 +22,7 @@ public final class ScreenShare extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent == null || "stop".equals(intent.getAction())) {
+            DesktopActivity.stopped=true;DesktopActivity.ready=false;
             stopSelf(); return START_NOT_STICKY;
         }
         token = intent.getIntExtra("request", 0);
@@ -31,9 +32,11 @@ public final class ScreenShare extends Service {
         PendingIntent stop = PendingIntent.getService(this, 0,
             new Intent(this, ScreenShare.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         startForeground(23, new Notification.Builder(this,"sharing")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle(DesktopActivity.selected==null?"Remote Desktop is sharing your screen":"Remote Desktop screen and touch assistance")
-            .setOngoing(true).addAction(android.R.drawable.ic_delete, "Stop", stop).build());
+            .setSmallIcon(R.drawable.sharing)
+            .setContentIntent(PendingIntent.getActivity(this,1,new Intent(this,DesktopActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE))
+            .setContentTitle(DesktopActivity.selected==null?"Remote Desktop · показ экрана":"Remote Desktop · показ и управление")
+            .setOngoing(true).addAction(android.R.drawable.ic_delete, "Остановить", stop).build());
         if (token != DesktopActivity.pending || DesktopActivity.stopped || projection != null) {
             stopSelf();return START_NOT_STICKY;
         }
@@ -46,6 +49,7 @@ public final class ScreenShare extends Service {
             }, new Handler(Looper.getMainLooper()));
             DisplayMetrics m = new DisplayMetrics();
             getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(m);
+            DesktopActivity.width=m.widthPixels;DesktopActivity.height=m.heightPixels;
             float ratio = Math.min(1f, 1280f/Math.max(m.widthPixels,m.heightPixels));
             int w = (int)(m.widthPixels*ratio), h = (int)(m.heightPixels*ratio);
             capture = new HandlerThread("Approved screen sharing");
@@ -86,7 +90,7 @@ public final class ScreenShare extends Service {
     @Override public void onDestroy() {
         if (token == DesktopActivity.pending) {
             DesktopActivity.stopped=true;DesktopActivity.ready=false;
-            DesktopActivity.selected=null;DesktopActivity.frame.set(null);
+            DesktopActivity.selected=null;DesktopActivity.allowed=java.util.Collections.emptySet();DesktopActivity.frame.set(null);
         }
         if(display!=null)display.release();
         if(reader!=null)reader.close();

@@ -16,6 +16,22 @@ public final class DesktopActivity extends SDLActivity {
     static volatile int pending;
     static volatile boolean stopped = true;
     static volatile String selected;
+    static volatile java.util.Set<String> allowed = java.util.Collections.emptySet();
+    static volatile int width,height;
+    public void configureTouch() {
+        runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Управление с компьютера")
+          .setMessage("Включите «Remote Desktop» в специальных возможностях Android. Во время показа экрана помощник сможет нажимать и прокручивать в выбранных вами приложениях. Остановить сеанс можно в уведомлении.")
+          .setPositiveButton("Открыть настройки",(dialog,n)->{
+              try {startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));}
+              catch(android.content.ActivityNotFoundException e) {
+                  android.widget.Toast.makeText(this,"Откройте специальные возможности вручную",android.widget.Toast.LENGTH_LONG).show();
+              }
+          }).setNegativeButton("Отмена",null).show());
+    }
+    public void shareId(String id) {
+        runOnUiThread(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT,id),"Поделиться ID")));
+    }
     static volatile boolean ready;
     public boolean touchAvailable() {return TouchAssist.service != null;}
     public void touch(int type,int x,int y) {TouchAssist.receive(type,x,y);}
@@ -37,13 +53,26 @@ public final class DesktopActivity extends SDLActivity {
             ids.add(app.packageName);
             labels.add(info.loadLabel(getPackageManager())+"\n"+app.packageName);
         }
-        new AlertDialog.Builder(this).setTitle("Share screen and allow taps in one app")
-            .setItems(labels.toArray(new String[0]),(dialog,n)->{
-                if(token!=pending||stopped)return;
-                selected=ids.get(n);
+        if(ids.isEmpty()) {
+            stopped=true;
+            new AlertDialog.Builder(this).setMessage("Нет доступных приложений для управления. Выберите просмотр экрана.")
+                .setPositiveButton("Закрыть",null).show();return;
+        }
+        java.util.LinkedHashSet<String> choices=new java.util.LinkedHashSet<>();
+        AlertDialog confirm=new AlertDialog.Builder(this)
+            .setTitle("Виден весь экран. Где разрешить касания?")
+            .setMultiChoiceItems(labels.toArray(new String[0]),null,(d,n,checked)->{
+                if(checked)choices.add(ids.get(n));else choices.remove(ids.get(n));
+                ((AlertDialog)d).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!choices.isEmpty());
+            }).setPositiveButton("Продолжить",(dialog,n)->{
+                if(token!=pending||stopped||choices.isEmpty())return;
+                allowed=java.util.Collections.unmodifiableSet(new java.util.HashSet<>(choices));
+                selected=choices.iterator().next();
                 askScreen(token);
-            }).setNegativeButton("Cancel",(d,n)->{if(token==pending)stopped=true;})
-            .setOnCancelListener(d->{if(token==pending)stopped=true;}).show();
+            }).setNegativeButton("Отмена",(d,n)->{if(token==pending)stopped=true;})
+            .setOnCancelListener(d->{if(token==pending)stopped=true;}).create();
+        confirm.show();
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
     }
     static final java.util.concurrent.atomic.AtomicReference<byte[]> frame =
         new java.util.concurrent.atomic.AtomicReference<>();
@@ -52,6 +81,7 @@ public final class DesktopActivity extends SDLActivity {
         if (action == 0) return stopped ? new byte[0] : frame.getAndSet(null);
         ready=false;
         selected=null;
+        allowed=java.util.Collections.emptySet();
         frame.set(null);
         stopped = action < 0;
         pending = action < 0 ? 0 : (++next % 30000 + 100);

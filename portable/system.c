@@ -42,6 +42,22 @@ static int touch_call(int type,int x,int y) {
     (*env)->DeleteLocalRef(env,cls);(*env)->DeleteLocalRef(env,a);
     return available;
 }
+static void activity_action(const char *method,const char *id) {
+    JNIEnv *env=SDL_AndroidGetJNIEnv();
+    jobject activity=SDL_AndroidGetActivity();
+    if(!env||!activity)return;
+    jclass cls=(*env)->GetObjectClass(env,activity);
+    jmethodID mid=(*env)->GetMethodID(env,cls,method,id?"(Ljava/lang/String;)V":"()V");
+    if(mid&&id) {
+        jstring value=(*env)->NewStringUTF(env,id);
+        (*env)->CallVoidMethod(env,activity,mid,value);
+        (*env)->DeleteLocalRef(env,value);
+    } else if(mid)(*env)->CallVoidMethod(env,activity,mid);
+    if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env,cls);(*env)->DeleteLocalRef(env,activity);
+}
+void touch_settings(void){activity_action("configureTouch",NULL);}
+void share_id(const char *id){activity_action("shareId",id);}
 int touch_available(void){return touch_call(-1,0,0);}
 int system_ready(int control){return (!control||touch_available())&&!projection(control?2:1,NULL,NULL,NULL);}
 int system_capture(unsigned char **rgb,int *w,int *h){return projection(0,rgb,w,h);}
@@ -49,6 +65,8 @@ void system_stop(void){projection(-1,NULL,NULL,NULL);}
 void system_init(void){}
 void system_input(const uint32_t v[5]){
     if((v[0]==1||v[0]==2)&&v[3]==0)touch_call(v[0],v[1],v[2]);
+    else if(v[0]==3&&v[4])touch_call((int32_t)v[4]>0?3:4,v[1],v[2]);
+    else if((v[0]==2&&v[3]==1)||(v[0]==5&&v[1]==27))touch_call(5,0,0);
 }
 void system_release(void){touch_call(0,0,0);}
 #elif !defined(__IPHONEOS__)

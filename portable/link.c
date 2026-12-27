@@ -1,6 +1,7 @@
 /* The portable endpoints speak RD2 directly to the C Windows client.
  * A worker owns the socket until TLS has finished. The UI owns it thereafter. */
 #include "portable.h"
+#include "rd_pair.h"
 #include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -20,7 +21,8 @@ struct Link {
     SDL_Thread *worker;
     SDL_atomic_t done,stop;
     int fd, hosting;
-    char id[10], pass[20];
+    char id[10], pass[193];
+    rd_pair keys;
     unsigned char *buf;
     unsigned have, cap;
 };
@@ -128,11 +130,12 @@ done:
 static int start(Link *l) {
     static const int suites[]={MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256,0};
     static const unsigned char identity[]="RemoteDesktop-v2";
-    if(strlen(l->pass)!=16||strspn(l->pass,alphabet)!=16||
-       strlen(l->id)!=9||strspn(l->id,"0123456789")!=9)return -1;
+    int method=l->keys.method;
+    if(strlen(l->id)!=9||strspn(l->id,"0123456789")!=9)return -1;
+    if(method==RD_TEMPORARY && (strlen(l->pass)!=16||strspn(l->pass,alphabet)!=16))return -1;
     char salt[64];
     int n=snprintf(salt,sizeof(salt),"RemoteDesktop/ID/v1/%s",l->id);
-    unsigned char key[16];
+    unsigned char key[16]={0};
     if(mbedtls_ctr_drbg_seed(&l->rng,mbedtls_entropy_func,&l->entropy,identity,sizeof(identity)-1)||
        mbedtls_ssl_config_defaults(&l->cfg,l->hosting?MBEDTLS_SSL_IS_SERVER:MBEDTLS_SSL_IS_CLIENT,
                                    MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT))return -1;
@@ -142,8 +145,16 @@ static int start(Link *l) {
     mbedtls_ssl_conf_ciphersuites(&l->cfg,suites);
     static const char *protocols[]={RD_DISPLAY_PROTOCOL,NULL};
     if(mbedtls_ssl_conf_alpn_protocols(&l->cfg,protocols))return -1;
-    int bad=mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,(unsigned char*)l->pass,16,
-        (unsigned char*)salt,n,210000,16,key) || mbedtls_ssl_conf_psk(&l->cfg,key,16,identity,sizeof(identity)-1);
+    int bad=0;
+    if(method==RD_TEMPORARY)
+        bad=mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,(unsigned char*)l->pass,16,
+            (unsigned char*)salt,n,210000,16,key);
+    else if(method==RD_PERSONAL)bad=rd_personal_key(l->id,l->pass,key);
+    if(l->hosting) {
+        memcpy(l->keys.temporary,key,16);
+        l->keys.allow_request=1;
+        mbedtls_ssl_conf_psk_cb(&l->cfg,rd_select_key,&l->keys);
+    } else if(!bad)bad=rd_pair_client(&l->cfg,method,key);
     mbedtls_platform_zeroize(key,sizeof(key));
     mbedtls_platform_zeroize(l->pass,sizeof(l->pass));
     if(bad || mbedtls_ssl_setup(&l->ssl,&l->cfg) || rendezvous(l))return -1;
@@ -169,6 +180,22 @@ int rd_open(App *a) {
     Link *l=calloc(1,sizeof(Link));
     if(!l)return -1;
     l->fd=-1;l->hosting=a->hosting;
+    #ifndef RD_BROADCAST
+    if(a->hosting) {
+        char *dir=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
+        char file[2048];
+        if(dir&&snprintf(file,sizeof(file),"%saccess.v1",dir)<(int)sizeof(file)) {
+            FILE *f=fopen(file,"rb");
+            if(f) {
+                l->keys.has_personal=fread(l->keys.personal,1,16,f)==16&&fgetc(f)==EOF;
+                fclose(f);
+            }
+        }
+        SDL_free(dir);
+    }
+#endif
+    l->keys.method=a->hosting?RD_TEMPORARY:!*a->pass?RD_REQUEST:a->personal?RD_PERSONAL:RD_TEMPORARY;
+    a->registered=0;a->comparison[0]=0;
     memcpy(l->id,a->hosting?a->id:a->target,10);
     memcpy(l->pass,a->pass,sizeof(l->pass));
     mbedtls_entropy_init(&l->entropy);
@@ -206,10 +233,12 @@ int rd_poll(App *a) {
         int r=SDL_AtomicGet(&l->done);
         if(r<0)return -1;
         if(r!=1) {
-            if(r==2)strcpy(a->status,"Ready. Share the temporary password privately.");
+            if(r==2){a->registered=1;strcpy(a->status,"Готово. Передайте ID собеседнику");}
             return SDL_GetTicks()-a->started>300000?-1:0;
         }
         SDL_WaitThread(l->worker,NULL);l->worker=NULL;
+        a->method=l->keys.method;
+        if(a->method==RD_REQUEST&&rd_pair_code(&l->ssl,a->comparison))return -1;
         a->state=a->hosting?APPROVE:WAIT;
         a->started=a->last=SDL_GetTicks();
         mbedtls_platform_zeroize(a->pass,sizeof(a->pass));
