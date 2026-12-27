@@ -18,7 +18,13 @@ static int broadcasting;
 static void color(unsigned rgb);
 #include "widgets.h"
 #include "library.h"
+#ifdef RD_PHONE
+static void phone_stop(void);
+#endif
 static void stop(const char *text) {
+#ifdef RD_PHONE
+    if(!app.hosting&&app.state!=OFF)phone_stop();
+#endif
 #ifdef __IPHONEOS__
     if(broadcasting){broadcast_stop();broadcasting=0;}
 #endif
@@ -124,10 +130,17 @@ static void approve(int control) {
     app.quality=72;app.fps=15;
 }
 #include "home.h"
+#ifdef RD_PHONE
+static int vk(SDL_Keycode k);
+#include "phone.h"
+#endif
 static void screen(int w,int h) {
     int blue=0x2566cd,navy=0x142a43,red=0xc23444;
     color(BG);SDL_RenderClear(app.render);
     if(app.state==ACTIVE && !app.hosting) {
+#ifdef RD_PHONE
+        phone_draw(w,h);
+#else
         box((SDL_Rect){0,0,w,h},0x101924);
         if(app.image && app.w && app.h) {
             double scale=SDL_min((double)w/app.w,(double)(h-62)/app.h);
@@ -160,6 +173,7 @@ static void screen(int w,int h) {
             }
             if(click)app.menu=0;
         }
+#endif
         return;
     }
     int width=400,x=(w-width)/2,y=SDL_max(0,(h-834)/2);h=SDL_min(h,834);
@@ -202,7 +216,7 @@ static void screen(int w,int h) {
 #endif
         if(app.displays.count>1)snprintf(title,sizeof(title),"ПОКАЗ ЭКРАНА %u / %u",app.displays.active,app.displays.count);
         text((SDL_Rect){15,155,370,60},title,red,2.35f);
-        text((SDL_Rect){15,215,370,60},app.access&2?"Управление разрешено":"View only",navy,1.7);
+        text((SDL_Rect){15,215,370,60},app.access&2?"Управление разрешено":"Только просмотр",navy,1.7);
         if((app.access&2)&&button(20,295,360,"Отключить управление",navy)) {
             system_release();
 #ifdef __ANDROID__
@@ -232,9 +246,15 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
             a->state=ACTIVE;
             int idx=remember();
             int preset=idx>=0&&book.per_device?book.people[idx].quality:book.quality;
-            unsigned char quality[]={preset==0?48:preset==1?72:91,preset==0?22:preset==1?15:12};
+#ifdef RD_PHONE
+            phone_begin(preset);
+#endif
+            unsigned char quality[]={preset==0?48:preset==1?80:92,preset==0?22:preset==1?15:12};
             rd_send(a,RD_MSG_QUALITY,quality,2);
         }
+#ifdef RD_PHONE
+        phone_access(p[0]);
+#endif
         a->access=p[0];return 0;
     }
     if(a->state!=ACTIVE)return -1;
@@ -280,6 +300,11 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(type==RD_MSG_DISPLAYS)return rd_displays_unpack(&a->displays,p,n);
     if(type==RD_MSG_DISPLAY_CHANGED) {
         if(n!=1||p[0]>a->displays.count)return -1;
+#ifdef RD_PHONE
+        ph.pending=0;
+        if(!p[0])tip("Не удалось сменить монитор");
+        else {ph.cursor=0;ph.pointer_x=ph.pointer_y=.5f;reset_view();free(clip.jpg);clip.jpg=NULL;clip.size=0;}
+#endif
         if(p[0]){a->displays.active=p[0];a->frame=(SDL_Rect){0};SDL_DestroyTexture(a->image);a->image=NULL;}
         return 0;
     }
@@ -290,20 +315,32 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
            !stbi_info_from_memory(p+40,n-40,&w,&h,&c) || w!=(int)f.width || h!=(int)f.height)return -1;
         unsigned char *pixels=stbi_load_from_memory(p+40,n-40,&w,&h,&c,4);
         if(!pixels)return -1;
-        if(!a->image || w!=a->w || h!=a->h) {
+        int first=!a->image;
+        if(first || w!=a->w || h!=a->h) {
             SDL_DestroyTexture(a->image);
             a->image=SDL_CreateTexture(a->render,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,w,h);
+            if(a->image)SDL_SetTextureScaleMode(a->image,SDL_ScaleModeLinear);
             a->w=w;a->h=h;
         }
         int err=!a->image || SDL_UpdateTexture(a->image,NULL,pixels,w*4);
         stbi_image_free(pixels);
+#ifdef RD_PHONE
+        if(!err){
+            media_frame(p+40,n-40);
+            if(first&&!ph.panel&&ph.auto_keyboard&&can_drive())keypad(SOFT_KEYS);
+        }
+#endif
         uint32_t seq=htonl(f.frame_number);
         return err?-1:rd_send(a,RD_MSG_ACK,&seq,4);
     }
+#ifdef RD_PHONE
+    return phone_packet(type,p,n);
+#else
     if(type==RD_MSG_FILE_TRANSFER||type==RD_MSG_PRINT_JOB) {
         unsigned char refused=0;return rd_send(a,RD_MSG_FILE_STATE,&refused,1);
     }
     return 0;
+#endif
 }
 typedef struct {unsigned char *p;unsigned size,capacity;int bad;} Frame;
 static void write_jpg(void *ctx,void *buf,int n) {
@@ -351,6 +388,12 @@ static int vk(SDL_Keycode k) {
 }
 static void events(SDL_Event e) {
     if(e.type==SDL_QUIT)running=0;
+#ifdef RD_PHONE
+    if(app.state==ACTIVE&&!app.hosting){
+        if(e.type==SDL_APP_WILLENTERBACKGROUND)all_up();
+        phone_events(e);return;
+    }
+#endif
     if(e.type==SDL_KEYDOWN&&e.key.keysym.sym==SDLK_AC_BACK&&app.state!=OFF){stop("Сеанс завершён");return;}
 #if defined(__IPHONEOS__)
     if(e.type==SDL_APP_WILLENTERBACKGROUND&&app.link)stop("Sharing stopped in the background");
@@ -395,7 +438,10 @@ static void events(SDL_Event e) {
 }
 int main(int argc,char **argv) {
     (void)argc;(void)argv;
+#ifdef SIGPIPE
     signal(SIGPIPE,SIG_IGN);
+#endif
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");
     SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE,"0");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON,"1");
     system_init();
@@ -406,7 +452,6 @@ int main(int argc,char **argv) {
     app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_ACCELERATED);
     if(!app.render)app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_SOFTWARE);
     if(!app.render||rd_identity(&app))return 1;
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");
     if(!prepare_fonts())return 1;
     library(0);
     if(argc==2 && !strcmp(argv[1],"--self-test")) {
@@ -421,7 +466,6 @@ int main(int argc,char **argv) {
         screen(850,620);SDL_RenderPresent(app.render);
         SDL_Quit();return ok?0:1;
     }
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
     allowed_control=1;
 #endif
@@ -432,11 +476,19 @@ int main(int argc,char **argv) {
         int drawable=w>0&&h>0;
         if(!drawable){w=400;h=565;}
         float ratio=SDL_min(w/400.f,h/565.f);
+#ifdef RD_PHONE
+        if(app.state==ACTIVE&&!app.hosting)ratio=SDL_min(w,h)/420.f;
+#endif
         #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
         if(ratio>1.5f&&w>=700)ratio=1.5f;
 #endif
         w=(int)(w/ratio);h=(int)(h/ratio);
         if(drawable)SDL_RenderSetLogicalSize(app.render,w,h);
+#ifdef RD_PHONE
+        if(app.state==ACTIVE&&!app.hosting) {
+            phone_size(w,h);media_poll();movie_tick();
+        }
+#endif
         click=0;
         SDL_Event e;
         while(SDL_PollEvent(&e))events(e);

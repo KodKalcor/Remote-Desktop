@@ -118,8 +118,8 @@ void rd_transport_cleanup(void) {
 /* Password modes authenticate both peers. Request mode uses ephemeral TLS
  * with a channel code and always requires explicit approval in the host UI. */
 static int tls_pair(rd_tls_ctx *tls, const rd_transport_config *cfg) {
-    static const char *protocols[]={"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
-    if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols))return -1;
+    static const char *protocols[]={RD_PHONE_PROTOCOL,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
+    if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols+(tls->is_server?0:1)))return -1;
 
     static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
     mbedtls_ssl_conf_min_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -147,9 +147,13 @@ int rd_can_switch(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
     return p&&!strcmp(p,"rd3-switch");
 }
+int rd_phone_peer(const rd_connection *c) {
+    const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
+    return p&&!strcmp(p,RD_PHONE_PROTOCOL);
+}
 int rd_login_supported(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return rd_can_switch(c)||(p&&!strcmp(p,RD_LOGIN_PROTOCOL));
+    return rd_phone_peer(c)||rd_can_switch(c)||(p&&!strcmp(p,RD_LOGIN_PROTOCOL));
 }
 int rd_login_code(rd_connection *c,char code[10]) {
     if(rd_login_method(c)!=RD_REQUEST)return -1;

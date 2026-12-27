@@ -50,7 +50,7 @@ public final class ScreenShare extends Service {
             DisplayMetrics m = new DisplayMetrics();
             getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(m);
             DesktopActivity.width=m.widthPixels;DesktopActivity.height=m.heightPixels;
-            float ratio = Math.min(1f, 1280f/Math.max(m.widthPixels,m.heightPixels));
+            float ratio = Math.min(1f, 1920f/Math.max(m.widthPixels,m.heightPixels));
             int w = (int)(m.widthPixels*ratio), h = (int)(m.heightPixels*ratio);
             capture = new HandlerThread("Approved screen sharing");
             capture.start();

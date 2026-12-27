@@ -101,6 +101,7 @@ int rd_login_method(const rd_connection *c);
 int rd_login_code(rd_connection *c,char code[10]);
 int rd_login_supported(const rd_connection *c);
 int rd_can_switch(const rd_connection *c);
+int rd_phone_peer(const rd_connection *c);
 void rd_transport_config_default(rd_transport_config *config);
 
 /* Transport object (opaque)*/

@@ -1,0 +1,87 @@
+/* Run the outgoing session on an offscreen surface. No live desktop or sockets. */
+#define RD_PHONE_TEST 1
+#define SDL_MAIN_HANDLED
+#include "portable.h"
+static char *fake_profile(const char *org,const char *appname){(void)org;(void)appname;return NULL;}
+#define SDL_GetPrefPath fake_profile
+#define main unused_phone_entry
+#include "app.c"
+#undef main
+#define CHECK(test) do{if(!(test)){fprintf(stderr,"Phone test failed on line %d: %s\n",__LINE__,#test);return 1;}}while(0)
+static int messages[256],last_action,last_x,last_y,last_button,last_key,selected;
+int rd_open(App *a){return -1;}
+int rd_poll(App *a){return 0;}
+void rd_end(App *a){}
+int rd_supports_displays(App *a){return 0;}
+int rd_code(App *a){return 0;}
+int rd_identity(App *a){return 0;}
+int system_ready(int c){return 0;}
+int system_displays(rd_displays *s){return 0;}
+int system_select(unsigned i){return 0;}
+int system_capture(unsigned char **out,int *w,int *h){return 0;}
+void system_input(const uint32_t v[5]){}
+void system_release(void){}
+void system_stop(void){}
+void system_init(void){}
+int phone_document(int op,const char *path,const char *name,char result[256]){return 0;}
+int rd_send(App *a,int type,const void *p,unsigned n){
+    if(type==RD_MSG_INPUT&&n==20){
+        uint32_t words[5];memcpy(words,p,20);
+        last_action=ntohl(words[0]);last_x=ntohl(words[1]);last_y=ntohl(words[2]);last_button=ntohl(words[3]);
+        if(last_action==4)last_key=last_x;
+    }
+    if(type==RD_MSG_SELECT_DISPLAY&&n==1)selected=*(const unsigned char*)p;
+    messages[type]++;return 0;
+}
+static void finger(Uint32 action,int id,float x,float y) {
+    SDL_TouchFingerEvent e={.type=action,.fingerId=id,.x=x/ph.width,.y=y/ph.height};
+    fingers(&e);
+}
+int main(void){
+    if(SDL_Init(SDL_INIT_TIMER|SDL_INIT_VIDEO))return 1;
+    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,1080,2250,32,SDL_PIXELFORMAT_RGBA32);
+    CHECK(s&&(app.render=SDL_CreateSoftwareRenderer(s))&&prepare_fonts());
+    SDL_RenderSetLogicalSize(app.render,432,900);
+    app.window=NULL;app.image=logo;app.w=1920;app.h=1080;app.phone_protocol=1;
+    app.state=ACTIVE;app.access=27;app.displays.count=3;app.displays.active=2;
+    book.touch_prefs=8;phone_begin(1);screen(432,900);
+    CHECK(app.frame.x==0&&app.frame.y==0&&app.frame.w==432&&app.frame.h==243);
+    finger(SDL_FINGERDOWN,1,ph.cx,ph.cy);
+    finger(SDL_FINGERUP,1,ph.cx,ph.cy);
+    CHECK(ph.opened&&!messages[RD_MSG_INPUT]);
+    for(int i=1;i<=7;i++){
+        float a=(i-.5f)*3.14159265f/7-1.57079633f;
+        CHECK(sector_at(ph.cx-cosf(a)*110,ph.cy+sinf(a)*110)==i);
+    }
+    choose_sector(INPUTS);screen(432,900);CHECK(sectors()==6);
+    choose_sector(10);CHECK(ph.keyboard==FUNCTION_KEYS);
+    tap_key(112);CHECK(last_key==112);
+    keypad(CLOSE_KEYS);choose_sector(SCREENS);screen(432,900);
+    CHECK(which_screen(1)==1&&which_screen(3)==3);
+    choose_sector(13);CHECK(ph.pending==3&&selected==3&&!can_drive());
+    ph.pending=0;ph.mode=1;
+    touch_start(215,121);touch_end(215,121);
+    CHECK(last_action==2&&last_button==0&&last_x>32500&&last_x<33000);
+    touch_start(212,124);ph.press_at-=550;touch_end(212,124);CHECK(last_button==1);
+    touch_start(120,134);touch_move(165,178);CHECK(ph.dragging);touch_end(165,178);CHECK(!ph.dragging);
+    ph.mode=0;ph.tap_at=0;
+    touch_start(85,680);touch_move(121,700);touch_end(121,700);CHECK(last_action==0);
+    int before=messages[RD_MSG_INPUT];
+    finger(SDL_FINGERDOWN,1,100,150);finger(SDL_FINGERDOWN,2,260,150);
+    finger(SDL_FINGERMOTION,2,360,150);
+    finger(SDL_FINGERUP,1,100,150);finger(SDL_FINGERUP,2,360,150);
+    CHECK(ph.zoom>1.3f&&messages[RD_MSG_INPUT]==before);
+    reset_view();layout_frame();
+    type_text("Привет");CHECK(messages[RD_MSG_TYPE_TEXT]==1);
+    unsigned char view=1;
+    CHECK(!rd_receive(&app,RD_MSG_ACCESS,&view,1)&&!can_drive());
+    type_text("test");touch_start(105,96);touch_end(105,96);
+    CHECK(messages[RD_MSG_TYPE_TEXT]==1&&messages[RD_MSG_INPUT]==before);
+    CHECK(!safe_name("../note")&&safe_name("note.txt"));
+    CHECK(!rd_receive(&app,RD_MSG_CHAT,(const unsigned char*)"hello",5)&&ph.unread==1);
+    for(int i=SETTINGS;i<=LEAVE;i++){panel(i);screen(432,900);}
+    panel(BASE);screen(900,432);CHECK(ph.outer*2<=ph.bottom);
+    app.image=NULL;phone_stop();SDL_DestroyRenderer(app.render);SDL_FreeSurface(s);SDL_Quit();
+    puts("Mobile wheel, keyboard, monitors, gestures, zoom, chat and revocation passed");
+    return 0;
+}

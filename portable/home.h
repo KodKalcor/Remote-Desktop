@@ -220,7 +220,7 @@ static void home(int h) {
     } else {
         header(1,"О программе");
         SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){160,107,80,80});
-        label((SDL_Rect){20,218,360,38},"Remote Desktop 0.4.0",INK,27,0);
+        label((SDL_Rect){20,218,360,38},"Remote Desktop 0.5.0",INK,27,0);
         label((SDL_Rect){20,274,360,40},"Для подключения нужны ID и разрешение.",MUTED,18,0);
         label((SDL_Rect){20,316,360,40},"Содержимое экрана видно участнику сеанса.",MUTED,17,0);
         if(button(18,390,364,"Как подключиться",BLUE))navigate(3);

@@ -4,7 +4,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 typedef struct { char id[10]; int star,quality; char alias[65]; } Contact;
-static struct { int layout,quality,history,preview,per_device,receive; Contact people[24]; } book={0,1,1,1,1,0,{{0}}};
+static struct { int layout,quality,history,preview,per_device,touch_prefs; Contact people[24]; } book={0,1,1,1,1,0,{{0}}};
 static int tab,page,pane,chosen,guide,ask;
 static char alias[65],newpass[193],repeat[193];
 static int profile_path(char out[2048],const char *name) {

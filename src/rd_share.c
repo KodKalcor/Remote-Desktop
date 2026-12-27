@@ -54,6 +54,7 @@ typedef struct sharing {
     rd_monitor_info monitor;
     unsigned char access;
     int login,owner_confirmed,redial,lock_on_end;
+    uint16_t pointer[3];
     ULONGLONG activity;
     wchar_t comparison[64];
     unsigned char held[256], buttons[3];
@@ -614,6 +615,21 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         }
         return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
     }
+    case RD_MSG_TYPE_TEXT: {
+        /* Text uses the same local authorization and protected-window checks as keys.
+         * Never route a software keyboard through the clipboard. */
+        if(!rd_phone_peer(c)||!h->payload_size||h->payload_size>1024||
+           memchr(data,0,h->payload_size))return -1;
+        if(!(session.access&RD_ACCESS_CONTROL)||session.changing||!session.input)return 0;
+        HWND target=GetForegroundWindow();
+        if(!target||GetAncestor(target,GA_ROOTOWNER)==root())return 0;
+        char text[1025];
+        memcpy(text,data,h->payload_size);text[h->payload_size]=0;
+        session.activity=GetTickCount64();
+        rd_input_text(session.input,text);
+        SecureZeroMemory(text,sizeof(text));
+        return 0;
+    }
     case RD_MSG_INPUT: {
         rd_input_event e;
         if (rd_input_unpack(data,h->payload_size,&e)) return -1;
@@ -702,7 +718,7 @@ static int swap_monitor(int index) {
     rd_monitor_info *m=&current[index],*old=&monitors[index];
     if(m->x!=old->x||m->y!=old->y||m->width!=old->width||m->height!=old->height)return -1;
     rd_screen_config cfg={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
-        .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor};
+        .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor&&!rd_phone_peer(session.peer)};
     rd_screen_capture *capture=rd_screen_create(&cfg);
     if(!capture || host_ensure_buffer(&session.pixels,&session.pixel_cap,(size_t)m->width*m->height*4)) {
         rd_screen_destroy(capture);return -1;
@@ -760,6 +776,22 @@ static void host_on_tick(void) {
         }
     }
     session.last_frame=now;
+    if(show_cursor&&rd_phone_peer(session.peer)&&!session.changing) {
+        CURSORINFO ci={.cbSize=sizeof(ci)};
+        uint16_t pos[3]={0};
+        if(GetCursorInfo(&ci)&&(ci.flags&CURSOR_SHOWING)) {
+            int x=ci.ptScreenPos.x-session.monitor.x,y=ci.ptScreenPos.y-session.monitor.y;
+            if(x>=0&&y>=0&&x<(int)session.monitor.width&&y<(int)session.monitor.height) {
+                pos[0]=htons(session.monitor.index+1);
+                pos[1]=htons((uint16_t)MulDiv(x,65535,max(1,(int)session.monitor.width-1)));
+                pos[2]=htons((uint16_t)MulDiv(y,65535,max(1,(int)session.monitor.height-1)));
+            }
+        }
+        if(memcmp(pos,session.pointer,sizeof(pos))) {
+            memcpy(session.pointer,pos,sizeof(pos));
+            if(rd_connection_send(session.peer,RD_MSG_CURSOR,pos,sizeof(pos)))return;
+        }
+    }
     rd_frame_info info={0};
     if (rd_screen_capture_frame(session.capture,&info,session.pixels,session.pixel_cap) ||
         !info.width || !info.height || info.stride!=info.width*4 ||
@@ -814,7 +846,7 @@ static int prepare_view(void) {
     if(index<0||index>=monitor_count)return -1;
     session.monitor=monitors[index];
     rd_screen_config capture={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
-                              .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor};
+                              .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor&&!rd_phone_peer(session.peer)};
     session.capture=rd_screen_create(&capture);
     session.input=rd_input_create(NULL);
     if(!session.capture || !session.input || !same_monitor() ||

@@ -11,6 +11,26 @@ import android.media.projection.MediaProjectionManager;
 import org.libsdl.app.SDLActivity;
 
 public final class DesktopActivity extends SDLActivity {
+    private final Documents documents=new Documents(this);
+    private volatile int keyboardPortion;
+    @Override protected void onCreate(android.os.Bundle state){
+        super.onCreate(state);
+        android.view.View v=getWindow().getDecorView();
+        v.getViewTreeObserver().addOnGlobalLayoutListener(()->{
+            android.graphics.Rect r=new android.graphics.Rect();
+            v.getWindowVisibleDisplayFrame(r);
+            int height=v.getHeight(),delta=height-r.bottom;
+            keyboardPortion=height>0&&delta>height/6?delta*1000/height:0;
+        });
+    }
+    public int document(int op,String path,byte[] name){
+        if(op==4)return keyboardPortion;
+        return documents.start(op,path,new String(name,java.nio.charset.StandardCharsets.UTF_8));
+    }
+    public byte[] documentResult(){
+        String s=documents.poll();
+        return s==null?null:s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
     private int request,shareAction;
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
         if(code!=30071){super.onRequestPermissionsResult(code,names,results);return;}
@@ -109,6 +129,7 @@ public final class DesktopActivity extends SDLActivity {
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if(documents.finish(code,result,data))return;
         if (code != request || code != pending || stopped) return;
         if (result != RESULT_OK || data == null) { stopped = true; return; }
         startForegroundService(new Intent(this, ScreenShare.class)

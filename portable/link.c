@@ -143,8 +143,12 @@ static int start(Link *l) {
     mbedtls_ssl_conf_min_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_ciphersuites(&l->cfg,suites);
-    static const char *protocols[]={RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
-    if(mbedtls_ssl_conf_alpn_protocols(&l->cfg,protocols))return -1;
+    static const char *protocols[]={RD_PHONE_PROTOCOL,RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
+    int first=1;
+#ifdef RD_PHONE
+    if(!l->hosting)first=0;
+#endif
+    if(mbedtls_ssl_conf_alpn_protocols(&l->cfg,protocols+first))return -1;
     int bad=0;
     if(method==RD_TEMPORARY)
         bad=mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,(unsigned char*)l->pass,16,
@@ -244,7 +248,8 @@ int rd_poll(App *a) {
         mbedtls_platform_zeroize(a->pass,sizeof(a->pass));
         if(a->hosting && rd_send(a,RD_MSG_HELLO,NULL,0))return -1;
         const char *protocol=mbedtls_ssl_get_alpn_protocol(&l->ssl);
-        if(!a->hosting&&a->method!=RD_REQUEST&&protocol&&!strcmp(protocol,RD_LOGIN_PROTOCOL)&&
+        a->phone_protocol=protocol&&!strcmp(protocol,RD_PHONE_PROTOCOL);
+        if(!a->hosting&&a->method!=RD_REQUEST&&protocol&&(a->phone_protocol||!strcmp(protocol,RD_LOGIN_PROTOCOL))&&
            rd_send(a,RD_MSG_PASSWORD_LOGIN,NULL,0))return -1;
     }
     for(int k=0;k<48;++k) {

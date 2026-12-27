@@ -1,6 +1,35 @@
 #include "portable.h"
 #if defined(__ANDROID__)
 #include <jni.h>
+int phone_document(int op,const char *path,const char *name,char result[256]) {
+    JNIEnv *env=SDL_AndroidGetJNIEnv();
+    jobject a=SDL_AndroidGetActivity();
+    if(!a||!env)return -1;
+    jclass cls=(*env)->GetObjectClass(env,a);
+    int rc=-1;
+    if(op){
+        jmethodID method=(*env)->GetMethodID(env,cls,"document","(ILjava/lang/String;[B)I");
+        jstring file=(*env)->NewStringUTF(env,path?path:"");
+        jsize size=name?(jsize)strlen(name):0;
+        jbyteArray bytes=(*env)->NewByteArray(env,size);
+        if(bytes&&size)(*env)->SetByteArrayRegion(env,bytes,0,size,(const jbyte*)name);
+        if(method&&file&&bytes)rc=(*env)->CallIntMethod(env,a,method,op,file,bytes);
+        if(file)(*env)->DeleteLocalRef(env,file);
+        if(bytes)(*env)->DeleteLocalRef(env,bytes);
+    }else{
+        jmethodID method=(*env)->GetMethodID(env,cls,"documentResult","()[B");
+        jbyteArray b=method?(*env)->CallObjectMethod(env,a,method):NULL;
+        if(!b)rc=0;
+        else{
+            jsize n=(*env)->GetArrayLength(env,b);
+            if(n>0&&n<256){(*env)->GetByteArrayRegion(env,b,0,n,(jbyte*)result);result[n]=0;rc=1;}
+            (*env)->DeleteLocalRef(env,b);
+        }
+    }
+    if((*env)->ExceptionCheck(env)){(*env)->ExceptionClear(env);rc=-1;}
+    (*env)->DeleteLocalRef(env,cls);(*env)->DeleteLocalRef(env,a);
+    return rc;
+}
 static int projection(int action,unsigned char **rgb,int *w,int *h) {
     JNIEnv *env=SDL_AndroidGetJNIEnv();
     jobject activity=SDL_AndroidGetActivity();
@@ -72,7 +101,7 @@ void system_release(void){touch_call(0,0,0);}
 #elif !defined(__IPHONEOS__)
 static unsigned char keys[256],buttons[3];
 static void scale_size(int width,int height,int *w,int *h) {
-    double scale=SDL_min(1.,SDL_min(1600./width,1200./height));
+    double scale=SDL_min(1.,SDL_min(2560./width,2560./height));
     *w=SDL_max(1,(int)(width*scale));*h=SDL_max(1,(int)(height*scale));
 }
 #ifdef __APPLE__
@@ -112,6 +141,7 @@ int system_capture(unsigned char **rgb,int *w,int *h) {
     CGContextRef ctx=CGBitmapContextCreate(NULL,*w,*h,8,*w*4,cs,kCGImageAlphaNoneSkipLast|kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
     if(!ctx){CGImageRelease(im);return -1;}
+    CGContextSetInterpolationQuality(ctx,kCGInterpolationHigh);
     CGContextDrawImage(ctx,CGRectMake(0,0,*w,*h),im);CGImageRelease(im);
     unsigned char *p=CGBitmapContextGetData(ctx);
     *rgb=malloc(*w * *h * 3);
@@ -195,8 +225,19 @@ int system_capture(unsigned char **rgb,int *w,int *h) {
     scale_size(width,height,w,h);
     unsigned char *out=*rgb=malloc(*w * *h * 3);
     if(out)for(int y=0;y<*h;y++)for(int x=0;x<*w;x++){
-        unsigned long p=XGetPixel(im,x*width / *w,y*height / *h);
-        *out++=channel(p,im->red_mask);*out++=channel(p,im->green_mask);*out++=channel(p,im->blue_mask);
+        int x0=x*width/ *w,y0=y*height/ *h;
+        if(width==*w&&height==*h){
+            unsigned long p=XGetPixel(im,x0,y0);
+            *out++=channel(p,im->red_mask);*out++=channel(p,im->green_mask);*out++=channel(p,im->blue_mask);
+        }else{
+            int x1=(x+1)*width/ *w,y1=(y+1)*height/ *h;
+            unsigned r=0,g=0,b=0,n=0;
+            for(int j=y0;j<y1;j++)for(int i=x0;i<x1;i++) {
+                unsigned long p=XGetPixel(im,i,j);
+                r+=channel(p,im->red_mask);g+=channel(p,im->green_mask);b+=channel(p,im->blue_mask);n++;
+            }
+            *out++=r/n;*out++=g/n;*out++=b/n;
+        }
     }
     XDestroyImage(im);
     return *rgb?1:-1;

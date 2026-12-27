@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>ScreenBroadcast</string>
 <key>CFBundleIdentifier</key><string>dev.kodkalcor.remote.broadcast</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.4.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>NSExtension</key><dict>
   <key>NSExtensionPointIdentifier</key><string>com.apple.broadcast-services-upload</string>

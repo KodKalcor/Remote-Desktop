@@ -10,22 +10,23 @@ enum { PAPER=0xffffff, BG=0xf5f7fb, INK=0x172b47, MUTED=0x536780, BLUE=0x1762df,
 static SDL_Texture *atlas,*logo;
 static stbtt_packedchar glyph[256];
 static float baseline;
+enum { FONT_PX=96, ATLAS_SIZE=2048 };
 static int prepare_fonts(void) {
     stbtt_fontinfo font;
     if(!stbtt_InitFont(&font,rd_typeface,0))return 0;
     int asc,desc,gap;
     stbtt_GetFontVMetrics(&font,&asc,&desc,&gap);
-    baseline=(asc+desc)*stbtt_ScaleForPixelHeight(&font,56)/2;
-    unsigned char *alpha=calloc(1024,1024);
+    baseline=(asc+desc)*stbtt_ScaleForPixelHeight(&font,FONT_PX)/2;
+    unsigned char *alpha=calloc(ATLAS_SIZE,ATLAS_SIZE);
     stbtt_pack_context pack;
-    if(!alpha||!stbtt_PackBegin(&pack,alpha,1024,1024,0,1,NULL))return 0;
-    int ok=stbtt_PackFontRange(&pack,rd_typeface,0,56,32,96,glyph)&&
-        stbtt_PackFontRange(&pack,rd_typeface,0,56,0x400,96,glyph+96);
+    if(!alpha||!stbtt_PackBegin(&pack,alpha,ATLAS_SIZE,ATLAS_SIZE,0,1,NULL))return 0;
+    int ok=stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,32,96,glyph)&&
+        stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,0x400,96,glyph+96);
     stbtt_PackEnd(&pack);
     if(!ok){free(alpha);return 0;}
-    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,1024,1024,32,SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,ATLAS_SIZE,ATLAS_SIZE,32,SDL_PIXELFORMAT_RGBA32);
     if(!s){free(alpha);return 0;}
-    for(int i=0;i<1024*1024;i++){
+    for(int i=0;i<ATLAS_SIZE*ATLAS_SIZE;i++){
         unsigned char *p=(unsigned char*)s->pixels+4*i;
         p[0]=p[1]=p[2]=255;p[3]=alpha[i];
     }
@@ -38,6 +39,7 @@ static int prepare_fonts(void) {
     s=SDL_CreateRGBSurfaceWithFormatFrom(rgb,w,h,32,w*4,SDL_PIXELFORMAT_RGBA32);
     if(s){SDL_SetWindowIcon(app.window,s);logo=SDL_CreateTextureFromSurface(app.render,s);SDL_FreeSurface(s);}
     stbi_image_free(rgb);
+    if(logo)SDL_SetTextureScaleMode(logo,SDL_ScaleModeLinear);
     return logo!=NULL;
 }
 static int symbol(const char **ptr) {
@@ -53,7 +55,7 @@ static void label(SDL_Rect r,const char *s,int fg,float size,int left) {
     const char *q=s;float width=0;
     while(*q)width+=glyph[symbol(&q)].xadvance;
     if(width<=0)return;
-    float k=SDL_min(size/56.f,(r.w-2)/width);
+    float k=SDL_min(size/(float)FONT_PX,(r.w-2)/width);
     float x=r.x+(left?0:(r.w-width*k)/2),y=r.y+r.h/2+baseline*k;
     SDL_SetTextureColorMod(atlas,fg>>16,fg>>8,fg);
     while(*s) {
@@ -66,14 +68,30 @@ static void label(SDL_Rect r,const char *s,int fg,float size,int left) {
 }
 static void text(SDL_Rect r,const char *s,int fg,float size){label(r,s,fg,13*size,0);}
 static void rounded(SDL_Rect r,int radius,int bg) {
-    color(bg);
-    SDL_Rect body={r.x,r.y+radius,r.w,r.h-2*radius};
-    SDL_RenderFillRect(app.render,&body);
-    for(int i=0;i<radius;i++){
-        int dx=radius-(int)(SDL_sqrt(radius*radius-(radius-i-.5)*(radius-i-.5))+.5);
-        SDL_RenderDrawLine(app.render,r.x+dx,r.y+i,r.x+r.w-1-dx,r.y+i);
-        SDL_RenderDrawLine(app.render,r.x+dx,r.y+r.h-1-i,r.x+r.w-1-dx,r.y+r.h-1-i);
+    if(r.w<1||r.h<1)return;
+    radius=SDL_min(radius,SDL_min(r.w,r.h)/2);
+    if(radius<1){color(bg);SDL_RenderFillRect(app.render,&r);return;}
+    /* Keep curves in logical coordinates until the GPU scales to display pixels. */
+    enum { SEG=12, COUNT=4*(SEG+1) };
+    SDL_Vertex v[1+2*COUNT];int indices[9*COUNT];
+    SDL_Color fill={bg>>16,bg>>8,bg,255},edge=fill;edge.a=0;
+    float scale=1.f;SDL_RenderGetScale(app.render,&scale,NULL);
+    float aa=.6f/SDL_max(1.f,scale);
+    v[0]=(SDL_Vertex){{r.x+r.w*.5f,r.y+r.h*.5f},fill,{0,0}};
+    for(int i=0;i<COUNT;i++) {
+        int corner=i/(SEG+1);
+        float t=(corner+i%(SEG+1)/(float)SEG)*1.57079633f;
+        int x=r.x+(corner==0||corner==3?r.w-radius:radius);
+        int y=r.y+(corner<2?r.h-radius:radius);
+        float a=cosf(t),b=sinf(t);
+        int k=1+2*i,j=1+2*((i+1)%COUNT);
+        v[k]=(SDL_Vertex){{x+(radius-aa)*a,y+(radius-aa)*b},fill,{0,0}};
+        v[k+1]=(SDL_Vertex){{x+(radius+aa)*a,y+(radius+aa)*b},edge,{0,0}};
+        int tri[]={0,k,j,k,j,k+1,k+1,j,j+1};
+        memcpy(indices+i*9,tri,sizeof(tri));
     }
+    SDL_SetRenderDrawBlendMode(app.render,SDL_BLENDMODE_BLEND);
+    SDL_RenderGeometry(app.render,NULL,v,1+2*COUNT,indices,9*COUNT);
 }
 static int hit(SDL_Rect r) {
     if(click&&mx>=r.x&&mx<r.x+r.w&&my>=r.y&&my<r.y+r.h){click=0;return 1;}

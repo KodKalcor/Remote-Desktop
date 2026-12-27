@@ -9,6 +9,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if (defined(__ANDROID__) || defined(__IPHONEOS__) || defined(RD_PHONE_TEST)) && !defined(RD_BROADCAST)
+#define RD_PHONE 1
+#endif
+
 enum { OFF, DIAL, WAIT, APPROVE, VERIFY, ACTIVE, ENDED };
 typedef struct Link Link;
 typedef struct App {
@@ -23,7 +27,7 @@ typedef struct App {
     int menu;
     Uint32 switch_seq;
     char target[10], pass[193], otp[7], id[10], status[192], comparison[10];
-    int personal,method,registered;
+    int personal,method,registered,phone_protocol;
     Uint32 started, last, last_frame, seq, ack, ping;
 } App;
 int rd_open(App *app);
