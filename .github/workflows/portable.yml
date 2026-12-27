@@ -5,8 +5,13 @@ on:
       platform:
         description: Target
         type: choice
-        options: [all, apple, linux, macos, ios, android]
+        options: [all, apple, linux, macos, ios, ios-simulator-arm64, ios-device-arm64-unsigned, android]
         default: all
+      apple_runner:
+        description: Apple build image
+        type: choice
+        options: [macos-15, macos-latest]
+        default: macos-15
 permissions:
   contents: read
 jobs:
@@ -19,7 +24,7 @@ jobs:
         env:
           REQUEST: ${{ inputs.platform }}
         run: |
-          targets=$(jq -c --arg os "$REQUEST" '[.[] | select($os == "all" or .system == $os or ($os == "apple" and (.system == "ios" or .system == "macos")))]' <<'JSON'
+          targets=$(jq -c --arg os "$REQUEST" '[.[] | select($os == "all" or .system == $os or .target == $os or ($os == "apple" and (.system == "ios" or .system == "macos")))]' <<'JSON'
           [
             {"system":"linux","runner":"ubuntu-24.04","target":"linux-x86_64"},
             {"system":"macos","runner":"macos-15","target":"macos-universal"},
@@ -37,7 +42,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.targets) }}
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-15' && inputs.apple_runner == 'macos-latest' && 'macos-latest' || matrix.runner }}
     timeout-minutes: 40
     env:
       RD_SERVERS: ${{ vars.RD_SERVERS }}
