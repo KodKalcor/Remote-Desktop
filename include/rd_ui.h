@@ -35,7 +35,8 @@ typedef struct rd_connection_info {
     char host[256];
     uint16_t port;
     rd_auth_method auth_method;
-    char code[64]; /* transient, never stored */
+    int login_method;
+    char code[193]; /* transient, never stored */
     int auto_connect;
     int remember;
     uint64_t last_connected;
@@ -69,6 +70,7 @@ typedef struct rd_ui_config {
     int dark;
     int dpi_aware;
     int remember_window_pos;
+    int compact_book,automatic_in,automatic_out,show_cursor,per_device;
 } rd_ui_config;
 
 /* UI callbacks */
@@ -152,6 +154,8 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_MORE        1016
 #define RD_UI_BTN_RECORD      1017
 #define RD_UI_BTN_DISPLAY     1018
+#define RD_UI_BTN_LOGIN       1019
+#define RD_UI_ENTER_PASSWORD  (WM_APP+142)
 #define RD_UI_DISPLAY_BASE    4100
 
 /* Status bar parts */

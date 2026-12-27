@@ -4,8 +4,9 @@
 
 LANGUAGE LANG_RUSSIAN, SUBLANG_DEFAULT
 1 24 "desktop.manifest"
+101 ICON "desktop.ico"
 
-102 DIALOGEX 0,0,290,276
+102 DIALOGEX 0,0,544,311
 STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
 CAPTION "Remote Desktop   ·   Настройки"
 FONT 10, "Segoe UI"
@@ -25,9 +26,48 @@ BEGIN
  AUTOCHECKBOX "Статистика подключения",1002,16,182,252,14
  AUTOCHECKBOX "Звук с удалённого ПК",1004,16,200,252,14
  AUTOCHECKBOX "Тёмная тема",1005,16,218,252,14
- PUSHBUTTON "ИИ-агенты",2024,16,243,80,22
- PUSHBUTTON "Отмена",IDCANCEL,103,243,75,22
- DEFPUSHBUTTON "Применить",IDOK,184,243,90,22
+ LTEXT "Запись сеансов",2030,292,10,234,18
+ AUTOCHECKBOX "Записывать входящие сеансы",2031,292,34,234,14
+ AUTOCHECKBOX "Записывать исходящие сеансы",2032,292,54,234,14
+ LTEXT "Видео без звука сохраняется в папке «Видео» текущего пользователя.",-1,292,77,234,32
+ PUSHBUTTON "Записи",2033,292,111,113,22
+ PUSHBUTTON "Загрузки",2034,411,111,116,22
+ LTEXT "Устройства",2035,292,142,234,18
+ AUTOCHECKBOX "Список вместо карточек",2036,292,164,235,14
+ AUTOCHECKBOX "Запоминать качество для каждого ID",2037,292,182,235,14
+ AUTOCHECKBOX "Показывать мой курсор при трансляции",2038,292,200,235,14
+ PUSHBUTTON "Как подключиться",2039,292,243,235,22
+ PUSHBUTTON "Пароль и доступ",2025,16,243,124,22
+ PUSHBUTTON "Фоновая служба",2026,146,243,128,22
+ PUSHBUTTON "ИИ-агенты",2024,16,276,80,22
+ PUSHBUTTON "Отмена",IDCANCEL,292,276,113,22
+ DEFPUSHBUTTON "Применить",IDOK,411,276,116,22
+END
+
+112 DIALOGEX 0,0,322,322
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Remote Desktop   ·   Пароль и доступ"
+FONT 9, "Segoe UI"
+BEGIN
+ LTEXT "Постоянный пароль",1810,15,9,292,16
+ LTEXT "Новый пароль", -1,15,29,131,15
+ LTEXT "Повторите пароль", -1,166,29,140,15
+ EDITTEXT 1811,15,43,140,21,ES_PASSWORD | ES_AUTOHSCROLL
+ EDITTEXT 1812,166,43,140,21,ES_PASSWORD | ES_AUTOHSCROLL
+ LTEXT "От 12 символов. Чтобы оставить текущий пароль, не заполняйте поля.",1816,15,68,291,30
+ PUSHBUTTON "Удалить пароль",1813,15,96,130,21
+ LTEXT "Одноразовый пароль остаётся доступен.",-1,154,94,152,28
+ LTEXT "После входа с любым из паролей",-1,15,125,287,14
+ COMBOBOX 1814,15,140,291,80,CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Запросы по ID без пароля",-1,15,164,288,14
+ COMBOBOX 1815,15,179,291,80,CBS_DROPDOWNLIST | WS_TABSTOP
+ AUTOCHECKBOX "Отключать при бездействии через",1817,15,205,199,16
+ EDITTEXT 1818,219,204,47,19,ES_NUMBER | ES_RIGHT
+ LTEXT "мин",-1,272,206,32,14
+ AUTOCHECKBOX "Блокировать этот ПК после сеанса управления",1819,15,226,294,16
+ LTEXT "Запрос по ID всегда требует вашего согласия. Файлы, звук и ИИ разрешаются отдельно. Настройки не отключают второй фактор.",-1,15,247,292,37
+ PUSHBUTTON "Отмена",IDCANCEL,85,290,90,22
+ DEFPUSHBUTTON "Сохранить",IDOK,183,290,123,22
 END
 
 111 DIALOGEX 0,0,368,249
@@ -76,17 +116,18 @@ BEGIN
  EDITTEXT 1402,12,218,191,19,ES_AUTOHSCROLL
  DEFPUSHBUTTON "Отправить",IDOK,207,218,57,20
 END
-107 DIALOGEX 0,0,264,151
+107 DIALOGEX 0,0,264,175
 STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
 CAPTION "Remote Desktop   ·   Подключение"
 FONT 10, "Segoe UI"
 BEGIN
  LTEXT "",1500,16,11,232,18
- LTEXT "Введите пароль с удалённого компьютера",1501,16,35,232,17
+ LTEXT "Введите одноразовый или постоянный пароль",1501,16,35,232,17
  EDITTEXT 3003,16,56,232,20,ES_PASSWORD | ES_AUTOHSCROLL
- AUTOCHECKBOX "Показать пароль",3005,16,82,210,16
- PUSHBUTTON "Отмена",IDCANCEL,57,111,76,23
- DEFPUSHBUTTON "Подключиться",IDOK,141,111,107,23
+ AUTOCHECKBOX "Постоянный пароль",3008,16,82,220,16
+ AUTOCHECKBOX "Показать пароль",3005,16,102,210,16
+ PUSHBUTTON "Отмена",IDCANCEL,57,135,76,23
+ DEFPUSHBUTTON "Подключиться",IDOK,141,135,107,23
 END
 
 108 DIALOGEX 0,0,306,203

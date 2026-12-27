@@ -1,4 +1,6 @@
 #include "rd_session.h"
+#include "rd_access.h"
+#include "rd_pair.h"
 #include "rd_identity.h"
 #include "rd_otp.h"
 #include <time.h>
@@ -37,6 +39,22 @@ int main(void) {
     CHECK(GetEnvironmentVariableW(L"LOCALAPPDATA",old_profile,MAX_PATH)<MAX_PATH);
     CHECK(GetTempPathW(MAX_PATH,scratch) && GetTempFileNameW(scratch,L"otp",0,dir));
     CHECK(DeleteFileW(dir)&&CreateDirectoryW(dir,NULL)&&SetEnvironmentVariableW(L"LOCALAPPDATA",dir));
+    rd_policy policy,loaded_policy;
+    CHECK(rd_policy_read(&policy)==0&&policy.requests&&!policy.automatic&&!policy.has_key);
+    CHECK(!rd_personal_valid("short"));
+    CHECK(!rd_personal_key("123456789","Тестовая фраза 123",policy.key));
+    policy.automatic=2;policy.has_key=1;policy.requests=2;policy.idle_minutes=5;policy.lock_on_end=1;
+    CHECK(!rd_policy_write(&policy)&&rd_policy_read(&loaded_policy)==1&&!memcmp(&loaded_policy,&policy,sizeof(loaded_policy)));
+    CHECK(!rd_profile_path(key_path,L"access.dat"));
+    FILE *protected_file=_wfopen(key_path,L"rb+");
+    BYTE sealed[2048];
+    CHECK(protected_file);
+    size_t protected_size=fread(sealed,1,sizeof(sealed),protected_file);
+    CHECK(protected_size>sizeof(loaded_policy)&&protected_size<sizeof(sealed));
+    for(size_t n=0;n+16<=protected_size;n++)CHECK(memcmp(sealed+n,policy.key,16));
+    CHECK(!fseek(protected_file,-1,SEEK_END)&&fputc(sealed[protected_size-1]^1,protected_file)!=EOF);
+    fclose(protected_file);
+    CHECK(rd_policy_read(&loaded_policy)<0&&DeleteFileW(key_path));
     CHECK(!rd_otp_enabled());
     uint64_t step=(uint64_t)time(NULL)/30;
     CHECK(!rd_otp_value(seed,step,otp) && !rd_otp_enroll(seed,otp));

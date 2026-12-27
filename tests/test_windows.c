@@ -327,7 +327,7 @@ static int use_package(const wchar_t *path,unsigned port) {
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
-    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key"};
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key",L"access.dat"};
     wchar_t name[MAX_PATH];
     for(size_t i=0;i<ARRAYSIZE(files);i++) {
         swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
@@ -498,7 +498,9 @@ int main(int argc,char **argv) {
             CHECK(!wcscmp(label,selected));
         } else CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
         if(run==1)SendDlgItemMessageW(window,3004,BM_CLICK,0,0);
-        PostMessageW(window,WM_COMMAND,run==3?3007:RD_UI_BTN_CONNECT,0);
+        int by_id=!live&&(run==0||run==1);
+        PostMessageW(window,WM_COMMAND,by_id?RD_UI_BTN_CONNECT:run==3?3007:3016,0);
+        if(!by_id) {
         HWND password=prompt_for(client.dwProcessId,NULL);
         CHECK(password && GetDlgItem(password,3003));
         CHECK(!SendDlgItemMessageW(password,3003,WM_GETTEXTLENGTH,0,0));
@@ -517,6 +519,7 @@ int main(int argc,char **argv) {
             CHECK(SendDlgItemMessageA(confirm,1704,WM_SETTEXT,0,(LPARAM)totp));
             PostMessageW(confirm,WM_COMMAND,IDOK,0);
             puts("Second factor required before owner consent and file access");
+        }
         }
         CHECK(wait_flag(panel,1110,1));
         CHECK(!IsWindowEnabled(GetDlgItem(panel,1114)) && frame(0));
@@ -610,6 +613,48 @@ int main(int argc,char **argv) {
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
             puts("View-only frame displayed, exchange toggled, session closed");
+            if(run==1&&!live) {
+                CHECK(issued(code,previous));
+                PostMessageW(panel,WM_COMMAND,1130,0);
+                HWND prefs=prompt_for(server.dwProcessId,panel);
+                CHECK(prefs&&GetDlgItem(prefs,1814));
+                const wchar_t sample[]=L"Сеанс-тест 456!";
+                for(int i=1811;i<=1812;i++)CHECK(SendDlgItemMessageW(prefs,i,WM_SETTEXT,0,(LPARAM)sample));
+                SendDlgItemMessageW(prefs,1814,CB_SETCURSEL,2,0);
+                PostMessageW(prefs,WM_COMMAND,IDOK,0);
+                for(int n=0;n<200&&IsWindow(prefs);n++)Sleep(25);
+                CHECK(!IsWindow(prefs));
+                for(int mode=0;mode<2;mode++) {
+                    strcpy(previous,code);CHECK(issued(code,previous));
+                    CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
+                    if(mode) {
+                        PostMessageW(window,WM_COMMAND,RD_UI_BTN_CONNECT,0);
+                        CHECK(wait_flag(panel,1110,1)&&frame(0));
+                        for(int i=0;i<100&&!IsWindowVisible(GetDlgItem(window,RD_UI_BTN_LOGIN));i++)Sleep(20);
+                        CHECK(IsWindowVisible(GetDlgItem(window,RD_UI_BTN_LOGIN)));
+                        PostMessageW(window,WM_COMMAND,RD_UI_BTN_LOGIN,0);
+                    } else PostMessageW(window,WM_COMMAND,3016,0);
+                    HWND login=prompt_for(client.dwProcessId,NULL);
+                    CHECK(login&&GetDlgItem(login,3008));
+                    if(!mode){
+                        SendDlgItemMessageW(login,3008,BM_CLICK,0,0);
+                        CHECK(SendDlgItemMessageW(login,3003,WM_SETTEXT,0,(LPARAM)sample));
+                    } else {
+                        Sleep(400);
+                        CHECK(SendDlgItemMessageA(login,3003,WM_SETTEXT,0,(LPARAM)code));
+                    }
+                    PostMessageW(login,WM_COMMAND,IDOK,0);
+                    CHECK(frame(1));
+                    CHECK(SendDlgItemMessageW(panel,1105,BM_GETCHECK,0,0)==BST_CHECKED);
+                    CHECK(!IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_AI))&&!IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_FILE_XFER)));
+                    PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
+                    CHECK(wait_flag(panel,1114,0)&&frame(0));
+                }
+                wchar_t policy[MAX_PATH];
+                swprintf(policy,MAX_PATH,L"%ls\\RemoteDesktop\\access.dat",host_path);
+                CHECK(DeleteFileW(policy));
+                puts("Owner request, personal password and rotated temporary login passed");
+            }
         }
         close_child(&client,window);
         if(run==1||run==2) {

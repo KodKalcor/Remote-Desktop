@@ -92,28 +92,16 @@ void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color) {
     draw(p,x-3,y-3,size+6,size+6,s,rd_font(p->window,size,400,1),color,DT_CENTER);
 }
 void rd_logo(rd_paint *p,int x,int y) {
-    rd_box(p,x+8,y,23,17,4,RGB(34,194,196),RGB(34,194,196));
-    rd_box(p,x+11,y+3,17,11,2,PAPER,PAPER);
-    rd_box(p,x,y+7,24,17,4,BLUE,BLUE);
-    rd_box(p,x+6,y+14,12,2,1,PAPER,PAPER);
-    rd_box(p,x+11,y+10,2,10,1,PAPER,PAPER);
+    int size=rd_px(p->window,26);
+    HICON icon=LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED);
+    DrawIconEx(p->dc,rd_px(p->window,x),rd_px(p->window,y),icon,size,size,0,NULL,DI_NORMAL);
 }
 void rd_brand_window(HWND w) {
-    static HICON icon;
-    if (!icon) {
-        DWORD pixels[32*32]={0};
-        BYTE mask[128]={0};
-        for(int y=0;y<32;y++) for(int x=0;x<32;x++) {
-            DWORD c=0;
-            if (x>=8 && y>=3 && y<21 && (x<11||x>28||y<6||y>17)) c=0xff22c2c4;
-            if (x<24 && y>=11 && y<29) c=0xff1864e2;
-            if ((x>=6 && x<18 && y>=19 && y<21)||(x>=11 && x<13 && y>=14 && y<26)) c=0xffffffff;
-            pixels[y*32+x]=c;
-        }
-        icon=CreateIcon(GetModuleHandleW(NULL),32,32,1,32,mask,(BYTE*)pixels);
-    }
-    SendMessageW(w,WM_SETICON,ICON_SMALL,(LPARAM)icon);
-    SendMessageW(w,WM_SETICON,ICON_BIG,(LPARAM)icon);
+    HINSTANCE instance=GetModuleHandleW(NULL);
+    HICON small=LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,rd_px(w,16),rd_px(w,16),LR_SHARED);
+    HICON large=LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,rd_px(w,48),rd_px(w,48),LR_SHARED);
+    SendMessageW(w,WM_SETICON,ICON_SMALL,(LPARAM)small);
+    SendMessageW(w,WM_SETICON,ICON_BIG,(LPARAM)large);
     rd_update_palette(w);
 }
 typedef struct { HFONT font; int size,weight; } field_font;

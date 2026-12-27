@@ -1,5 +1,22 @@
 #include "rd_record.h"
 #include <vfw.h>
+#include <shlobj.h>
+#include <stdio.h>
+#include <wchar.h>
+
+int rd_record_folder(wchar_t path[MAX_PATH]) {
+    if(FAILED(SHGetFolderPathW(NULL,CSIDL_MYVIDEO|CSIDL_FLAG_CREATE,NULL,0,path))||wcslen(path)>MAX_PATH-72)return -1;
+    wcscat(path,L"\\Remote Desktop");
+    return CreateDirectoryW(path,NULL)||GetLastError()==ERROR_ALREADY_EXISTS?0:-1;
+}
+rd_record *rd_auto_record(int incoming,unsigned w,unsigned h,ULONGLONG now) {
+    wchar_t folder[MAX_PATH],name[MAX_PATH];
+    if(rd_record_folder(folder))return NULL;
+    SYSTEMTIME t;GetLocalTime(&t);
+    swprintf(name,MAX_PATH,L"%ls\\%ls-%04u%02u%02u-%02u%02u%02u-%03u.avi",folder,incoming?L"Incoming":L"Outgoing",
+        t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+    return rd_record_create(name,w,h,now);
+}
 #include <stdlib.h>
 #include <string.h>
 

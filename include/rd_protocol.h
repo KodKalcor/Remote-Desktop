@@ -77,6 +77,7 @@ typedef enum rd_message_type {
     RD_MSG_PRINT_JOB = 29,
     RD_MSG_DISPLAYS = 30,
     RD_MSG_PASSWORD_LOGIN = 31,
+    RD_MSG_SWITCH_LOGIN = 32,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

@@ -3,6 +3,7 @@
 #endif
 #include "rd_window.h"
 #include "rd_identity.h"
+#include "rd_pair.h"
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -51,7 +52,8 @@ void rd_home_init(rd_ui *u) {
     HWND remember=CreateWindowExW(0,L"BUTTON",L"Запомнить ID",WS_CHILD|WS_TABSTOP|WS_VISIBLE|BS_AUTOCHECKBOX,
         0,0,0,0,w,(HMENU)H_REMEMBER,u->hinstance,NULL);
     rd_style(remember,RD_PLAIN,0,PAPER);
-    rd_button(w,H_FILES,L"Передача файлов",RD_SECONDARY,0xe8b7);
+    rd_button(w,H_FILES,L"Файлы",RD_SECONDARY,0xe8b7);
+    rd_button(w,H_PASSWORD,L"По паролю",RD_SECONDARY,0xe72e);
     rd_button(w,RD_UI_BTN_CONNECT,L"Подключиться",RD_PRIMARY,0xe72a);
     create_tabs(u);
     input(u,H_FILTER,L"Поиск",80,0);
@@ -103,8 +105,9 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
         rd_style(GetDlgItem(w,H_EYE),RD_PLAIN,0,PAPER);
+        rd_style(GetDlgItem(w,3008),RD_PLAIN,0,PAPER);
         rd_textfont(GetDlgItem(w,H_CODE),17,500);
-        SendDlgItemMessageW(w,H_CODE,EM_SETLIMITTEXT,63,0);
+        SendDlgItemMessageW(w,H_CODE,EM_SETLIMITTEXT,96,0);
         SetDlgItemTextA(w,H_CODE,c->code);
         SetFocus(GetDlgItem(w,H_CODE));
         return FALSE;
@@ -119,9 +122,13 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     }
     if(m==WM_COMMAND && LOWORD(a)==IDOK) {
         rd_connection_info *c=(rd_connection_info*)GetWindowLongPtrW(w,GWLP_USERDATA);
-        GetDlgItemTextA(w,H_CODE,c->code,sizeof(c->code));
-        if(!rd_password_valid(c->code)) {
-            SetDlgItemTextW(w,1501,L"Проверьте пароль. Он состоит из 16 символов.");
+        wchar_t wide[100]={0};
+        c->login_method=IsDlgButtonChecked(w,3008)?RD_PERSONAL:RD_TEMPORARY;
+        GetDlgItemTextW(w,H_CODE,wide,100);
+        int converted=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,-1,c->code,sizeof(c->code),NULL,NULL);
+        SecureZeroMemory(wide,sizeof(wide));
+        if(!converted || !(c->login_method==RD_PERSONAL?rd_personal_valid(c->code):rd_password_valid(c->code))) {
+            SetDlgItemTextW(w,1501,c->login_method==RD_PERSONAL?L"Проверьте постоянный пароль":L"Одноразовый пароль состоит из 16 символов");
             SetFocus(GetDlgItem(w,H_CODE));
             return TRUE;
         }
@@ -142,7 +149,8 @@ static void connect_to(rd_ui *u,int files,const char *password) {
         if(rd_network_load(&net) || u->sharing)return;
     }
     if(password && strlen(password)<sizeof(info.code))strcpy(info.code,password);
-    int ok=DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&info)==IDOK;
+    if(!password&&!files)info.login_method=RD_REQUEST;
+    int ok=info.login_method==RD_REQUEST || DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&info)==IDOK;
     if(ok && !u->sharing) {
         info.remember=IsDlgButtonChecked(u->hwnd,H_REMEMBER)==BST_CHECKED;
         u->files_only=info.files_only=files;
@@ -203,7 +211,7 @@ void rd_home_paint(rd_ui *u,rd_paint *p) {
     if(u->sharing)return;
     COLORREF state=IsWindowEnabled(GetDlgItem(u->share,1118))?GREEN:MUTED;
     rd_box(p,16,57,12,12,6,state,state);
-    rd_field(p,H_ADDRESS,39,44,w-486,38);
+    rd_field(p,H_ADDRESS,39,44,w-560,38);
     if(!u->config.show_connection_bar)return;
     rd_box(p,LEFT,y-16,w-48,1,0,LINE,LINE);
     rd_field(p,H_FILTER,w-452,y-59,245,34);
@@ -213,7 +221,7 @@ void rd_home_paint(rd_ui *u,rd_paint *p) {
         rd_label(p,LEFT,y,w-48,27,title,15,600,MUTED,0);
         const wchar_t *labels[]={L"Подключение по ID",L"Доступ к этому ПК",L"Передача файлов"};
         const wchar_t *line1[]={L"Введите ID в верхней строке.",L"Нажмите «Пригласить».",L"Для обмена без показа экрана"};
-        const wchar_t *line2[]={L"Затем укажите пароль.",L"Отправьте данные лично.",L"нажмите «Передача файлов»."};
+        const wchar_t *line2[]={L"Сверьте код или войдите по паролю.",L"Отправьте данные лично.",L"нажмите «Файлы»."};
         int bw=(w-76)/3;
         for(int i=0;i<3;i++) {
             int x=LEFT+i*(bw+14);
@@ -230,9 +238,10 @@ void rd_home_paint(rd_ui *u,rd_paint *p) {
 
 static void position_rows(rd_ui *u,int w,int h) {
     HWND win=u->hwnd;
-    int y=list_top(h),cols=tiles(w),tw=(w-36)/cols;
+    int row=u->config.compact_book?50:155;
+    int y=list_top(h),cols=u->config.compact_book?1:tiles(w),tw=(w-36)/cols;
     int show=u->config.show_connection_bar;
-    int rows=min(9,cols*max(1,(h-y-34)/155));
+    int rows=min(9,cols*max(1,(h-y-34)/row));
     int n=0;
     wchar_t search[81]={0};
     GetDlgItemTextW(win,H_FILTER,search,81);
@@ -257,11 +266,11 @@ static void position_rows(rd_ui *u,int w,int h) {
         rd_id_label(host,c->id);
         if(!*name || !strcmp(c->name,c->id))wcscpy(label,host);
         else swprintf(label,150,L"%ls · %.20ls",host,name);
-        int x=LEFT+(j%cols)*tw,top=y+(j/cols)*155;
+        int x=LEFT+(j%cols)*tw,top=y+(j/cols)*row;
         SetDlgItemTextW(win,H_ITEM+j,label);
-        rd_style(part(u,H_ITEM+j),RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
-        rd_place(win,H_ITEM+j,x,top,tw-12,112);
-        rd_place(win,H_MORE+j,x+tw-49,top+113,36,28);
+        rd_style(part(u,H_ITEM+j),u->config.compact_book?RD_SECONDARY:RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
+        rd_place(win,H_ITEM+j,x,top,tw-(u->config.compact_book?58:12),u->config.compact_book?43:112);
+        rd_place(win,H_MORE+j,x+tw-49,top+(u->config.compact_book?7:113),36,28);
     }
     for(int i=0;i<9;i++) {
         visible(u,H_ITEM+i,show&&i<u->visible_count);
@@ -286,9 +295,10 @@ void rd_home_layout(rd_ui *u,int w,int h) {
         return;
     }
     int y=list_top(h);
-    rd_place(win,H_ADDRESS,50,51,w-509,24);
-    rd_place(win,H_PASTE,w-441,45,103,36);
-    rd_place(win,H_FILES,w-334,45,157,36);
+    rd_place(win,H_ADDRESS,50,51,w-582,24);
+    rd_place(win,H_PASTE,w-515,45,104,36);
+    rd_place(win,H_FILES,w-406,45,96,36);
+    rd_place(win,H_PASSWORD,w-304,45,127,36);
     rd_place(win,RD_UI_BTN_CONNECT,w-171,45,148,36);
     rd_place(win,H_REMEMBER,w-305,5,148,27);
     rd_place(win,H_RECENT,17,y-66,120,49);
@@ -349,6 +359,7 @@ int rd_home_command(rd_ui *u,int id,int event) {
     if(id==H_FILTER && event==EN_CHANGE) {
         u->page=0;rd_home_refresh(u);
     } else if(id==H_PASTE) paste(u);
+    else if(id==H_PASSWORD)connect_to(u,0,"");
     else if(id==H_FILES || id==RD_UI_BTN_CONNECT) connect_to(u,id==H_FILES,NULL);
     else if(id>=H_RECENT && id<=H_BOOK) {
         u->tab=id-H_RECENT;

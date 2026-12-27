@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Remote Desktop" Language="1049" Codepage="1251"
+           Version="$(var.Version)" Manufacturer="KodKalcor" UpgradeCode="7C9B5179-09DD-4D0A-884A-17F246AAF8B9">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="1251"/>
+    <MajorUpgrade DowngradeErrorMessage="Уже установлена более новая версия Remote Desktop."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="desktop.ico" SourceFile="res\desktop.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="desktop.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/KodKalcor/Remote-Desktop"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="DesktopFolder"/>
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="KodKalcor" Name="KodKalcor">
+          <Directory Id="INSTALLDIR" Name="Remote Desktop">
+            <Component Id="Client" Guid="*" Win64="yes">
+              <File Id="ClientApp" Source="$(var.Package)\bin\rd-client.exe" KeyPath="yes">
+                <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="Remote Desktop" Advertise="yes" WorkingDirectory="INSTALLDIR" Icon="desktop.ico"/>
+                <Shortcut Id="Desktop" Directory="DesktopFolder" Name="Remote Desktop" Advertise="yes" WorkingDirectory="INSTALLDIR" Icon="desktop.ico"/>
+              </File>
+            </Component>
+            <Component Id="Mcp" Guid="*" Win64="yes">
+              <File Id="McpApp" Source="$(var.Package)\bin\rd-mcp.exe" KeyPath="yes"/>
+            </Component>
+            <Component Id="Background" Guid="*" Win64="yes">
+              <File Id="ServiceApp" Source="$(var.Package)\bin\rd-service.exe" KeyPath="yes"/>
+              <ServiceControl Id="StopOnRemoval" Name="KodKalcorRemoteDesktop" Stop="uninstall" Remove="uninstall" Wait="yes"/>
+            </Component>
+            <Component Id="Docs" Guid="33FB2B70-5661-4673-A600-B16327239819" Win64="yes">
+              <File Id="Guide" Source="README.md" KeyPath="yes"/>
+              <File Id="Licenses" Source="$(var.Licenses)"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="DesktopFeature" Title="Remote Desktop" Level="1">
+      <ComponentRef Id="Client"/><ComponentRef Id="Mcp"/>
+      <ComponentRef Id="Background"/><ComponentRef Id="Docs"/>
+    </Feature>
+    <UI>
+      <TextStyle Id="Normal" FaceName="Segoe UI" Size="9"/>
+      <TextStyle Id="Title" FaceName="Segoe UI" Size="15" Bold="yes" Red="20" Green="76" Blue="195"/>
+      <Property Id="DefaultUIFont" Value="Normal"/>
+      <Dialog Id="InstallDesktop" Width="352" Height="196" Title="[ProductName]" NoMinimize="yes">
+        <Control Id="Heading" Type="Text" X="16" Y="14" Width="320" Height="25" Text="{\Title}Remote Desktop  [ProductVersion]"/>
+        <Control Id="Summary" Type="Text" X="16" Y="52" Width="320" Height="42" Text="Установить Remote Desktop для всех пользователей компьютера? Ярлыки появятся на рабочем столе и в меню «Пуск»."/>
+        <Control Id="Note" Type="Text" X="16" Y="101" Width="320" Height="38" Text="При первом запуске программа отдельно спросит, хотите ли вы установить службу для приёма подключений в фоне."/>
+        <Control Id="Divider" Type="Line" X="0" Y="146" Width="352" Height="1"/>
+        <Control Id="Cancel" Type="PushButton" X="122" Y="158" Width="88" Height="24" Cancel="yes" Text="Отмена">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+        <Control Id="Install" Type="PushButton" X="218" Y="158" Width="117" Height="24" Default="yes" ElevationShield="yes" Text="Установить">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+      </Dialog>
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="10" Bold="yes"/>
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12"/>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9"/>
+      <DialogRef Id="ErrorDlg"/>
+      <DialogRef Id="FatalError"/>
+      <DialogRef Id="FilesInUse"/>
+      <DialogRef Id="MsiRMFilesInUse"/>
+      <DialogRef Id="UserExit"/>
+      <DialogRef Id="ExitDialog"/>
+      <DialogRef Id="ProgressDlg"/>
+      <InstallUISequence>
+        <Show Dialog="InstallDesktop" Before="ProgressDlg">NOT Installed AND NOT REMOVE</Show>
+        <Show Dialog="ProgressDlg" Before="ExecuteAction">1</Show>
+        <Show Dialog="ExitDialog" OnExit="success">1</Show>
+      </InstallUISequence>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchClient" Order="1">NOT Installed AND NOT REMOVE</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="2">1</Publish>
+    </UI>
+    <UIRef Id="WixUI_Common"/>
+    <Property Id="WixShellExecTarget" Value="[#ClientApp]"/>
+    <CustomAction Id="LaunchClient" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
+  </Product>
+</Wix>

@@ -3,6 +3,9 @@
 #endif
 #include "rd_window.h"
 #include "rd_agent.h"
+#include "rd_record.h"
+#include <shlobj.h>
+#include "rd_background.h"
 #include <shellapi.h>
 #include <commdlg.h>
 #include <stdlib.h>
@@ -35,7 +38,10 @@ static void prefs(rd_ui *u,int save) {
     struct {const wchar_t *name; int *field,low,high;} entries[]={
         {L"quality",&c->quality,20,95},{L"fps",&c->fps_limit,1,30},
         {L"history",&c->show_connection_bar,0,1},{L"stats",&c->show_statusbar,0,1},
-        {L"audio",&c->enable_audio,0,1},{L"dark",&c->dark,0,1}
+        {L"audio",&c->enable_audio,0,1},{L"dark",&c->dark,0,1},
+        {L"compact",&c->compact_book,0,1},{L"recordIn",&c->automatic_in,0,1},
+        {L"recordOut",&c->automatic_out,0,1},{L"showCursor",&c->show_cursor,0,1},
+        {L"perDevice",&c->per_device,0,1}
     };
     for(size_t i=0;i<ARRAYSIZE(entries);i++){
         if(save) {
@@ -49,7 +55,7 @@ static void prefs(rd_ui *u,int save) {
 }
 void rd_ui_config_default(rd_ui_config *c) {
     if(!c) return;
-    *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=1,
+    *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=1,.show_cursor=1,
         .show_connection_bar=1,.quality=80,.fps_limit=20,.enable_clipboard=1,.dpi_aware=1};
     strcpy(c->theme,"light");
 }
@@ -98,6 +104,9 @@ static void ui_layout(rd_ui *u) {
         SetWindowTextW(settings,L"Настройки");
         rd_place(w,RD_UI_BTN_SETTINGS,width-145,3,133,31);
     } else SetDlgItemTextW(w,RD_UI_BTN_SETTINGS,L"Настройки");
+    int waiting=u->state==RD_UI_STATE_AUTHENTICATING&&GetPropW(w,L"RD.OfferPassword");
+    ShowWindow(GetDlgItem(w,RD_UI_BTN_LOGIN),waiting?SW_SHOWNA:SW_HIDE);
+    if(waiting)rd_place(w,RD_UI_BTN_LOGIN,(width-226)/2,h/2+57,226,43);
     ShowWindow(GetDlgItem(w,RD_UI_BTN_OFFER),files?SW_SHOWNA:SW_HIDE);
     if(files)rd_place(w,RD_UI_BTN_OFFER,(width-226)/2,h/2+57,226,43);
     int bottom=u->config.show_statusbar?32:0;
@@ -162,11 +171,12 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     INITCOMMONCONTROLSEX icc={sizeof(icc),ICC_BAR_CLASSES|ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
     WNDCLASSEXW wc={.cbSize=sizeof(wc),.style=CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS,.lpfnWndProc=ui_wnd_proc,
-        .hInstance=ui->hinstance,.hCursor=LoadCursorW(NULL,IDC_ARROW),.lpszClassName=UI_CLASS_NAME};
+        .hIcon=LoadIconW(ui->hinstance,MAKEINTRESOURCEW(101)),.hInstance=ui->hinstance,.hCursor=LoadCursorW(NULL,IDC_ARROW),.lpszClassName=UI_CLASS_NAME};
     RegisterClassExW(&wc);
     wc.lpfnWndProc=video_wnd_proc;wc.lpszClassName=VIDEO_CLASS_NAME;
     RegisterClassExW(&wc);
     prefs(ui,0);
+    rd_share_preferences(ui->config.automatic_in,ui->config.show_cursor);
     rd_dark=ui->config.dark;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
@@ -189,6 +199,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
             .hwnd=w,.uId=(UINT_PTR)child,.lpszText=(LPWSTR)a->label};
         SendMessageW(tips,TTM_ADDTOOLW,0,(LPARAM)&t);
     }
+    rd_button(w,RD_UI_BTN_LOGIN,L"Войти по паролю",RD_SECONDARY,0xe72e);
     rd_button(w,RD_UI_BTN_OFFER,L"Отправить файл",RD_PRIMARY,0xe8a5);
     ui->hwnd_video=CreateWindowExW(0,VIDEO_CLASS_NAME,NULL,WS_CHILD|WS_CLIPSIBLINGS,
         0,0,0,0,w,(HMENU)1090,ui->hinstance,NULL);
@@ -216,7 +227,7 @@ int rd_ui_run(rd_ui *ui) {
     if (!ui) return -1;
     ui->running = 1;
 
-    ShowWindow(ui->hwnd, SW_SHOW);
+    if(!GetPropW(ui->hwnd,L"RD.TrayStart"))ShowWindow(ui->hwnd, SW_SHOW);
     UpdateWindow(ui->hwnd);
     SetFocus(GetDlgItem(ui->hwnd,H_ADDRESS));
     SetTimer(ui->hwnd, 1, 20, NULL);
@@ -542,6 +553,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return 0;
     }
     if(!u) return DefWindowProcW(w,m,a,b);
+    if(rd_background_events(w,m,a,b,u->sharing,idle(u)))return 0;
     switch(m) {
     case WM_CLOSE:
         if(rd_share_stop())return 0;
@@ -557,6 +569,9 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         if((m==RD_SOCKET_EVENT||a==1) && !u->busy && u->callbacks.on_tick) {
             u->busy=1;u->callbacks.on_tick(u->callbacks.user_data);u->busy=0;
         }
+        return 0;
+    case RD_UI_ENTER_PASSWORD:
+        if(idle(u)&&!u->sharing)rd_home_command(u,H_PASSWORD,0);
         return 0;
     case RD_SHARING:
         if(u->sharing!=(int)a) {
@@ -587,6 +602,10 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         }
         if(rd_home_command(u,id,HIWORD(a))) return 0;
         switch(id) {
+        case RD_UI_BTN_LOGIN:
+            if(!u->busy&&u->state==RD_UI_STATE_AUTHENTICATING&&u->callbacks.on_action)
+                u->callbacks.on_action(id,u->callbacks.user_data);
+            return 0;
         case RD_UI_BTN_DISCONNECT:
             if(!idle(u)&&!u->busy&&u->callbacks.on_disconnect)u->callbacks.on_disconnect(u->callbacks.user_data);
             return 0;
@@ -599,6 +618,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             u->busy=1;
             if(rd_ui_show_settings_dialog(u,&u->config)==IDOK) {
                 prefs(u,1);
+                rd_share_preferences(u->config.automatic_in,u->config.show_cursor);
                 rd_dark=u->config.dark;
                 rd_update_palette(w);
                 ui_layout(u);
@@ -720,7 +740,11 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
-        rd_style(GetDlgItem(hwnd,2024),RD_SECONDARY,0,PAPER);
+        rd_textfont(GetDlgItem(hwnd,2030),19,600);
+        rd_textfont(GetDlgItem(hwnd,2035),19,600);
+        for(int i=2031;i<=2039;i++)if(i!=2035)
+            rd_style(GetDlgItem(hwnd,i),i==2033||i==2034||i==2039?RD_SECONDARY:RD_PLAIN,0,PAPER);
+        for(int i=2024;i<=2026;i++)rd_style(GetDlgItem(hwnd,i),RD_SECONDARY,0,PAPER);
         for(int i=1002;i<=1005;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(hwnd,IDCANCEL),RD_SECONDARY,0,PAPER);
@@ -730,10 +754,41 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         CheckDlgButton(hwnd,1003,c->show_connection_bar);
         CheckDlgButton(hwnd,1004,c->enable_audio);
         CheckDlgButton(hwnd,1005,c->dark);
+        CheckDlgButton(hwnd,2031,c->automatic_in);
+        CheckDlgButton(hwnd,2032,c->automatic_out);
+        CheckDlgButton(hwnd,2036,c->compact_book);
+        CheckDlgButton(hwnd,2037,c->per_device);
+        CheckDlgButton(hwnd,2038,c->show_cursor);
         SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)==2039) {
+        MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Для входа с паролем выберите «По паролю». Владелец задаёт права в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
+            L"Remote Desktop · Как подключиться",MB_OK|MB_ICONINFORMATION);return TRUE;
+    }
+    if(msg==WM_COMMAND&&(LOWORD(w)==2033||LOWORD(w)==2034)) {
+        wchar_t path[MAX_PATH]={0};
+        if(LOWORD(w)==2033) {
+            if(rd_record_folder(path))path[0]=0;
+        }else {
+            PWSTR dir=NULL;
+            if(SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads,0,NULL,&dir))){
+                if(wcslen(dir)<MAX_PATH)wcscpy(path,dir);
+                CoTaskMemFree(dir);
+            }
+        }
+        if(!path[0]||(INT_PTR)ShellExecuteW(hwnd,L"open",path,NULL,NULL,SW_SHOWNORMAL)<=32)
+            MessageBoxW(hwnd,L"Не удалось открыть папку.",L"Remote Desktop",MB_ICONWARNING);
+        return TRUE;
+    }
+    if(msg==WM_COMMAND && LOWORD(w)==2026) {
+        rd_background_settings(hwnd);return TRUE;
+    }
+    if(msg==WM_COMMAND && LOWORD(w)==2025) {
+        SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,1130,(LPARAM)hwnd);
+        return TRUE;
     }
     if(msg==WM_COMMAND && LOWORD(w)==2024) {
         rd_agent_settings(hwnd);
@@ -763,6 +818,11 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
             c->enable_audio=IsDlgButtonChecked(hwnd,1004);
             c->dark=IsDlgButtonChecked(hwnd,1005);
+            c->automatic_in=IsDlgButtonChecked(hwnd,2031);
+            c->automatic_out=IsDlgButtonChecked(hwnd,2032);
+            c->compact_book=IsDlgButtonChecked(hwnd,2036);
+            c->per_device=IsDlgButtonChecked(hwnd,2037);
+            c->show_cursor=IsDlgButtonChecked(hwnd,2038);
             c->quality=(int)SendDlgItemMessageW(hwnd,2001,TBM_GETPOS,0,0);
             c->fps_limit=(int)SendDlgItemMessageW(hwnd,2002,TBM_GETPOS,0,0);
         }

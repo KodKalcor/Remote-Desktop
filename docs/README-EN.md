@@ -8,26 +8,40 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 0.3.1](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.3.1/Remote-Desktop-0.3.1-win64.zip) · [Linux, macOS, Android and iOS 0.3.0](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.3.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-android-arm64-debug.apk) · [All 0.4.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.4.0).
 
-The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in a locally selected app. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
+The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
 <p align="center"><img src="../res/windows-home.png" alt="Remote Desktop on Windows" width="900"></p>
 
 ## Connect
 
-Run `bin/rd-client.exe` on both computers and wait for **Сервер ID подключён** (Connected to ID server). They can be on different networks. If the package has no server yet, [configure it once before distribution](#relay).
+Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends to 0.4.0 for the new sign-in options.
 
-1. **On the computer that needs help**, share the nine-digit ID and temporary password at the top of the window through a private channel.
-2. **On the second computer**, enter the ID and click **Подключиться** (Connect). Enter the password when prompted. Spaces in the ID and hyphens in the password are optional.
-3. **The owner** reviews the request, selects permissions and clicks **Разрешить** (Allow). Screen sharing starts after approval.
+1. Share your nine-digit ID. On mobile, tap **Принять сеанс** (Receive a session).
+2. Enter that ID on the other device and press **Подключиться** (Connect). Compare the eight digits shown on both screens over a separate channel, such as a phone call. Decline unexpected requests or mismatched codes.
+3. The owner chooses permissions and presses **Разрешить** (Allow).
 
-**Пригласить** copies an invitation. Click **Вставить** (Paste) on the other computer and verify the ID. The password changes after five minutes of waiting, at the end of a session, after a declined request or when the owner clicks **Обновить** (Refresh). The ID stays the same when restarting the app in the same Windows profile.
+To sign in with a password, choose **По паролю** next to the ID field. Between two Windows clients, you can also switch to **Войти по паролю** while waiting for the owner. **Пригласить** copies an invitation with the temporary password, which changes after five minutes of waiting, at the end of a session, on rejection or when refreshed.
 
-On Windows, open **Защита** to enroll an authenticator app. After the password, enter a fresh six-digit code before the owner can approve a session. The optional [Windows components](../windows/README.md) include a separate PDF printer queue, logon monitoring, firewall blocks and Defender folder protection. The owner chooses which PDF to send. The recipient can save it and open the print dialog in a PDF viewer.
+Set or remove a personal password under **Настройки → Пароль и доступ** (Settings → Password and access). Use at least 12 non-space characters. Windows protects the derived key with DPAPI. The password stays out of the invitation and device history. The temporary password still works.
+
+Windows asks for approval by default. In the same settings, the owner can allow immediate viewing or control after either password. ID-only requests still require approval. File transfer, sound and AI tools require separate permission. **Защита** enables an authenticator app. With this enabled, a fresh code is required after password verification or approval of an ID request.
+
+### Background mode on Windows
+
+On first launch the installed app offers to set up a Windows service. With it enabled, the app starts in the tray after sign-in. Closing the window ends the current session and keeps the device available while unlocked. Right-click the tray icon to exit completely. Manage the service in **Настройки → Фоновая служба**. The ZIP offers a per-user tray option. The access settings also include an inactivity timeout, optional locking of this PC after a control session and a choice to accept ID requests only while the window is open.
+
+### Control Android from a desktop
+
+Open **Настройки → Настроить управление с ПК** on Android and enable the Remote Desktop accessibility service. Tap **Принять сеанс**, connect from the computer, choose **Управление в выбранных приложениях**, pick apps and approve screen sharing. The operator can see the shared screen. Taps, drags, wheel scrolling and right-click to go back work while an approved app has focus. End the session from the app or notification.
+
+### Windows components
+
+The optional [Windows components](../windows/README.md) include a separate PDF printer queue, logon monitoring, firewall blocks and Defender folder protection. The owner chooses which PDF to send. The recipient can save it and open the print dialog in a PDF viewer.
 
 > [!TIP]
-> Select **Передача файлов** (File transfer) to exchange files without sharing the screen. For an incoming-only window, run `rd-host.exe`.
+> Select **Файлы** (File transfer) to exchange files without sharing the screen. For an incoming-only window, run `rd-host.exe`.
 
 ## Features
 
@@ -48,7 +62,7 @@ By default, the other person can view the selected screen and send messages. The
 
 ## Relay
 
-Both computers make outbound connections to the ID servers. Home routers need no port forwarding. Relays see the ID and network addresses, match the two parties and forward the encrypted stream. The desktop apps establish TLS with each other. The owner approves each session.
+Both computers make outbound connections to the ID servers. Home routers need no port forwarding. Relays see the ID and network addresses, match the two parties and forward the encrypted stream. The desktop apps establish TLS with each other. The receiving device enforces the owner's access policy.
 
 The release builds include two linked ID servers. Each endpoint tries both and uses the first responsive TCP connection. The servers forward requests between them when needed. An interrupted session requires a fresh connection. Relay addresses are hidden in the interface and remain visible in network traffic and binaries.
 
@@ -63,7 +77,7 @@ For native Linux, run `cmake -S . -B build && cmake --build build`, then `./buil
 
 **Two servers.** Run each relay with `--peer IPv4:21118` using the other server's public IPv4. Both nodes must see each other's source IPs. For automatic startup on Linux, install the executable at `/usr/local/bin/rd-relay` and the [service unit](../deploy/rd-relay.service) in `/etc/systemd/system/`. Put `RD_PEER_ARGS="--peer 192.0.2.2:21118"` in `/etc/rd-relay.conf`, replacing the example with the partner address. Run `systemctl daemon-reload` and `systemctl enable --now rd-relay`.
 
-Copy `bin/rd-server.ini.example` to `bin/rd-server.ini`, replace the example hostname and port with the external TCP endpoint, and distribute the whole `bin` folder. Users only need an ID and password.
+Copy `bin/rd-server.ini.example` to `bin/rd-server.ini`, replace the example hostname and port with the external TCP endpoint, and distribute the whole `bin` folder. Users can request access by ID.
 
 ```ini
 [connection]
@@ -133,3 +147,5 @@ cmake --install out/desktop --prefix out/portable --component desktop --strip
 ```
 
 The binaries are in `out/desktop` and the portable build is in `out/portable`. To run the optional local connection test, add `-DRD_TEST_GUI=ON` to the first CMake command. The test runs on a separate Windows desktop with two temporary profiles and a synthetic video source. Connections are limited to `127.0.0.1`.
+
+To package an MSI with WiX Toolset 3, run `.\windows\Build-Msi.ps1 -Package out/portable -Wix out/wix -Notices out/THIRD-PARTY-NOTICES.txt` with the third-party license file for the build.

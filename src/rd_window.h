@@ -42,7 +42,7 @@ struct rd_ui {
 
 enum {
     H_ADDRESS=3001,H_CODE=3003,H_REMEMBER,H_EYE,H_PASTE,H_FILES,H_RECENT,H_STARS,H_BOOK,
-    H_FILTER,H_ADD,H_BACK,H_NEXT,H_NEW,H_LAST,H_ITEM=3100,H_MORE=3200,H_HOST=3300
+    H_FILTER,H_ADD,H_BACK,H_NEXT,H_NEW,H_PASSWORD,H_LAST,H_ITEM=3100,H_MORE=3200,H_HOST=3300
 };
 void rd_home_init(rd_ui *ui);
 void rd_home_layout(rd_ui *ui,int w,int h);

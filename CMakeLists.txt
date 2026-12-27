@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.3.1 LANGUAGES C)
+project(remote_desktop VERSION 0.4.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -48,6 +48,8 @@ find_package(x264 QUIET)
 find_package(FFmpeg QUIET)
 
 add_library(rd_core
+    src/rd_access.c
+    src/rd_background.c
     src/rd_otp.c
     ${qr_SOURCE_DIR}/c/qrcodegen.c
     src/rd_protocol.c
@@ -97,7 +99,7 @@ foreach(address IN LISTS relay_addresses)
     endif()
 endforeach()
 target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
-set_source_files_properties(src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
+set_source_files_properties(src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)
@@ -126,7 +128,7 @@ if (FFmpeg_FOUND)
 endif()
 
 if (WIN32)
-    target_link_libraries(rd_core PRIVATE ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
+    target_link_libraries(rd_core PRIVATE wtsapi32 uuid ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
 endif()
 
 # Every target linking the approval dialog needs the Common Controls v6 manifest.
@@ -139,9 +141,23 @@ function(rd_desktop_app app source)
     endif()
 endfunction()
 
+add_executable(rd-service WIN32 src/service_main.c res/tool.rc)
+target_include_directories(rd-service PRIVATE include res)
+target_link_libraries(rd-service PRIVATE advapi32 shell32)
+if(MINGW)
+    target_link_options(rd-service PRIVATE -static)
+endif()
 rd_desktop_app(rd-host src/host_main.c)
 rd_desktop_app(rd-client src/client_main.c)
-add_executable(rd-mcp src/mcp_main.c)
+if(MINGW)
+    target_link_options(rd-client PRIVATE -mwindows)
+endif()
+add_executable(rd-mcp src/mcp_main.c res/tool.rc)
+target_sources(rd-relay PRIVATE res/tool.rc)
+target_include_directories(rd-mcp PRIVATE res)
+target_include_directories(rd-relay PRIVATE res)
+set_source_files_properties(res/tool.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.ico")
+set_property(SOURCE res/desktop.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.ico")
 target_link_libraries(rd-mcp PRIVATE rd_core yyjson)
 target_compile_definitions(rd-mcp PRIVATE RD_VERSION="${PROJECT_VERSION}")
 
@@ -161,6 +177,8 @@ if (BUILD_TESTING)
     endif()
     option(RD_TEST_GUI "Run loopback GUI tests on an isolated Windows desktop" OFF)
     if(RD_TEST_GUI)
+        rd_desktop_app(rd_background_tests tests/test_background.c)
+        add_test(NAME background_lifecycle COMMAND rd_background_tests)
         rd_desktop_app(rd-test-host src/host_main.c)
         target_sources(rd-test-host PRIVATE tests/test_surface.c)
         add_executable(rd_windows_tests tests/test_windows.c)
@@ -171,14 +189,14 @@ if (BUILD_TESTING)
     endif()
 endif()
 
-install(TARGETS rd-host rd-client rd-relay rd-mcp RUNTIME DESTINATION bin COMPONENT desktop)
+install(TARGETS rd-host rd-client rd-relay rd-mcp rd-service RUNTIME DESTINATION bin COMPONENT desktop)
 install(FILES res/rd-server.ini.example DESTINATION bin COMPONENT desktop)
 install(FILES deploy/rd-relay.service DESTINATION deploy COMPONENT desktop)
 install(FILES windows/Setup-RemoteDesktop.ps1 windows/README.md DESTINATION Windows COMPONENT desktop)
 install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
-install(FILES res/logo-header.svg res/windows-home.png DESTINATION res COMPONENT desktop)
+install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png DESTINATION res COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)
 if(MINGW)

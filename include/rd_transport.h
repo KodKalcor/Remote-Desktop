@@ -81,6 +81,8 @@ typedef struct rd_transport_config {
     int use_tls;
     int is_server;
     const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
+    const unsigned char *personal_key;
+    int allow_requests,login_method;
     int single_peer;
     const char *relay_room; /* 8 hex characters, separate from the key */
     const char *alternate_relay;
@@ -95,6 +97,10 @@ typedef struct rd_transport_config {
 } rd_transport_config;
 
 /* Default transport configuration */
+int rd_login_method(const rd_connection *c);
+int rd_login_code(rd_connection *c,char code[10]);
+int rd_login_supported(const rd_connection *c);
+int rd_can_switch(const rd_connection *c);
 void rd_transport_config_default(rd_transport_config *config);
 
 /* Transport object (opaque)*/

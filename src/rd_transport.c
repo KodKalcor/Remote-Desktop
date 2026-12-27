@@ -29,7 +29,9 @@ struct rd_transport {
 #include <mbedtls/debug.h>
 
 /* Internal TLS context */
+#include "rd_pair.h"
 struct rd_tls_ctx {
+    rd_pair keys;
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     mbedtls_x509_crt cacert;
@@ -113,20 +115,46 @@ void rd_transport_cleanup(void) {
     g_transport_initialized = 0;
 }
 
-/* A fresh high-entropy invitation authenticates both peers during TLS.
- * Never negotiate certificate-only or plaintext fallback in this mode. */
-static int tls_pair(rd_tls_ctx *tls, const unsigned char *key) {
-    static const char *protocols[]={RD_DISPLAY_PROTOCOL,NULL};
+/* Password modes authenticate both peers. Request mode uses ephemeral TLS
+ * with a channel code and always requires explicit approval in the host UI. */
+static int tls_pair(rd_tls_ctx *tls, const rd_transport_config *cfg) {
+    static const char *protocols[]={"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
     if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols))return -1;
-    static const unsigned char id[] = "RemoteDesktop-v2";
+
     static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
     mbedtls_ssl_conf_min_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_ciphersuites(&tls->conf, suites);
-    if (mbedtls_ssl_conf_psk(&tls->conf, key, 16, id, sizeof(id)-1) != 0) return -1;
+    if(tls->is_server) {
+        memcpy(tls->keys.temporary,cfg->pairing_key,16);
+        tls->keys.allow_request=cfg->allow_requests;
+        if(cfg->personal_key){
+            memcpy(tls->keys.personal,cfg->personal_key,16);
+            tls->keys.has_personal=1;
+        }
+        mbedtls_ssl_conf_psk_cb(&tls->conf,rd_select_key,&tls->keys);
+    } else {
+        tls->keys.method=cfg->login_method;
+        if(rd_pair_client(&tls->conf,cfg->login_method,cfg->pairing_key))return -1;
+    }
     return mbedtls_ssl_setup(&tls->ssl, &tls->conf);
 }
 
+int rd_login_method(const rd_connection *c) {
+    return c&&c->tls?c->tls->keys.method:-1;
+}
+int rd_can_switch(const rd_connection *c) {
+    const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
+    return p&&!strcmp(p,"rd3-switch");
+}
+int rd_login_supported(const rd_connection *c) {
+    const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
+    return rd_can_switch(c)||(p&&!strcmp(p,RD_LOGIN_PROTOCOL));
+}
+int rd_login_code(rd_connection *c,char code[10]) {
+    if(rd_login_method(c)!=RD_REQUEST)return -1;
+    return rd_pair_code(&c->tls->ssl,code);
+}
 int rd_connection_displays(const rd_connection *conn) {
     return conn && conn->tls && mbedtls_ssl_get_alpn_protocol(&conn->tls->ssl)!=NULL;
 }
@@ -187,7 +215,7 @@ static int tls_init_server(rd_tls_ctx *tls, const rd_transport_config *config) {
     }
 
     mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
-    if (config->pairing_key) return tls_pair(tls, config->pairing_key);
+    if (config->pairing_key) return tls_pair(tls, config);
     mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
 
     if (config->verify_peer) {
@@ -263,7 +291,7 @@ static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config) {
     }
 
     mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
-    if (config->pairing_key) return tls_pair(tls, config->pairing_key);
+    if (config->pairing_key) return tls_pair(tls, config);
     mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
 
     if (config->verify_peer) {
@@ -289,6 +317,7 @@ static int tls_init_client(rd_tls_ctx *tls, const rd_transport_config *config) {
 
 static void tls_free(rd_tls_ctx *tls) {
     if (!tls) return;
+    SecureZeroMemory(&tls->keys,sizeof(tls->keys));
     mbedtls_ssl_free(&tls->ssl);
     mbedtls_ssl_config_free(&tls->conf);
     mbedtls_x509_crt_free(&tls->cacert);

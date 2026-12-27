@@ -1,5 +1,7 @@
 #include "rd_session.h"
 #include "rd_identity.h"
+#include "rd_pair.h"
+#include "rd_background.h"
 #include "rd_otp.h"
 #include "rd_design.h"
 #include "rd_agent.h"
@@ -27,7 +29,7 @@ static rd_connection_info address;
 static HANDLE dialing;
 static int cancelled;
 static unsigned char pairing[16];
-static char room[9],resolved[16],password[64];
+static char room[9],resolved[16],password[193];
 static rd_network network;
 static int loopback;
 static const char *dial_error;
@@ -39,6 +41,20 @@ static rd_transfer file;
 static rd_sound *audio;
 static uint8_t want_audio;
 static rd_record *recording;
+static int automatic_out,per_device,record_attempted;
+static unsigned char default_quality[2]={80,20};
+static void profile_quality(int save) {
+    wchar_t path[MAX_PATH],id[24],values[32];
+    if(!per_device||strlen(address.id)!=9||rd_profile_path(path,L"displays.ini"))return;
+    swprintf(id,24,L"ID-%hs",address.id);
+    if(save) {
+        swprintf(values,32,L"%u",quality[0]*100+quality[1]);
+        WritePrivateProfileStringW(id,L"quality",values,path);
+    } else {
+        unsigned n=GetPrivateProfileIntW(id,L"quality",0,path);
+        if(n/100>=20&&n/100<=95&&n%100>=1&&n%100<=30){quality[0]=n/100;quality[1]=n%100;}
+    }
+}
 static void report(const wchar_t *text) { rd_ui_status(ui,text); }
 
 static void end_recording(const wchar_t *reason) {
@@ -75,6 +91,10 @@ static void settings(const rd_ui_config *config,void *ctx) {
     (void)ctx;
     quality[0]=(unsigned char)config->quality;
     quality[1]=(unsigned char)config->fps_limit;
+    memcpy(default_quality,quality,2);
+    automatic_out=config->automatic_out;
+    per_device=config->per_device;
+    if(!dialing&&peer&&peer->authenticated)profile_quality(1);
     want_audio=!!config->enable_audio;
     if (!want_audio) rd_sound_close(&audio);
     if (!dialing && peer && (access & RD_ACCESS_SOUND))
@@ -189,6 +209,12 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             swprintf(message,64,L"Монитор %u  ·  %d × %d",(unsigned)displays.active,frame_width,frame_height);
             report(message);
         }
+        if(!record_attempted&&automatic_out&&!recording) {
+            record_attempted=1;
+            recording=rd_auto_record(0,info.width,info.height,last_packet);
+            if(recording)rd_ui_recording(ui,1);
+            report(recording?L"Идёт запись в папку «Видео»":L"Не удалось создать файл записи");
+        }
         if(recording && rd_record_write(recording,p+RD_FRAME_WIRE_HEADER_SIZE,h->payload_size-RD_FRAME_WIRE_HEADER_SIZE,
                                         info.width,info.height,last_packet))
             end_recording(L"Запись завершена · изменился формат кадра");
@@ -260,7 +286,10 @@ static unsigned __stdcall dial(void *unused) {
     if(rc==RD_NETWORK_MISSING)dial_error="Укажите сервер ID в настройках сети";
     if(rc)goto done;
     dial_error="Не удалось подготовить подключение";
-    if(rd_password_key(address.id,password,pairing))goto done;
+    cfg.login_method=address.login_method;
+    if(cfg.login_method==RD_PERSONAL) {
+        if(rd_personal_key(address.id,password,pairing))goto done;
+    } else if(cfg.login_method==RD_TEMPORARY && rd_password_key(address.id,password,pairing))goto done;
     SecureZeroMemory(password,sizeof(password));
     if(*network.relay) {
         rd_id_room(address.id,room);
@@ -286,9 +315,12 @@ done:
 static void start_connect(const char *host,uint16_t port,const rd_connection_info *info,void *ctx) {
     (void)ctx;
     (void)port;
-    if (dialing || peer || !info || !host || !rd_password_valid(info->code)) return;
+    if (dialing || peer || !info || !host ||
+        (info->login_method==RD_TEMPORARY&&!rd_password_valid(info->code))) return;
     memcpy(password,info->code,sizeof(password));
     address=*info;
+    record_attempted=0;
+    memcpy(quality,default_quality,2);profile_quality(0);
     SecureZeroMemory(address.code,sizeof(address.code));
     cancelled=0;
     rd_ui_set_state(ui,RD_UI_STATE_CONNECTING,"Установка защищённого соединения…");
@@ -317,6 +349,14 @@ static void input(const rd_input_event *e,void *ctx) {
 
 static void action(int id,void *ctx) {
     (void)ctx;
+    if(id==RD_UI_BTN_LOGIN&&!dialing&&peer&&!peer->authenticated&&!otp_requested&&
+       rd_can_switch(peer)&&address.login_method==RD_REQUEST) {
+        if(rd_connection_send(peer,RD_MSG_SWITCH_LOGIN,NULL,0)){finish("Соединение прервано");return;}
+        finish("Вход по паролю");
+        rd_ui_connect_prompt(ui,address.id,0);
+        PostMessageW(rd_ui_get_window(ui),RD_UI_ENTER_PASSWORD,0,0);
+        return;
+    }
     if (dialing || !peer || !peer->authenticated) return;
     if(id==RD_UI_BTN_RECORD && !address.files_only) {toggle_recording();return;}
     if(id==RD_UI_BTN_DISPLAY || (id>=RD_UI_DISPLAY_BASE&&id<RD_UI_DISPLAY_BASE+RD_DISPLAY_LIMIT)) {
@@ -395,6 +435,10 @@ static void tick(void *ctx) {
             return;
         }
         otp_requested=0;
+        if(!address.files_only && address.login_method!=RD_REQUEST && rd_login_supported(peer) &&
+            rd_connection_send(peer,RD_MSG_PASSWORD_LOGIN,NULL,0)) {
+            finish("Не удалось запросить вход по паролю");return;
+        }
         if(address.files_only && rd_connection_send(peer,RD_MSG_FILE_SESSION,NULL,0)) {
             finish("Не удалось запросить передачу файлов");
             return;
@@ -402,7 +446,15 @@ static void tick(void *ctx) {
         WSAAsyncSelect(peer->socket,rd_ui_get_window(ui),RD_SOCKET_EVENT,FD_READ|FD_WRITE|FD_CLOSE);
         started=last_packet=now;
         last_ping=0;
-        rd_ui_set_state(ui,RD_UI_STATE_AUTHENTICATING,"Ожидание разрешения владельца");
+        char message[192]="Ожидание разрешения владельца";
+        RemovePropW(rd_ui_get_window(ui),L"RD.OfferPassword");
+        if(address.login_method==RD_REQUEST) {
+            if(rd_can_switch(peer))SetPropW(rd_ui_get_window(ui),L"RD.OfferPassword",(HANDLE)1);
+            char code[10];
+            if(rd_login_code(peer,code)){finish("Не удалось проверить соединение");return;}
+            snprintf(message,sizeof(message),"Сверьте код с владельцем    %s",code);
+        }
+        rd_ui_set_state(ui,RD_UI_STATE_AUTHENTICATING,message);
     }
     if (!peer) return;
     if ((!peer->authenticated && now-started>65000) || now-last_packet>120000) {
@@ -431,17 +483,20 @@ static void tick(void *ctx) {
 
 int main(int argc,char **argv) {
     char id[10]={0};
-    int outgoing=0;
+    int outgoing=0,tray=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--id") && i+1<argc) {
             if(rd_id_parse(argv[++i],id))return 2;
         } else if(!strcmp(argv[i],"--loopback"))loopback=1;
         else if(!strcmp(argv[i],"--outgoing"))outgoing=1;
+        else if(!strcmp(argv[i],"--tray"))tray=1;
         else {
-            puts("rd-client [--id ID] [--outgoing] [--loopback]");
+            puts("rd-client [--id ID] [--outgoing] [--loopback] [--tray]");
             return strcmp(argv[i],"--help")?2:0;
         }
     }
+    int primary=!loopback&&!outgoing&&!*id;
+    if(primary&&rd_background_existing(tray))return 0;
     if(rd_transport_init())return 1;
     rd_share_options(loopback,outgoing);
     DWORD pid;
@@ -453,6 +508,7 @@ int main(int argc,char **argv) {
     ui=rd_ui_create(&cfg,&callbacks);
     if (!ui) return 1;
     rd_ui_connect_prompt(ui,id,0);
+    rd_background_init(rd_ui_get_window(ui),tray,primary);
     int rc=rd_ui_run(ui);
     if (dialing) {
         WaitForSingleObject(dialing,INFINITE);

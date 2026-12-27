@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- Direct ID requests with an eight-digit code to compare before screen sharing. Windows peers can switch to password login while waiting.
+- A personal password alongside the rotating one. Windows owners can grant view or control after password verification, limit ID requests to an open window, set an idle timeout and lock the PC after control ends.
+- A Windows x64 MSI with shortcuts, an optional background service and a tray menu. Background reception pauses on lock.
+- A Russian mobile interface with a large local ID, sharing, recent sessions, favorites, a list or grid, device names, individual quality settings and an interactive guide.
+- Android gesture control in multiple owner-selected apps with taps, drags, long presses, scrolling and Back.
+- Windows settings for automatic incoming and outgoing recordings, quick access to recordings and downloads, per-device quality, cursor visibility and a compact list.
+- Application icons for Windows, Linux, macOS, Android and iOS.
+
+### Changed
+
+- Password-only access is opt-in. It honors two-factor authentication and never grants file, sound or agent permissions automatically.
+- The mobile owner still confirms screen sharing. The iOS ReplayKit broadcast extension supports ID requests and one-time passwords.
+
 ## [0.3.1] - 2026-12-27
 
 ### Added
