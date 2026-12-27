@@ -4,52 +4,121 @@ static void shade(SDL_Rect r,int bg,int alpha) {
     SDL_SetRenderDrawColor(app.render,bg>>16,bg>>8,bg,alpha);
     SDL_RenderFillRect(app.render,&r);
 }
-static void slice(float from,float to,float a,float b,int rgb) {
-    SDL_Vertex v[50];int idx[144];
-    SDL_Color c={rgb>>16,rgb>>8,rgb,255};
-    for(int i=0;i<=24;i++) {
-        float t=from+(to-from)*i/24;
-        float xx=cosf(t)*(ph.left?1:-1),yy=sinf(t);
-        v[2*i]=(SDL_Vertex){{ph.cx+xx*a,ph.cy+yy*a},c,{0,0}};
-        v[2*i+1]=(SDL_Vertex){{ph.cx+xx*b,ph.cy+yy*b},c,{0,0}};
-        if(i<24) {
-            int k=2*i;
-            int faces[]={k,k+1,k+3,k,k+3,k+2};
-            memcpy(idx+i*6,faces,sizeof(faces));
-        }
-    }
-    SDL_RenderGeometry(app.render,NULL,v,50,idx,144);
+/* Every interior sample belongs to the wheel, even where an inner and
+ * outer sector meet. Only the outside silhouette is allowed to be translucent.
+ * Render in physical pixels and reuse the texture until its palette changes. */
+typedef struct { int radius,count,paint[17]; } WheelStyle;
+static WheelStyle last_wheel;
+static SDL_Texture *disc;
+static unsigned mix_rgb(unsigned a,unsigned b,float weight) {
+    unsigned t=(unsigned)(SDL_clamp(weight,0.f,1.f)*256+.5f),u=256-t;
+    return (((a&0xff00ff)*u+(b&0xff00ff)*t)>>8&0xff00ff)|
+           (((a&0x00ff00)*u+(b&0x00ff00)*t)>>8&0x00ff00);
 }
-static void glyph_line(int x,int y,int a,int b) {
-    SDL_RenderDrawLine(app.render,x,y,a,b);
-    int dx=abs(a-x)<abs(b-y),dy=!dx;
-    SDL_RenderDrawLine(app.render,x+dx,y+dy,a+dx,b+dy);
+static unsigned wedge_rgb(const int *colors,int count,float turn,float radius) {
+    float q=turn*count;
+    int i=SDL_clamp((int)q,0,count-1);
+    float t=q-i;
+    int other=t<.5f?i-1:i+1;
+    unsigned rgb=colors[i];
+    if(other<0||other>=count)return rgb;
+    float d=SDL_min(t,1-t)*radius*(3.14159265f/count);
+    if(d<1.6f){
+        rgb=mix_rgb(rgb,colors[other],.5f-d*.55f);
+        rgb=mix_rgb(rgb,0x84ccef,.34f*(1.f-d/1.6f));
+    }
+    return rgb;
+}
+static unsigned wheel_pixel(const WheelStyle *style,float x,float y) {
+    float r=sqrtf(x*x+y*y),hub=.255f*style->radius,ring=.636f*style->radius;
+    const unsigned center=0x10233a;
+    if(r<hub-1)return 0xff000000|center;
+    float radius=style->count?style->radius:ring;
+    if(r>radius+1||x < -1)return center|((unsigned)(SDL_clamp(hub+.5f-r,0.f,1.f)*255)<<24);
+    float turn=.5f+atan2f(y,SDL_max(x,0.f))/3.14159265f;
+    unsigned rgb=wedge_rgb(style->paint,7,turn,r);
+    if(style->count&&r>ring-2) {
+        unsigned outer=wedge_rgb(style->paint+7,style->count,turn,r);
+        rgb=mix_rgb(rgb,outer,.5f+(r-ring)*.75f);
+        rgb=mix_rgb(rgb,0x98dcf7,.36f*(1.f-fabsf(r-ring)/1.6f));
+    }
+    rgb=mix_rgb(center,rgb,.5f+(r-hub)*.75f);
+    float cover=SDL_max(hub-r,SDL_min(radius-r,x));
+    unsigned alpha=(unsigned)(255*SDL_clamp(.5f+cover,0.f,1.f)+.5f);
+    return rgb|(alpha<<24);
+}
+static void draw_disc(void) {
+    float scale=1.f;SDL_RenderGetScale(app.render,&scale,NULL);
+    WheelStyle style={.radius=SDL_clamp((int)ceilf(ph.outer*scale),100,1400),.count=sectors()};
+    for(int k=0;k<7+style.count;k++) {
+        int row=k>=7,i=row?k-7:k,id=row?10+i:1+i;
+        int active=row&&((ph.branch==INPUTS&&((i==3&&ph.mode)||(i==4&&!ph.mode)))||
+             (ph.branch==SCREENS&&i&&which_screen(i)==app.displays.active)||
+             (ph.branch==ACTIONS&&((i==9&&clip.movie)||(i==8&&ph.sound))));
+        style.paint[k]=!enabled_sector(id)?0x687889:ph.hover==id||ph.branch==id?0xf09a19:
+             id==HANGUP?0xe85a39:active?0x239b78:row?0x208abb:0x187ab1;
+    }
+    int c=style.radius+2,w=c+(int)(style.radius*.255f)+3,h=c*2;
+    if(!disc||memcmp(&style,&last_wheel,sizeof(style))){
+        if(disc&&style.radius!=last_wheel.radius){SDL_DestroyTexture(disc);disc=NULL;}
+        if(!disc)disc=SDL_CreateTexture(app.render,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,w,h);
+        void *pixels;int pitch;
+        if(!disc||SDL_LockTexture(disc,NULL,&pixels,&pitch))return;
+        for(int j=0;j<h;j++) {
+            Uint32 *row=(Uint32*)((char*)pixels+j*pitch);
+            for(int i=0;i<w;i++)row[i]=wheel_pixel(&style,c-i-.5f,j-c+.5f);
+        }
+        SDL_UnlockTexture(disc);SDL_SetTextureBlendMode(disc,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(disc,SDL_ScaleModeLinear);
+        last_wheel=style;
+    }
+    float k=ph.outer/style.radius;
+    SDL_FRect dst={ph.cx-(ph.left?w-c:c)*k,ph.cy-c*k,w*k,h*k};
+    SDL_RenderCopyExF(app.render,disc,NULL,&dst,0,NULL,ph.left?SDL_FLIP_HORIZONTAL:SDL_FLIP_NONE);
+}
+static void glyph_line(float x,float y,float a,float b) {
+    float dx=a-x,dy=b-y,len=sqrtf(dx*dx+dy*dy);
+    if(len<.01f)return;
+    dx/=len;dy/=len;
+    float scale;SDL_RenderGetScale(app.render,&scale,NULL);
+    float aa=.6f/SDL_max(1.f,scale),half=.85f;
+    SDL_Color ink;SDL_GetRenderDrawColor(app.render,&ink.r,&ink.g,&ink.b,&ink.a);
+    SDL_Vertex v[8];int ix[18];
+    for(int i=0;i<4;i++){
+        float p=(i<2?-1:1)*(half+(i==0||i==3?aa:-aa));
+        SDL_Color color=ink;if(i==0||i==3)color.a=0;
+        v[2*i]=(SDL_Vertex){{x-dy*p-dx*.45f,y+dx*p-dy*.45f},color,{0,0}};
+        v[2*i+1]=(SDL_Vertex){{a-dy*p+dx*.45f,b+dx*p+dy*.45f},color,{0,0}};
+        if(i<3){int j=i*2,t[]={j,j+1,j+2,j+2,j+1,j+3};memcpy(ix+i*6,t,sizeof(t));}
+    }
+    SDL_RenderGeometry(app.render,NULL,v,8,ix,18);
 }
 static void rim(int x,int y,int radius) {
-    SDL_Point line[33];
-    for(int i=0;i<=32;i++)line[i]=(SDL_Point){x+(int)roundf(radius*cosf(i*.19635f)),y+(int)roundf(radius*sinf(i*.19635f))};
-    SDL_RenderDrawLines(app.render,line,33);
+    for(int i=0;i<32;i++) {
+        float a=i*.19634954f,b=a+.19634954f;
+        glyph_line(x+radius*cosf(a),y+radius*sinf(a),x+radius*cosf(b),y+radius*sinf(b));
+    }
 }
 static void icon(int x,int y,int code,int fg) {
     color(fg);
     #define STROKE(a,b,c,d) glyph_line(x+(a),y+(b),x+(c),y+(d))
-    #define OUTLINE(a,b,c,d) SDL_RenderDrawRect(app.render,&(SDL_Rect){x+(a),y+(b),(c),(d)})
+    #define OUTLINE(a,b,c,d) do {STROKE(a,b,a+c-1,b);STROKE(a,b,a,b+d-1);STROKE(a+c-1,b,a+c-1,b+d-1);STROKE(a,b+d-1,a+c-1,b+d-1);}while(0)
     switch(code){
     case TOOLS:
         STROKE(-10,9,3,-4);STROKE(-7,11,5,-2);
         STROKE(2,-4,1,-9);STROKE(1,-9,5,-12);STROKE(5,-12,5,-6);
         STROKE(5,-6,11,-6);STROKE(11,-6,8,-2);STROKE(8,-2,5,-2);break;
     case INPUTS:case 12:
-        OUTLINE(-13,-8,27,17);OUTLINE(-12,-7,25,15);
+        OUTLINE(-13,-8,27,17);
         for(int i=-9;i<11;i+=4){STROKE(i,-4,i+1,-4);STROKE(i,0,i+1,0);}
         STROKE(-6,4,6,4);break;
     case SCREENS:case 26:
-        OUTLINE(-12,-9,25,17);OUTLINE(-11,-8,23,15);STROKE(0,7,0,10);STROKE(-6,10,6,10);break;
+        OUTLINE(-12,-9,25,17);STROKE(0,7,0,10);STROKE(-6,10,6,10);break;
     case DOCUMENTS:
         STROKE(-9,-12,3,-12);STROKE(3,-12,9,-6);STROKE(9,-6,9,12);STROKE(9,12,-9,12);STROKE(-9,12,-9,-12);
         STROKE(-5,1,4,1);STROKE(0,-3,4,1);STROKE(0,5,4,1);break;
     case MESSAGES:
-        OUTLINE(-11,-10,23,18);OUTLINE(-10,-9,21,16);STROKE(1,7,7,12);STROKE(7,12,7,7);STROKE(-6,-4,6,-4);STROKE(-6,0,2,0);break;
+        OUTLINE(-11,-10,23,18);STROKE(1,7,7,12);STROKE(7,12,7,7);STROKE(-6,-4,6,-4);STROKE(-6,0,2,0);break;
     case ACTIONS:
         STROKE(4,-12,-6,1);STROKE(-6,1,0,1);STROKE(0,1,-4,12);STROKE(-4,12,7,-2);STROKE(7,-2,1,-2);STROKE(1,-2,4,-12);break;
     case HANGUP:STROKE(-9,-9,9,9);STROKE(9,-9,-9,9);break;
@@ -57,8 +126,8 @@ static void icon(int x,int y,int code,int fg) {
     case 13:
         rounded((SDL_Rect){x-8,y-12,16,24},8,fg);color(0x186095);
         STROKE(0,-11,0,-3);STROKE(-8,-3,7,-3);break;
-    case 14:OUTLINE(-12,-9,25,19);OUTLINE(-11,-8,23,17);STROKE(-11,3,11,3);STROKE(0,3,0,8);break;
-    case 20:OUTLINE(-12,-7,25,17);OUTLINE(-11,-6,23,15);STROKE(-5,-10,5,-10);rim(x,y+1,5);break;
+    case 14:OUTLINE(-12,-9,25,19);STROKE(-11,3,11,3);STROKE(0,3,0,8);break;
+    case 20:OUTLINE(-12,-7,25,17);STROKE(-5,-10,5,-10);rim(x,y+1,5);break;
     case 21:case 22:{
         int d=code==21?-1:1;
         STROKE(0,-d*8,0,d*10);STROKE(-7,d*3,0,d*10);STROKE(7,d*3,0,d*10);STROKE(-8,-d*10,8,-d*10);break;
@@ -80,18 +149,13 @@ static void wheel_draw(void) {
     int faint=!ph.opened&&SDL_GetTicks()-ph.last_menu>3200;
     SDL_SetRenderDrawBlendMode(app.render,SDL_BLENDMODE_BLEND);
     if(ph.opened){
+        draw_disc();
         for(int row=0;row<2;row++){
             int n=row?sectors():7;
             for(int i=0;i<n;i++) {
                 int id=row?10+i:1+i;
-                int active=row?((ph.branch==INPUTS&&((i==3&&ph.mode)||(i==4&&!ph.mode)))||
-                    (ph.branch==SCREENS&&i&&which_screen(i)==app.displays.active)||
-                    (ph.branch==ACTIONS&&((i==9&&clip.movie)||(i==8&&ph.sound)))):0;
-                int bg=!enabled_sector(id)?0x687889:ph.hover==id||ph.branch==id?0xf09a19:
-                    id==HANGUP?0xe85a39:active?0x239b78:row?0x217cac:0x146eaa;
                 float t=3.14159265f/n,start=t*i-1.57079633f;
                 float a=row?ph.inner:ph.hub,b=row?ph.outer:ph.inner;
-                slice(start+.004f,start+t-.004f,a+.6f,b-.6f,bg);
                 int ix=x+(int)((ph.left?1:-1)*cosf(start+t*.5f)*(a+b)/2);
                 int iy=y+(int)(sinf(start+t*.5f)*(a+b)/2);
                 if(row&&ph.branch==SCREENS&&i) {
@@ -102,7 +166,7 @@ static void wheel_draw(void) {
             }
         }
     }
-    rounded((SDL_Rect){x-r,y-r,2*r,2*r},r,ph.opened?0x0b1624:faint?0x2d3b49:0x152636);
+    if(!ph.opened)rounded((SDL_Rect){x-r,y-r,2*r,2*r},r,faint?0x2d3b49:0x152636);
     SDL_SetTextureAlphaMod(logo,faint?135:255);
     SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){x-19,y-19,38,38});
     SDL_SetTextureAlphaMod(logo,255);

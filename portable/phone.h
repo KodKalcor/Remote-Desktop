@@ -145,6 +145,7 @@ static void save_input(void) {
 #include "phone_view.h"
 static void phone_stop(void) {
     all_up();sound_off();media_stop();
+    SDL_DestroyTexture(disc);disc=NULL;
     memset(&ph,0,sizeof(ph));
 }
 static void phone_access(unsigned next) {

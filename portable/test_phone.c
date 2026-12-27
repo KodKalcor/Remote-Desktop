@@ -54,6 +54,17 @@ int main(void){
         CHECK(sector_at(ph.cx-cosf(a)*110,ph.cy+sinf(a)*110)==i);
     }
     choose_sector(INPUTS);screen(432,900);CHECK(sectors()==6);
+    /* Gaps used to expose black or white desktop pixels at sector joins. */
+    for(int radius=240;radius<=720;radius+=60){
+        WheelStyle style={.radius=radius,.count=6};
+        for(int i=0;i<13;i++)style.paint[i]=0x187ab1;
+        for(int y=-radius;y<radius;y++)for(int x=1;x<radius;x++){
+            float r=distance_of(x+.5f,y+.5f);
+            if(r<=radius*.255f+3||r>radius-1)continue;
+            unsigned color=wheel_pixel(&style,x+.5f,y+.5f);
+            CHECK((color>>24)==255&&(color&255)>=0xb0);
+        }
+    }
     choose_sector(10);CHECK(ph.keyboard==FUNCTION_KEYS);
     tap_key(112);CHECK(last_key==112);
     keypad(CLOSE_KEYS);choose_sector(SCREENS);screen(432,900);
