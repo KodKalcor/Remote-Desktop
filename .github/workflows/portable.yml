@@ -10,7 +10,7 @@ on:
       apple_runner:
         description: Apple build image
         type: choice
-        options: [macos-15, macos-latest]
+        options: [macos-15, macos-latest, macos-15-intel]
         default: macos-15
 permissions:
   contents: read
@@ -42,7 +42,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.targets) }}
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner == 'macos-15' && inputs.apple_runner == 'macos-latest' && 'macos-latest' || matrix.runner }}
+    runs-on: >-
+      ${{ matrix.runner == 'macos-15' &&
+          (inputs.apple_runner == 'macos-15-intel' && matrix.system == 'macos' && 'macos-15-intel' ||
+           inputs.apple_runner == 'macos-latest' && 'macos-latest') || matrix.runner }}
     timeout-minutes: 40
     env:
       RD_SERVERS: ${{ vars.RD_SERVERS }}
