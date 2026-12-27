@@ -8,7 +8,7 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.4.0/Remote-Desktop-0.4.0-android-arm64-debug.apk) · [All 0.4.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.4.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-android-arm64-debug.apk) · [All 0.5.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.5.0).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
@@ -16,7 +16,7 @@ The Windows x64 client includes chat, file transfers, audio and AI agent tools. 
 
 ## Connect
 
-Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends to 0.4.0 for the new sign-in options.
+Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends to 0.5.0 for the new mobile controls.
 
 1. Share your nine-digit ID. On mobile, tap **Принять сеанс** (Receive a session).
 2. Enter that ID on the other device and press **Подключиться** (Connect). Compare the eight digits shown on both screens over a separate channel, such as a phone call. Decline unexpected requests or mismatched codes.
@@ -24,13 +24,23 @@ Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe
 
 To sign in with a password, choose **По паролю** next to the ID field. Between two Windows clients, you can also switch to **Войти по паролю** while waiting for the owner. **Пригласить** copies an invitation with the temporary password, which changes after five minutes of waiting, at the end of a session, on rejection or when refreshed.
 
-Set or remove a personal password under **Настройки → Пароль и доступ** (Settings → Password and access). Use at least 12 non-space characters. Windows protects the derived key with DPAPI. The password stays out of the invitation and device history. The temporary password still works.
+Set or remove a personal password under **Настройки → Безопасность → Пароль и доступ** (Settings → Security → Password and access). Use at least 12 non-space characters. Windows protects the derived key with DPAPI. The password stays out of the invitation and device history. The temporary password still works.
 
 Windows asks for approval by default. In the same settings, the owner can allow immediate viewing or control after either password. ID-only requests still require approval. File transfer, sound and AI tools require separate permission. **Защита** enables an authenticator app. With this enabled, a fresh code is required after password verification or approval of an ID request.
 
 ### Background mode on Windows
 
-On first launch the installed app offers to set up a Windows service. With it enabled, the app starts in the tray after sign-in. Closing the window ends the current session and keeps the device available while unlocked. Right-click the tray icon to exit completely. Manage the service in **Настройки → Фоновая служба**. The ZIP offers a per-user tray option. The access settings also include an inactivity timeout, optional locking of this PC after a control session and a choice to accept ID requests only while the window is open.
+On first launch the installed app offers to set up a Windows service. With it enabled, the app starts in the tray after sign-in. Closing the window ends the current session and keeps the device available while unlocked. Right-click the tray icon to exit completely. Manage the service in **Настройки → Безопасность → Фоновая служба**. The ZIP offers a per-user tray option. The access settings also include an inactivity timeout, optional locking of this PC after a control session and a choice to accept ID requests only while the window is open.
+
+### Control a PC from your phone
+
+Tap the floating button on the edge of the screen. Choose **Ввод** (Input), **Мониторы** (Monitors) or **Действия** (Actions) on the inner ring, then choose a command on the outer ring. Double-tap and drag to move the button.
+
+Use the touchpad to move the pointer or switch to direct touch to click at the point you tap. Hold to right-click. Double-tap and drag to move an item. Scroll with two fingers and pinch to zoom. Input includes F1–F12, modifiers and Unicode text for Windows. The actions menu includes snapshots and silent recordings.
+
+### Control a PC from Windows
+
+Use the numbered monitor button to switch displays, the keyboard button for shortcuts and the padlock to check permissions. Open **Передача файлов** (File transfer) to select local files on the left and review files offered by the other person on the right. Choose a destination to accept a file. Press **К экрану** (Back to screen) to resume the desktop.
 
 ### Control Android from a desktop
 
@@ -51,7 +61,7 @@ By default, the other person can view the selected screen and send messages. The
 | --- | --- |
 | **Управление** (Control) | Mouse movement, clicks, scrolling, dragging and keyboard input. |
 | **Файлы и текст** (Files and text) | Send files and clipboard text in either direction. The recipient chooses a new file name or declines the transfer. Copying text requires confirmation. |
-| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки** (Settings) and enable **Звук с удалённого ПК** (Remote audio). The microphone stays off. |
+| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки** (Settings) and enable **Воспроизводить звук с удалённого ПК** (Remote audio). The microphone stays off. |
 | **AI agents** | Share screenshots and receive individual action requests. Requires Control. |
 
 - **Запомнить ID** saves the computer to the recent list. You can rename computers and add favorites in the address book. Passwords are never saved there.

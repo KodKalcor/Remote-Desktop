@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-28
+
+### Added
+
+- Android and iOS viewers have a movable two-ring menu, touchpad and direct input, two-finger scrolling and zoom, a monitor picker and a function key panel.
+- Windows hosts can send cursor positions and accept Unicode text from a mobile viewer with control permission.
+- Mobile viewers support chat, file and text exchange, Windows audio, screenshots and silent AVI recording.
+- Windows has a split file view for local files and incoming offers, a shortcut menu, a permissions summary and settings with a sidebar.
+
+### Changed
+
+- The mobile wheel uses one antialiased surface with opaque joins. Tests check the sector boundaries at nine radii.
+- Windows renders at per-monitor DPI and keeps adjacent controls aligned at fractional scales. A rendering test covers 100%, 125%, 150% and 200%.
+- Windows uses filtered downscaling and full color resolution at JPEG quality 80 or above.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
