@@ -11,7 +11,15 @@ import android.media.projection.MediaProjectionManager;
 import org.libsdl.app.SDLActivity;
 
 public final class DesktopActivity extends SDLActivity {
-    private int request;
+    private int request,shareAction;
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        if(code!=30071){super.onRequestPermissionsResult(code,names,results);return;}
+        if(request!=pending||stopped)return;
+        if(results.length==0||results[0]!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            stopped=true;
+            android.widget.Toast.makeText(this,"Для кнопки остановки показа разрешите уведомления",android.widget.Toast.LENGTH_LONG).show();
+        } else if(shareAction==2)chooseApp(request);else askScreen(request);
+    }
     private static volatile int next;
     static volatile int pending;
     static volatile boolean stopped = true;
@@ -91,7 +99,10 @@ public final class DesktopActivity extends SDLActivity {
                 stopService(new Intent(this, ScreenShare.class));
             } else if (pending == token) {
                 request = token;
-                if(action==2)chooseApp(token);else askScreen(token);
+                shareAction=action;
+                if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},30071);
+                } else if(action==2)chooseApp(token);else askScreen(token);
             }
         });
         return null;

@@ -34,6 +34,7 @@ static int prepare_fonts(void) {
     int w,h,c;
     unsigned char *rgb=stbi_load_from_memory(rd_icon,rd_icon_size,&w,&h,&c,4);
     if(!rgb||!atlas)return 0;
+    SDL_SetTextureScaleMode(atlas,SDL_ScaleModeLinear);
     s=SDL_CreateRGBSurfaceWithFormatFrom(rgb,w,h,32,w*4,SDL_PIXELFORMAT_RGBA32);
     if(s){SDL_SetWindowIcon(app.window,s);logo=SDL_CreateTextureFromSurface(app.render,s);SDL_FreeSurface(s);}
     stbi_image_free(rgb);

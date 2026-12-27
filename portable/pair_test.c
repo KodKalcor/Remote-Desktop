@@ -2,6 +2,7 @@
 #include "portable.h"
 static int hello,received,ack;
 int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
+    if(type==RD_MSG_PASSWORD_LOGIN&&a->hosting&&!n)return 0;
     if(type==RD_MSG_HELLO&&!a->hosting&&!n){hello=1;return 0;}
     if(type==RD_MSG_ACCESS&&!a->hosting&&n==1&&*p==1){a->state=ACTIVE;return 0;}
     if(type==RD_MSG_SCREEN_FRAME&&!a->hosting&&a->state==ACTIVE&&n==128*1024) {

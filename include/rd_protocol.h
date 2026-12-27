@@ -10,6 +10,7 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+#define RD_LOGIN_PROTOCOL "rd3-password-login"
 #define RD_DISPLAY_PROTOCOL "rd2-displays"
 #define RD_DISPLAY_LIMIT 16
 typedef struct rd_displays {
@@ -75,6 +76,7 @@ typedef enum rd_message_type {
     RD_MSG_TOTP_CODE = 28,
     RD_MSG_PRINT_JOB = 29,
     RD_MSG_DISPLAYS = 30,
+    RD_MSG_PASSWORD_LOGIN = 31,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

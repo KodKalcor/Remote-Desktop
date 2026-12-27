@@ -22,9 +22,9 @@ jobs:
           targets=$(jq -c --arg os "$REQUEST" '[.[] | select($os == "all" or .system == $os or ($os == "apple" and (.system == "ios" or .system == "macos")))]' <<'JSON'
           [
             {"system":"linux","runner":"ubuntu-24.04","target":"linux-x86_64"},
-            {"system":"macos","runner":"macos-15-intel","target":"macos-universal"},
-            {"system":"ios","runner":"macos-15-intel","target":"ios-simulator-arm64","sdk":"iphonesimulator"},
-            {"system":"ios","runner":"macos-15-intel","target":"ios-device-arm64-unsigned","sdk":"iphoneos"},
+            {"system":"macos","runner":"macos-15","target":"macos-universal"},
+            {"system":"ios","runner":"macos-15","target":"ios-simulator-arm64","sdk":"iphonesimulator"},
+            {"system":"ios","runner":"macos-15","target":"ios-device-arm64-unsigned","sdk":"iphoneos"},
             {"system":"android","runner":"ubuntu-24.04","target":"android-arm64"}
           ]
           JSON

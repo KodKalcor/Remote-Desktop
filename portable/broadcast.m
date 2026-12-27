@@ -11,6 +11,7 @@
 /* Process the connection on a serial queue. Only the extension owns the socket.
    The containing app must approve this particular encrypted connection. */
 int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
+    if(type==RD_MSG_PASSWORD_LOGIN&&!n)return 0;
     if(type==RD_MSG_DISCONNECT||a->state!=ACTIVE)return -1;
     if(type==RD_MSG_PING && n==8)return rd_send(a,RD_MSG_PONG,p,n);
     if(type==RD_MSG_ACK&&n==4){

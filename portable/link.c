@@ -143,7 +143,7 @@ static int start(Link *l) {
     mbedtls_ssl_conf_min_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&l->cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_ciphersuites(&l->cfg,suites);
-    static const char *protocols[]={RD_DISPLAY_PROTOCOL,NULL};
+    static const char *protocols[]={RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
     if(mbedtls_ssl_conf_alpn_protocols(&l->cfg,protocols))return -1;
     int bad=0;
     if(method==RD_TEMPORARY)
@@ -243,6 +243,9 @@ int rd_poll(App *a) {
         a->started=a->last=SDL_GetTicks();
         mbedtls_platform_zeroize(a->pass,sizeof(a->pass));
         if(a->hosting && rd_send(a,RD_MSG_HELLO,NULL,0))return -1;
+        const char *protocol=mbedtls_ssl_get_alpn_protocol(&l->ssl);
+        if(!a->hosting&&a->method!=RD_REQUEST&&protocol&&!strcmp(protocol,RD_LOGIN_PROTOCOL)&&
+           rd_send(a,RD_MSG_PASSWORD_LOGIN,NULL,0))return -1;
     }
     for(int k=0;k<48;++k) {
         if(l->cap-l->have<16384) {

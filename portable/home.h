@@ -105,12 +105,12 @@ static void home(int h) {
         if(drawer)click=0;
         header(0,"Remote Desktop");
         edit(1,74,"Введите удалённый ID");
-        if(button(20,126,230,"Подключиться",BLUE)) {
-            if(strlen(app.target)==9&&strcmp(app.target,app.id)) {
-                if(*app.pass)connect_now();else navigate(4);
-            } else strcpy(app.status,"Проверьте ID удалённого устройства");
+        if(button(20,126,148,"Подключиться",BLUE))connect_now();
+        if(button(175,126,115,"По паролю",TINT)){
+            if(strlen(app.target)==9&&strcmp(app.target,app.id))navigate(4);
+            else strcpy(app.status,"Проверьте ID удалённого устройства");
         }
-        if(button(258,126,122,"Вставить",TINT))paste_value(1);
+        if(button(297,126,83,"Вставить",TINT))paste_value(1);
         label((SDL_Rect){16,178,368,25},"Ваш адрес",MUTED,18,0);
         label((SDL_Rect){34,197,332,52},id,RED,43,0);
         if(hit((SDL_Rect){30,180,340,65}))
@@ -156,7 +156,11 @@ static void home(int h) {
 #ifdef __ANDROID__
         if(button(18,385,364,touch_available()?"Управление включено в Android":"Настроить управление с ПК",TINT))touch_settings();
 #endif
-        if(button(18,439,364,ask?"Подтвердить очистку":"Очистить историю сеансов",ask?RED:TINT)){
+        int clear_y=385;
+#ifdef __ANDROID__
+        clear_y=439;
+#endif
+        if(button(18,clear_y,364,ask?"Подтвердить очистку":"Очистить историю сеансов",ask?RED:TINT)){
             if(ask){
                 for(int i=0;i<24;i++)if(!book.people[i].star)book.people[i]=(Contact){0};
                 library(1);ask=0;strcpy(app.status,"История очищена");

@@ -106,6 +106,13 @@ static void approve(int control) {
 #endif
     app.access=control?3:1;
     app.state=ACTIVE;
+    app.quality=72;app.fps=15;
+#ifdef __ANDROID__
+    /* Do not advertise control until MediaProjection has delivered a frame. */
+    app.started=SDL_GetTicks();
+    strcpy(app.status,"Подтвердите показ экрана в Android");
+    return;
+#endif
     unsigned char access=app.access;
     if(rd_send(&app,RD_MSG_ACCESS,&access,1))return;
     if(app.displays.count&&rd_supports_displays(&app)) {
@@ -190,6 +197,9 @@ static void screen(int w,int h) {
 #endif
     } else if(app.state==ACTIVE && app.hosting) {
         char title[80]="ИДЁТ ПОКАЗ ЭКРАНА";
+#ifdef __ANDROID__
+        if(!app.seq)strcpy(title,"ОЖИДАНИЕ РАЗРЕШЕНИЯ");
+#endif
         if(app.displays.count>1)snprintf(title,sizeof(title),"ПОКАЗ ЭКРАНА %u / %u",app.displays.active,app.displays.count);
         text((SDL_Rect){15,155,370,60},title,red,2.35f);
         text((SDL_Rect){15,215,370,60},app.access&2?"Управление разрешено":"View only",navy,1.7);
@@ -212,6 +222,7 @@ static void screen(int w,int h) {
 }
 int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(type==RD_MSG_DISCONNECT)return -1;
+    if(type==RD_MSG_PASSWORD_LOGIN&&a->hosting&&a->method!=RD_REQUEST&&!n)return 0;
     if(!a->hosting && type==RD_MSG_HELLO && !n && a->state==WAIT)return 0;
     if(!a->hosting && type==RD_MSG_TOTP_REQUEST && a->state==WAIT && !n) {
         a->state=VERIFY;select_field(3);return 0;
@@ -219,7 +230,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(!a->hosting && type==RD_MSG_ACCESS && n==1 && (p[0]&1) && p[0]<=31) {
         if(a->state==WAIT) {
             a->state=ACTIVE;
-                        int idx=remember();
+            int idx=remember();
             int preset=idx>=0&&book.per_device?book.people[idx].quality:book.quality;
             unsigned char quality[]={preset==0?48:preset==1?72:91,preset==0?22:preset==1?15:12};
             rd_send(a,RD_MSG_QUALITY,quality,2);
@@ -240,7 +251,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         if(type==RD_MSG_QUALITY&&n==2 && p[0]>=20&&p[0]<=95 && p[1]>=1 && p[1]<=30) {
             a->quality=p[0];a->fps=p[1];return 0;
         }
-        if(type==RD_MSG_INPUT&&n==20&&(a->access&2)&&!a->switch_seq) {
+        if(type==RD_MSG_INPUT&&n==20&&(a->access&2)&&a->seq&&!a->switch_seq) {
             uint32_t v[5];memcpy(v,p,20);
             for(int i=0;i<5;i++)v[i]=ntohl(v[i]);
             if((v[0]<4 && v[1]<=65535&&v[2]<=65535&&v[3]<=4) ||
@@ -311,6 +322,13 @@ static void capture(App *a) {
     int rc=system_capture(&rgb,&w,&h);
     if(rc<0){stop("Показ остановлен");return;}
     if(!rc||!rgb)return;
+#ifdef __ANDROID__
+    if(!a->seq) {
+        unsigned char access=a->access;
+        if(rd_send(a,RD_MSG_ACCESS,&access,1)){free(rgb);return;}
+        strcpy(a->status,"Завершить сеанс можно в уведомлении");
+    }
+#endif
     Frame f={.size=40};
     int ok=stbi_write_jpg_to_func(write_jpg,&f,w,h,3,rgb,a->quality);
     free(rgb);
@@ -333,6 +351,7 @@ static int vk(SDL_Keycode k) {
 }
 static void events(SDL_Event e) {
     if(e.type==SDL_QUIT)running=0;
+    if(e.type==SDL_KEYDOWN&&e.key.keysym.sym==SDLK_AC_BACK&&app.state!=OFF){stop("Сеанс завершён");return;}
 #if defined(__IPHONEOS__)
     if(e.type==SDL_APP_WILLENTERBACKGROUND&&app.link)stop("Sharing stopped in the background");
 #endif
@@ -354,7 +373,7 @@ static void events(SDL_Event e) {
         } else if(down) {
             if(k==SDLK_BACKSPACE&&app.focus) {char *f=field();size_t n=strlen(f);if(n){do {n--;}while(n&&(f[n]&192)==128);f[n]=0;}}
             if(k==SDLK_TAB&&pane==6)select_field(app.focus==5?6:5);
-            if((k==SDLK_ESCAPE||k==SDLK_AC_BACK)&&app.state==OFF)navigate(0);
+            if((k==SDLK_ESCAPE||k==SDLK_AC_BACK)&&app.state==OFF){if(pane||app.focus)navigate(0);else running=0;}
             if(k==SDLK_RETURN&&app.state==OFF&&(pane==0||pane==4))connect_now();
             if(k==SDLK_ESCAPE&&app.state!=OFF)stop("Отменено");
             if(k==SDLK_v&&app.focus&&(e.key.keysym.mod&(KMOD_CTRL|KMOD_GUI))) {
@@ -378,6 +397,7 @@ int main(int argc,char **argv) {
     (void)argc;(void)argv;
     signal(SIGPIPE,SIG_IGN);
     SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE,"0");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON,"1");
     system_init();
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER))return 1;
     app.window=SDL_CreateWindow("Remote Desktop",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,850,620,
