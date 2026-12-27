@@ -284,7 +284,8 @@ void rd_home_layout(rd_ui *u,int w,int h) {
     for(int id=H_ADDRESS;id<H_LAST;id++)if(part(u,id))visible(u,id,on);
     visible(u,RD_UI_BTN_CONNECT,on);
     visible(u,H_NEW,1);
-    rd_place(win,H_NEW,396,3,132,31);
+    SetDlgItemTextW(win,H_NEW,home?L"Новое окно":L"");
+    rd_place(win,H_NEW,396,3,home?132:32,31);
     ShowWindow(u->share,home?SW_SHOWNA:SW_HIDE);
     if(home) {
         rd_place(win,H_HOST,0,u->sharing?39:TOP,w,u->sharing?h-72:183);

@@ -11,7 +11,7 @@ struct rd_ui {
     HINSTANCE hinstance;
     int tab,sharing,page,rows,visible[9],show_code,editing,files_only;
     int visible_count,searching,recording;
-    int mode;
+    int mode,board;
     wchar_t notice[256],target[270];
     WINDOWPLACEMENT saved_window;
     int running;

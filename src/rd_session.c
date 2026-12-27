@@ -117,10 +117,11 @@ int rd_frame_encode(rd_image *im, const uint8_t *pixels, unsigned w, unsigned h,
     if (!pixels || !w || !h || w > RD_MAX_DIM || h > RD_MAX_DIM ||
         quality < 1 || quality > 100) return -1;
     if (!im->codec) im->codec = tj3Init(TJINIT_COMPRESS);
+    int sampling=quality>=80?TJSAMP_444:TJSAMP_420;
     if (!im->codec || tj3Set(im->codec, TJPARAM_QUALITY, quality) ||
-        tj3Set(im->codec, TJPARAM_SUBSAMP, TJSAMP_420) ||
+        tj3Set(im->codec, TJPARAM_SUBSAMP, sampling) ||
         tj3Set(im->codec, TJPARAM_NOREALLOC, 1)) return -1;
-    size_t n = tj3JPEGBufSize(w, h, TJSAMP_420);
+    size_t n = tj3JPEGBufSize(w, h, sampling);
     if (!n || n > 64*1024*1024 || resize_image(im, n + RD_FRAME_WIRE_HEADER_SIZE)) return -1;
     unsigned char *jpeg = im->pixels + RD_FRAME_WIRE_HEADER_SIZE;
     if (tj3Compress8(im->codec, pixels, w, 0, h, TJPF_BGRA, &jpeg, &n) ||

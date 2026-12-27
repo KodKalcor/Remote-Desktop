@@ -2,6 +2,7 @@
 #define UNICODE
 #endif
 #include "rd_window.h"
+#include "rd_board.h"
 #include "rd_agent.h"
 #include "rd_record.h"
 #include <shlobj.h>
@@ -55,24 +56,26 @@ static void prefs(rd_ui *u,int save) {
 }
 void rd_ui_config_default(rd_ui_config *c) {
     if(!c) return;
-    *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=1,.show_cursor=1,
+    *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=0,.show_cursor=1,
         .show_connection_bar=1,.quality=80,.fps_limit=20,.enable_clipboard=1,.dpi_aware=1};
     strcpy(c->theme,"light");
 }
 
 typedef struct {int id,width;const wchar_t *label;wchar_t icon;} action_button;
 static const action_button actions[]={
-    {RD_UI_BTN_DISPLAY,54,L"Выбрать монитор",0xe7f4},
-    {RD_UI_BTN_FULLSCREEN,34,L"Во весь экран · F11",0xe740},
-    {RD_UI_BTN_SNAPSHOT,34,L"Сохранить снимок",0xe722},
-    {RD_UI_BTN_RECORD,34,L"Начать или завершить запись",0xe7c8},
-    {RD_UI_BTN_CHAT,79,L"Чат",0xe8bd},
-    {RD_UI_BTN_CLIPBOARD,93,L"Буфер",0xe77f},
-    {RD_UI_BTN_FILE_XFER,93,L"Файл",0xe8a5},
-    {RD_UI_BTN_AI,98,L"ИИ-агенты",0xe943},
-    {RD_UI_BTN_MORE,102,L"Ещё",0xe712},
-    {RD_UI_BTN_ZOOM,89,L"100 %",0xe8a3},
-    {RD_UI_BTN_DISCONNECT,144,L"Отключиться",0xe8bb}
+    {RD_UI_BTN_SHARE,33,L"Разрешения сеанса",0xe72e},
+    {RD_UI_BTN_FILE_XFER,33,L"Передача файлов",0xe8a5},
+    {RD_UI_BTN_DISPLAY,51,L"Выбрать монитор",0xe7f4},
+    {RD_UI_BTN_ZOOM,33,L"Масштаб 100 % или по размеру окна",0xe8a3},
+    {RD_UI_BTN_FULLSCREEN,33,L"Во весь экран · F11",0xe740},
+    {RD_UI_BTN_CHAT,33,L"Чат",0xe8bd},
+    {RD_UI_BTN_CLIPBOARD,33,L"Отправить текст из буфера обмена",0xe77f},
+    {RD_UI_BTN_KEYBOARD,33,L"Сочетания клавиш",0xe765},
+    {RD_UI_BTN_AI,33,L"ИИ-агенты",0xe943},
+    {RD_UI_BTN_SNAPSHOT,33,L"Сохранить снимок",0xe722},
+    {RD_UI_BTN_RECORD,33,L"Начать или завершить запись",0xe7c8},
+    {RD_UI_BTN_MORE,33,L"Другие действия",0xe712},
+    {RD_UI_BTN_DISCONNECT,34,L"Отключиться",0xe8bb}
 };
 static void ui_layout(rd_ui *u) {
     if(!u||!u->hwnd_video) return;
@@ -82,36 +85,37 @@ static void ui_layout(rd_ui *u) {
     if(!rc.right || !rc.bottom)return;
     int width=rd_units(w,rc.right),h=rd_units(w,rc.bottom);
     int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
-    int files=on&&u->files_only;
+    int files=on&&(u->files_only||u->board);
     rd_home_layout(u,width,h);
-    int x=width-10-(on?(files?108:416):36);
-    for(size_t i=0;i<ARRAYSIZE(actions);i++) {
+    int x=width-10;
+    for(size_t i=ARRAYSIZE(actions);i-->0;) {
         const action_button *a=&actions[i];
         HWND b=GetDlgItem(w,a->id);
         int quit=a->id==RD_UI_BTN_DISCONNECT;
-        int show=!home&&(quit||(on&&(!files||a->id==RD_UI_BTN_CHAT||a->id==RD_UI_BTN_FILE_XFER)));
+        int show=!home&&(quit||(on&&(!files||a->id==RD_UI_BTN_CHAT||a->id==RD_UI_BTN_SHARE||a->id==RD_UI_BTN_FILE_XFER)));
         ShowWindow(b,show?SW_SHOWNA:SW_HIDE);
         if(!show) continue;
-        int size=a->id==RD_UI_BTN_DISPLAY?54:34;
-        rd_place(w,a->id,x,43,size,31);
-        x+=size+2;
+        x-=a->width;
+        rd_place(w,a->id,x,41,a->width,32);
+        x-=2;
+        if(a->id==RD_UI_BTN_KEYBOARD)EnableWindow(b,!!(u->access&RD_ACCESS_CONTROL));
+        if(a->id==RD_UI_BTN_DISPLAY||a->id==RD_UI_BTN_FILE_XFER)
+            rd_style(b,(a->id==RD_UI_BTN_DISPLAY||files)?RD_SELECTED:RD_PLAIN,a->icon,PAPER);
         if(a->id==RD_UI_BTN_AI)EnableWindow(b,!!(u->access&RD_ACCESS_AI));
         if(a->id==RD_UI_BTN_FILE_XFER||a->id==RD_UI_BTN_CLIPBOARD)
             EnableWindow(b,!!(u->access&RD_ACCESS_EXCHANGE));
     }
-    if(!home) {
-        HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
-        SetWindowTextW(settings,L"Настройки");
-        rd_place(w,RD_UI_BTN_SETTINGS,width-145,3,133,31);
-    } else SetDlgItemTextW(w,RD_UI_BTN_SETTINGS,L"Настройки");
+    HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
+    SetWindowTextW(settings,home?L"Настройки":L"");
+    rd_style(settings,RD_PLAIN,home?0xe713:0xe700,SIDE);
+    if(!home)rd_place(w,RD_UI_BTN_SETTINGS,width-44,3,34,31);
     int waiting=u->state==RD_UI_STATE_AUTHENTICATING&&GetPropW(w,L"RD.OfferPassword");
     ShowWindow(GetDlgItem(w,RD_UI_BTN_LOGIN),waiting?SW_SHOWNA:SW_HIDE);
     if(waiting)rd_place(w,RD_UI_BTN_LOGIN,(width-226)/2,h/2+57,226,43);
-    ShowWindow(GetDlgItem(w,RD_UI_BTN_OFFER),files?SW_SHOWNA:SW_HIDE);
-    if(files)rd_place(w,RD_UI_BTN_OFFER,(width-226)/2,h/2+57,226,43);
+    rd_board_layout(w,files,u->files_only,width,h);
     int bottom=u->config.show_statusbar?32:0;
     ShowWindow(u->hwnd_video,on&&!files?SW_SHOWNA:SW_HIDE);
-    if(on&&!files)rd_place(w,1090,0,80,width,h-80-bottom);
+    if(on&&!files)rd_place(w,1090,0,76,width,h-76-bottom);
     InvalidateRect(w,NULL,FALSE);
 }
 static void paint_window(rd_ui *u) {
@@ -127,21 +131,35 @@ static void paint_window(rd_ui *u) {
         rd_box(&p,187,4,202,34,5,PAPER,LINE);
         rd_glyph(&p,201,13,16,0xe7f4,BRAND);
         rd_label(&p,228,4,155,33,u->target,14,500,INK,0);
-        rd_glyph(&p,14,50,17,on?0xe73e:0xe823,on?GREEN:MUTED);
-        rd_glyph(&p,43,50,17,0xe72e,on?GREEN:MUTED);
-        rd_label(&p,76,39,160,40,u->target,15,600,INK,0);
-        rd_label(&p,232,39,p.w-660,40,!on?L"Подключение…":u->files_only?L"Файлы":(u->access&RD_ACCESS_CONTROL)?L"Управление":L"Просмотр",14,400,MUTED,0);
-        rd_box(&p,0,79,p.w,1,0,LINE,LINE);
-        if(!on||u->files_only) {
+        rd_box(&p,12,48,18,18,9,on?GREEN:MUTED,on?GREEN:MUTED);
+        rd_glyph(&p,15,51,12,0xe73e,RGB(255,255,255));
+        rd_glyph(&p,42,49,16,0xe72e,on?GREEN:MUTED);
+        rd_box(&p,66,48,1,18,0,LINE,LINE);
+        rd_label(&p,77,38,148,37,u->target,15,600,INK,0);
+        const wchar_t *mode=!on?L"Подключение…":(u->files_only||u->board)?L"Передача файлов":
+            (u->access&RD_ACCESS_CONTROL)?L"Управление":L"Просмотр";
+        int span=p.w-724;
+        if(on&&!u->files_only&&!u->board&&!u->config.show_statusbar){
+            wchar_t stat[60];
+            swprintf(stat,ARRAYSIZE(stat),L"%d мс",u->current_latency);
+            if(u->current_latency>0&&span>228) {
+                rd_label(&p,226+span-68,38,64,37,stat,13,400,MUTED,DT_RIGHT);
+                span-=78;
+            }
+            if(*u->notice)mode=u->notice;
+        }
+        rd_label(&p,226,38,span,37,mode,14,400,MUTED,0);
+        rd_box(&p,0,75,p.w,1,0,LINE,LINE);
+        if(on&&(u->files_only||u->board))rd_board_paint(&p,u->target);
+        else if(!on) {
             int y=p.h/2;
             rd_box(&p,p.w/2-36,y-105,72,72,32,SOFT,SOFT);
-            rd_glyph(&p,p.w/2-17,y-86,34,on?0xe8b7:0xe7f4,BRAND);
-            rd_label(&p,15,y-21,p.w-30,34,on?L"Передача файлов":u->notice,23,600,INK,DT_CENTER);
+            rd_glyph(&p,p.w/2-17,y-86,34,0xe7f4,BRAND);
+            rd_label(&p,15,y-21,p.w-30,34,u->notice,23,600,INK,DT_CENTER);
             rd_label(&p,15,y+16,p.w-30,28,u->target,17,400,MUTED,DT_CENTER);
-            if(on)rd_label(&p,15,y+120,p.w-30,28,L"Показ экрана и управление отключены",14,400,MUTED,DT_CENTER);
         }
     }
-    if(home || !on || u->config.show_statusbar || u->files_only) {
+    if(home || !on || u->config.show_statusbar || u->files_only || u->board) {
         rd_box(&p,0,p.h-32,p.w+1,33,0,SIDE,SIDE);
         rd_box(&p,0,p.h-32,p.w,1,0,LINE,LINE);
         COLORREF dot=home||on?GREEN:RGB(246,152,42);
@@ -201,6 +219,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     }
     rd_button(w,RD_UI_BTN_LOGIN,L"Войти по паролю",RD_SECONDARY,0xe72e);
     rd_button(w,RD_UI_BTN_OFFER,L"Отправить файл",RD_PRIMARY,0xe8a5);
+    rd_board_create(w);
     ui->hwnd_video=CreateWindowExW(0,VIDEO_CLASS_NAME,NULL,WS_CHILD|WS_CLIPSIBLINGS,
         0,0,0,0,w,(HMENU)1090,ui->hinstance,NULL);
     ui_layout(ui);
@@ -266,6 +285,11 @@ HWND rd_ui_get_window(rd_ui *ui) {
 
 
 static void invalidate_footer(rd_ui *u) {
+    if(u->state==RD_UI_STATE_CONNECTED&&!u->config.show_statusbar&&!u->board&&!u->files_only){
+        RECT header={rd_px(u->hwnd,220),rd_px(u->hwnd,38),rd_px(u->hwnd,980),rd_px(u->hwnd,75)};
+        InvalidateRect(u->hwnd,&header,FALSE);
+        return;
+    }
     RECT rc;
     GetClientRect(u->hwnd,&rc);
     rc.top=max(0,rc.bottom-rd_px(u->hwnd,33));
@@ -284,6 +308,7 @@ void rd_ui_recording(rd_ui *u,int active) {
 }
 void rd_ui_set_access(rd_ui *u,unsigned mode) {
     u->access=mode;
+    if(!(mode&RD_ACCESS_EXCHANGE)){u->board=0;rd_board_reset(u->hwnd);}
     ui_layout(u);
     rd_ui_status(u,u->files_only?L"Подключено для передачи файлов":
         mode&RD_ACCESS_CONTROL?L"Управление включено":L"Только просмотр");
@@ -295,6 +320,7 @@ void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(state!=RD_UI_STATE_CONNECTED) {
         if(u->config.fullscreen)fullscreen(u);
         u->access=0;u->has_new_frame=0;
+        u->board=0;rd_board_reset(u->hwnd);
         if(u->frame_bitmap)DeleteObject(u->frame_bitmap);
         u->frame_bitmap=NULL;
         u->frame_width=u->frame_height=u->fps_counter=u->current_latency=0;
@@ -625,6 +651,48 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
                 if(u->callbacks.on_settings_changed)u->callbacks.on_settings_changed(&u->config,u->callbacks.user_data);
             }
             u->busy=0;break;
+        case RD_UI_BTN_FILE_XFER:case BOARD_BACK:
+            if(!u->busy && u->state==RD_UI_STATE_CONNECTED && !u->files_only && (u->access&RD_ACCESS_EXCHANGE)){
+                if(u->callbacks.on_action)u->callbacks.on_action(RD_UI_RELEASE,u->callbacks.user_data);
+                u->board=id==RD_UI_BTN_FILE_XFER&&!u->board;
+                ui_layout(u);
+                SetFocus(u->board?GetDlgItem(w,BOARD_LEFT):u->hwnd_video);
+            }
+            return 0;
+        case RD_UI_BTN_SHARE:{
+            if(u->state!=RD_UI_STATE_CONNECTED)break;
+            wchar_t info[300];
+            swprintf(info,ARRAYSIZE(info),L"Экран    %ls\nМышь и клавиатура    %ls\nФайлы и буфер обмена    %ls\nЗвук    %ls\nИИ-агенты    %ls\n\nПрава меняет владелец устройства.",
+              u->access&RD_ACCESS_VIEW?L"Да":L"Нет",u->access&RD_ACCESS_CONTROL?L"Да":L"Нет",
+              u->access&RD_ACCESS_EXCHANGE?L"Да":L"Нет",u->access&RD_ACCESS_SOUND?L"Да":L"Нет",
+              u->access&RD_ACCESS_AI?L"По запросу":L"Нет");
+            MessageBoxW(w,info,L"Разрешения сеанса",MB_OK|MB_ICONINFORMATION);
+            break;
+        }
+        case RD_UI_BTN_KEYBOARD:{
+            if(u->state!=RD_UI_STATE_CONNECTED||u->board||!u->callbacks.on_input||!(u->access&RD_ACCESS_CONTROL))break;
+            static const struct {const wchar_t *title;int modifier,key;} keys[]={
+                {L"Esc",0,VK_ESCAPE},{L"Tab",0,VK_TAB},{L"Alt + Tab",VK_MENU,VK_TAB},
+                {L"Ctrl + A",VK_CONTROL,'A'},{L"Ctrl + C",VK_CONTROL,'C'},
+                {L"Ctrl + V",VK_CONTROL,'V'},{L"Ctrl + Z",VK_CONTROL,'Z'},
+                {L"F11",0,VK_F11}
+            };
+            HMENU menu=CreatePopupMenu();
+            if(!menu)break;
+            for(unsigned k=0;k<ARRAYSIZE(keys);k++)AppendMenuW(menu,MF_STRING,k+1,keys[k].title);
+            RECT r;GetWindowRect(GetDlgItem(w,id),&r);
+            unsigned k=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN,r.right,r.bottom,0,w,NULL);
+            DestroyMenu(menu);
+            if(!k||k>ARRAYSIZE(keys)||!(u->access&RD_ACCESS_CONTROL))break;
+            k--;
+            int sequence[]={keys[k].modifier,keys[k].key,keys[k].key,keys[k].modifier};
+            for(int j=0;j<4;j++)if(sequence[j]){
+                rd_input_event event={.type=j<2?RD_INPUT_KEY_DOWN:RD_INPUT_KEY_UP};
+                event.data.key.key=(rd_key_code)sequence[j];
+                u->callbacks.on_input(&event,u->callbacks.user_data);
+            }
+            break;
+        }
         case RD_UI_BTN_MORE: {
             if(u->state!=RD_UI_STATE_CONNECTED || u->files_only)break;
             HMENU menu=CreatePopupMenu();
@@ -640,16 +708,17 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         }
         case RD_UI_BTN_SNAPSHOT:u->busy=1;snapshot(u);u->busy=0;break;
         case RD_UI_BTN_RECORD:case RD_UI_BTN_DISPLAY:
-        case RD_UI_BTN_OFFER:case RD_UI_BTN_FILE_XFER:case RD_UI_BTN_CLIPBOARD:
+        case RD_UI_BTN_OFFER:case RD_UI_BTN_CLIPBOARD:
+        case BOARD_FOLDER:case BOARD_ACCEPT:case BOARD_DECLINE:case BOARD_REFRESH:
         case RD_UI_BTN_CHAT:case RD_UI_BTN_AI:
             if(!u->busy&&u->callbacks.on_action){
                 u->busy=1;
-                u->callbacks.on_action(id==RD_UI_BTN_OFFER?RD_UI_BTN_FILE_XFER:id,u->callbacks.user_data);
+                u->callbacks.on_action(id,u->callbacks.user_data);
                 u->busy=0;
             }
             break;
         }
-        if(u->state==RD_UI_STATE_CONNECTED && !u->files_only && GetForegroundWindow()==w)
+        if(u->state==RD_UI_STATE_CONNECTED && !u->files_only && !u->board && GetForegroundWindow()==w)
             SetFocus(u->hwnd_video);
         return 0;
     }
@@ -694,7 +763,7 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
         return 0;
     }
     if (msg==WM_SYSKEYDOWN && w==VK_F4) return DefWindowProcW(hwnd,msg,w,l);
-    if (!ui->callbacks.on_input || !(ui->access & RD_ACCESS_CONTROL) ||
+    if (ui->board || ui->files_only || !ui->callbacks.on_input || !(ui->access & RD_ACCESS_CONTROL) ||
         ui->state!=RD_UI_STATE_CONNECTED || !ui->frame_bitmap)
         return DefWindowProcW(hwnd,msg,w,l);
     rd_input_event event={0};
@@ -734,14 +803,63 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
     return 0;
 }
 
+static LRESULT CALLBACK slider_skin(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR context) {
+    (void)context;
+    if(msg==WM_NCDESTROY)RemoveWindowSubclass(w,slider_skin,id);
+    if(msg==WM_PAINT){
+        RECT thumb={0},track={0};
+        SendMessageW(w,TBM_GETTHUMBRECT,0,(LPARAM)&thumb);
+        SendMessageW(w,TBM_GETCHANNELRECT,0,(LPARAM)&track);
+        rd_paint p;
+        rd_begin(&p,w);
+        int x=rd_units(w,(thumb.left+thumb.right)/2),y=p.h/2;
+        int left=rd_units(w,track.left),right=rd_units(w,track.right);
+        rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
+        rd_box(&p,left,y-2,right-left,4,2,LINE,LINE);
+        rd_box(&p,left,y-2,x-left,4,2,BRAND,BRAND);
+        rd_box(&p,x-8,y-8,16,16,8,BRAND,BRAND);
+        if(GetFocus()==w)rd_box(&p,x-4,y-4,8,8,4,PAPER,PAPER);
+        rd_end(&p);
+        return 0;
+    }
+    return DefSubclassProc(w,msg,a,b);
+}
+
+static void settings_page(HWND hwnd,unsigned page) {
+    static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
+        {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039}},
+        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026}},
+        {0xe7f4,L"Для мелкого текста выберите «Качество». Если изображение запаздывает, попробуйте «Скорость».",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
+        {0xe767,L"Звук передаётся, если владелец второго компьютера разрешил его в сеансе.",{1004}},
+        {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
+        {0xe7c8,L"Автоматические записи сохраняются без звука в папке «Видео» текущего пользователя.",{2031,2032,2033}},
+        {0xe943,L"Выберите, какие действия сможет запрашивать ИИ-агент. Доступ включается отдельно для каждого сеанса.",{2024}},
+        {0xe774,L"Выберите способ соединения в главном окне вне сеанса. Изменения сети применяются отдельно.",{2061}}
+    };
+    if(page>=ARRAYSIZE(sections))return;
+    wchar_t heading[64];
+    GetDlgItemTextW(hwnd,2050+page,heading,ARRAYSIZE(heading));
+    SetDlgItemTextW(hwnd,1500,heading);
+    SetDlgItemTextW(hwnd,1502,sections[page].help);
+    for(unsigned i=0;i<ARRAYSIZE(sections);i++){
+        rd_style(GetDlgItem(hwnd,2050+i),i==page?RD_TINT:RD_QUIET,sections[i].icon,PAPER);
+        for(unsigned j=0;j<ARRAYSIZE(sections[i].controls)&&sections[i].controls[j];j++)
+            ShowWindow(GetDlgItem(hwnd,sections[i].controls[j]),i==page?SW_SHOWNA:SW_HIDE);
+    }
+    RedrawWindow(hwnd,NULL,NULL,RDW_ERASE|RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
+
 static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     INT_PTR color=rd_colors(msg,w,l,PAPER);
     if(color)return color;
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
-        rd_textfont(GetDlgItem(hwnd,2030),19,600);
-        rd_textfont(GetDlgItem(hwnd,2035),19,600);
+        rd_style(GetDlgItem(hwnd,2060),RD_SECONDARY,0,PAPER);
+        rd_style(GetDlgItem(hwnd,2061),RD_SECONDARY,0,PAPER);
+        HWND host=GetDlgItem(GetParent(hwnd),H_HOST);
+        EnableWindow(GetDlgItem(hwnd,2060),IsWindowEnabled(GetDlgItem(host,1121)));
+        EnableWindow(GetDlgItem(hwnd,2061),IsWindowEnabled(GetDlgItem(host,1116)));
         for(int i=2031;i<=2039;i++)if(i!=2035)
             rd_style(GetDlgItem(hwnd,i),i==2033||i==2034||i==2039?RD_SECONDARY:RD_PLAIN,0,PAPER);
         for(int i=2024;i<=2026;i++)rd_style(GetDlgItem(hwnd,i),RD_SECONDARY,0,PAPER);
@@ -763,6 +881,15 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
+        for(int i=2001;i<=2002;i++)SetWindowSubclass(GetDlgItem(hwnd,i),slider_skin,1,0);
+        settings_page(hwnd,0);
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)>=2050&&LOWORD(w)<=2057){
+        settings_page(hwnd,LOWORD(w)-2050);return TRUE;
+    }
+    if(msg==WM_COMMAND&&(LOWORD(w)==2060||LOWORD(w)==2061)){
+        SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,LOWORD(w)==2060?1131:1132,(LPARAM)hwnd);
+        return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2039) {
         MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Для входа с паролем выберите «По паролю». Владелец задаёт права в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
@@ -854,11 +981,19 @@ static void ui_paint_video(HWND hwnd, rd_ui *ui) {
         HBITMAP old = SelectObject(memdc, ui->frame_bitmap);
 
         RECT view=view_area(ui,rc);
+        int saved=SaveDC(hdc);
         ExcludeClipRect(hdc,view.left,view.top,view.right,view.bottom);
-        FillRect(hdc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
-        SelectClipRgn(hdc,NULL);
-        SetStretchBltMode(hdc, HALFTONE);
-        StretchBlt(hdc, view.left, view.top, view.right-view.left, view.bottom-view.top, memdc, 0, 0, ui->frame_width, ui->frame_height, SRCCOPY);
+        SetDCBrushColor(hdc,rd_dark?RGB(37,42,51):RGB(123,128,134));
+        FillRect(hdc,&rc,(HBRUSH)GetStockObject(DC_BRUSH));
+        RestoreDC(hdc,saved);
+        int width=view.right-view.left,height=view.bottom-view.top;
+        if(width==ui->frame_width&&height==ui->frame_height)
+            BitBlt(hdc,view.left,view.top,width,height,memdc,0,0,SRCCOPY);
+        else {
+            SetStretchBltMode(hdc,HALFTONE);
+            SetBrushOrgEx(hdc,0,0,NULL);
+            StretchBlt(hdc,view.left,view.top,width,height,memdc,0,0,ui->frame_width,ui->frame_height,SRCCOPY);
+        }
 
         SelectObject(memdc, old);
         DeleteDC(memdc);

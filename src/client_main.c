@@ -1,4 +1,5 @@
 #include "rd_session.h"
+#include "rd_board.h"
 #include "rd_identity.h"
 #include "rd_pair.h"
 #include "rd_background.h"
@@ -239,7 +240,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
     case RD_MSG_FILE_STATE:
     case RD_MSG_FILE_DATA:
         if (!(access & RD_ACCESS_EXCHANGE)) return 0;
-        return rd_file_message(&file,rd_ui_get_window(ui),c,h->type,data,h->payload_size,report);
+        return rd_board_message(&file,rd_ui_get_window(ui),c,h->type,data,h->payload_size,report);
     case RD_MSG_CHAT:
     case RD_MSG_CLIPBOARD:
         if (h->type!=RD_MSG_CHAT && !(access & RD_ACCESS_EXCHANGE)) return -1;
@@ -410,8 +411,8 @@ static void action(int id,void *ctx) {
     if (id==RD_UI_BTN_CHAT) type=RD_MSG_CHAT;
     else if (!(access & RD_ACCESS_EXCHANGE)) return;
     else if (id==RD_UI_BTN_CLIPBOARD) type=RD_MSG_CLIPBOARD;
-    else if (id==RD_UI_BTN_FILE_XFER) {
-        rd_file_offer(&file,rd_ui_get_window(ui),peer,report);
+    else if (id==RD_UI_BTN_OFFER || (id>=BOARD_FOLDER&&id<=BOARD_REFRESH)) {
+        rd_board_action(id,&file,rd_ui_get_window(ui),peer,report);
         last_packet=GetTickCount64();
         return;
     }

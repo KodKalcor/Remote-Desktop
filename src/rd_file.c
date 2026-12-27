@@ -36,16 +36,29 @@ static int pdf_name(const wchar_t *path) {
     size_t n=wcslen(path);
     return n>4 && !_wcsicmp(path+n-4,L".pdf") && !wcschr(path+2,L':');
 }
-static int offer(rd_transfer *t, HWND owner,rd_connection *peer,rd_report report,int printing) {
+static int offer(rd_transfer *t, HWND owner,rd_connection *peer,rd_report report,int printing,const wchar_t *selected) {
     if (t->file) { report(L"Дождитесь окончания передачи."); return 0; }
     wchar_t path[MAX_PATH]={0};
     OPENFILENAMEW dialog={.lStructSize=sizeof(dialog),.hwndOwner=owner,
         .lpstrTitle=printing?L"Отправить PDF на печать участнику":L"Отправить файл",
         .lpstrFilter=printing?pdf_filter:NULL,.lpstrFile=path,.nMaxFile=MAX_PATH,
         .Flags=OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST};
-    if (!GetOpenFileNameW(&dialog)) return 0;
+    if(selected){
+        const wchar_t *leaf=wcsrchr(selected,L'\\');
+        if(!leaf||!leaf[1]||wcslen(selected)>=MAX_PATH)return -1;
+        wcscpy(path,selected);
+        dialog.nFileOffset=(WORD)(leaf-selected+1);
+    }else if (!GetOpenFileNameW(&dialog)) return 0;
     if(printing && !pdf_name(path)){report(L"Выберите PDF, сохранённый виртуальным принтером.");return 0;}
-    HANDLE h=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    HANDLE h=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+        selected?FILE_FLAG_OPEN_REPARSE_POINT:0,NULL);
+    if(selected&&h!=INVALID_HANDLE_VALUE){
+        BY_HANDLE_FILE_INFORMATION info;
+        if(!GetFileInformationByHandle(h,&info)||
+           info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)){
+            CloseHandle(h);h=INVALID_HANDLE_VALUE;
+        }
+    }
     LARGE_INTEGER size;
     unsigned char packet[8+4*MAX_PATH];
     int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,path+dialog.nFileOffset,-1,
@@ -73,10 +86,13 @@ static int offer(rd_transfer *t, HWND owner,rd_connection *peer,rd_report report
     return rc;
 }
 int rd_file_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report) {
-    return offer(t,owner,peer,report,0);
+    return offer(t,owner,peer,report,0,NULL);
+}
+int rd_file_offer_selected(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report,const wchar_t *path) {
+    return offer(t,owner,peer,report,0,path);
 }
 int rd_print_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report) {
-    return offer(t,owner,peer,report,1);
+    return offer(t,owner,peer,report,1,NULL);
 }
 
 /* Only the receiver can choose the destination. Commit a complete transfer
@@ -95,15 +111,22 @@ static int complete(rd_transfer *t) {
     return ok ? 0 : -1;
 }
 
+int rd_file_metadata(const uint8_t *p,uint32_t n,wchar_t name[MAX_PATH],uint64_t *size) {
+    if (!p || n<9 || n>8+4*MAX_PATH || (p[0]&128) || memchr(p+8,0,n-8)) return -1;
+    int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char*)p+8,n-8,name,MAX_PATH-1);
+    if(len<=0)return -1;
+    name[len]=0;
+    if(name[0]=='.'||wcspbrk(name,L"<>:\"/\\|?*"))return -1;
+    for(int i=0;i<len;i++)
+        if(name[i]<32||(name[i]>=0x202a&&name[i]<=0x202e)||(name[i]>=0x2066&&name[i]<=0x2069))return -1;
+    *size=0;
+    for(int i=0;i<8;i++)*size=(*size<<8)|p[i];
+    return 0;
+}
 static int prepare(rd_transfer *t,HWND owner,const uint8_t *p,uint32_t n,int printing) {
-    if (n<9 || n>8+4*MAX_PATH || (p[0]&128) || memchr(p+8,0,n-8)) return -1;
-    uint64_t size=0;
-    for (int i=0;i<8;i++) size=(size<<8)|p[i];
+    uint64_t size;
     wchar_t path[MAX_PATH]={0};
-    if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char*)p+8,n-8,path,MAX_PATH-1) ||
-        wcspbrk(path,L"<>:\"/\\|?*") || path[0]=='.') return -1;
-    for (wchar_t *c=path;*c;++c)
-        if (*c<32 || (*c>=0x202a && *c<=0x202e) || (*c>=0x2066 && *c<=0x2069)) return -1;
+    if(rd_file_metadata(p,n,path,&size))return -1;
     wchar_t title[140];
     if(printing && (!pdf_name(path)||size<5))return -1;
     swprintf(title,140,printing?L"Сохранить PDF для печати (%llu байт)":L"Принять файл (%llu байт) под новым именем", (unsigned long long)size);

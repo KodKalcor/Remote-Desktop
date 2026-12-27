@@ -21,11 +21,14 @@ typedef struct rd_paint {
     PAINTSTRUCT ps;
     HDC dc, screen;
     HBITMAP image,old;
+    DWORD *bits;
+    int pixels_w,pixels_h;
     int w,h,dpi;
 } rd_paint;
 int rd_dpi(HWND w);
 int rd_px(HWND w,int size);
 int rd_units(HWND w,int px);
+RECT rd_scaled_rect(int dpi,int x,int y,int width,int height);
 HFONT rd_font(HWND w,int size,int weight,int icons);
 void rd_place(HWND w,int id,int x,int y,int width,int height);
 void rd_begin(rd_paint *p, HWND w);

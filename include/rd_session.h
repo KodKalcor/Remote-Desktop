@@ -52,6 +52,8 @@ typedef struct rd_transfer {
 
 typedef void (*rd_report)(const wchar_t *);
 int rd_file_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report);
+int rd_file_metadata(const uint8_t *p,uint32_t n,wchar_t name[MAX_PATH],uint64_t *size);
+int rd_file_offer_selected(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report,const wchar_t *path);
 int rd_print_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report report);
 int rd_file_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_type type,
                     const void *payload,uint32_t bytes,rd_report report);

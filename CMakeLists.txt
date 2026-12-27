@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.4.0 LANGUAGES C)
+project(remote_desktop VERSION 0.5.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -57,6 +57,7 @@ add_library(rd_core
     src/rd_identity.c
     src/rd_exchange.c
     src/rd_file.c
+    src/rd_board.c
     src/rd_audio.c
     src/rd_record.c
     src/rd_calls.c
@@ -177,6 +178,8 @@ if (BUILD_TESTING)
     endif()
     option(RD_TEST_GUI "Run loopback GUI tests on an isolated Windows desktop" OFF)
     if(RD_TEST_GUI)
+        rd_desktop_app(rd_dpi_tests tests/test_dpi.c)
+        add_test(NAME dpi_rendering COMMAND rd_dpi_tests)
         rd_desktop_app(rd_background_tests tests/test_background.c)
         add_test(NAME background_lifecycle COMMAND rd_background_tests)
         rd_desktop_app(rd-test-host src/host_main.c)
@@ -196,7 +199,8 @@ install(FILES windows/Setup-RemoteDesktop.ps1 windows/README.md DESTINATION Wind
 install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
-install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png DESTINATION res COMPONENT desktop)
+install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png
+    res/mobile-session.png res/mobile-screens.png res/mobile-keys.png DESTINATION res COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)
 if(MINGW)

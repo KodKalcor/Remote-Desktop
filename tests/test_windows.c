@@ -48,7 +48,8 @@ static int dialog_file(HWND dlg,const wchar_t *path) {
     return 1;
 }
 
-static int file_round_trip(int printing) {
+static int file_round_trip(int mode) {
+    int printing=mode==1,from_host=mode!=0;
     wchar_t dir[MAX_PATH],src[MAX_PATH],dst[MAX_PATH];
     DWORD len=GetTempPathW(MAX_PATH,dir);
     if (!len || len>=MAX_PATH-50) return 0;
@@ -66,11 +67,19 @@ static int file_round_trip(int printing) {
         if (!WriteFile(f,data,sizeof(data),&n,NULL) || n!=sizeof(data)) { CloseHandle(f); return 0; }
     }
     CloseHandle(f);
-    PostMessageW(printing?panel:window,WM_COMMAND,printing?1125:RD_UI_BTN_FILE_XFER,0);
-    if (!dialog_file(printing?prompt_for(server.dwProcessId,panel):prompt_for(client.dwProcessId,NULL),src)) {
+    PostMessageW(from_host?panel:window,WM_COMMAND,printing?1125:from_host?1113:RD_UI_BTN_OFFER,0);
+    if (!dialog_file(from_host?prompt_for(server.dwProcessId,panel):prompt_for(client.dwProcessId,NULL),src)) {
         fprintf(stderr,"File picker missing\n"); DeleteFileW(src); return 0;
     }
-    if (!dialog_file(printing?prompt_for(client.dwProcessId,NULL):prompt_for(server.dwProcessId,panel),dst)) {
+    if(mode==2){
+        HWND accept=GetDlgItem(window,4404);
+        for(int i=0;i<100&&!IsWindowEnabled(accept);i++)Sleep(40);
+        if(!IsWindowEnabled(accept)||!IsWindowVisible(accept)||GetFileAttributesW(dst)!=INVALID_FILE_ATTRIBUTES){
+            DeleteFileW(src);return 0;
+        }
+        PostMessageW(window,WM_COMMAND,4404,0);
+    }
+    if (!dialog_file(from_host?prompt_for(client.dwProcessId,NULL):prompt_for(server.dwProcessId,panel),dst)) {
         fprintf(stderr,"Save dialog missing\n"); DeleteFileW(src); return 0;
     }
     for (int i=0;i<400 && GetFileAttributesW(dst)==INVALID_FILE_ATTRIBUTES;++i) {
@@ -182,6 +191,12 @@ static int agent_settings(void) {
     PostMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
     HWND settings=prompt_for(client.dwProcessId,NULL);
     if(!settings||!GetDlgItem(settings,2024))return 0;
+    int first[]={1003,2025,2001,1004,2034,2031,2024,2061};
+    for(int page=0;page<8;page++){
+        SendMessageW(settings,WM_COMMAND,2050+page,0);
+        for(int i=0;i<8;i++)if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
+    }
+    SendMessageW(settings,WM_COMMAND,2056,0);
     PostMessageW(settings,WM_COMMAND,2024,0);
     HWND options=prompt_for(client.dwProcessId,settings);
     if(!options||!GetDlgItem(options,1801))return 0;
@@ -564,7 +579,17 @@ int main(int argc,char **argv) {
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
                 CHECK(frame(1) && GetDlgItem(window,1090));
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_ZOOM,0);
+                SendMessageW(window,WM_COMMAND,RD_UI_BTN_FILE_XFER,0);
+                CHECK(IsWindowVisible(GetDlgItem(window,4401))&&IsWindowVisible(GetDlgItem(window,4402)));
+                CHECK(!IsWindowVisible(GetDlgItem(window,1090)));
                 CHECK(file_round_trip(0));
+                if(!live){
+                    Sleep(250);
+                    CHECK(file_round_trip(2));
+                    CHECK(!IsWindowEnabled(GetDlgItem(window,4404)));
+                }
+                SendMessageW(window,WM_COMMAND,4406,0);
+                CHECK(IsWindowVisible(GetDlgItem(window,1090))&&!IsWindowVisible(GetDlgItem(window,4401)));
                 if(!live) {
                     Sleep(250);
                     CHECK(file_round_trip(1));

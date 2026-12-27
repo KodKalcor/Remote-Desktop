@@ -688,16 +688,22 @@ static int host_ensure_buffer(uint8_t **buf, size_t *cap, size_t need) {
     return 0;
 }
 
-/* Nearest-neighbour downscale for tightly packed BGRA32 frames. */
+/* Sample at pixel centres so small labels survive downscaling a large desktop. */
 static void host_scale_bgra(const uint8_t *src, uint32_t sw, uint32_t sh,
                             uint8_t *dst, uint32_t dw, uint32_t dh) {
     for (uint32_t y = 0; y < dh; y++) {
-        uint32_t sy = (uint32_t)((uint64_t)y * sh / dh);
-        const uint32_t *srow = (const uint32_t *)(src + (size_t)sy * sw * 4);
-        uint32_t *drow = (uint32_t *)(dst + (size_t)y * dw * 4);
+        uint32_t v=(uint32_t)((uint64_t)(2*y+1)*sh*128/dh-128),sy=v>>8,fy=v&255;
+        const uint8_t *top=src+(size_t)sy*sw*4,*bottom=src+(size_t)min(sy+1,sh-1)*sw*4;
+        uint8_t *out=dst+(size_t)y*dw*4;
         for (uint32_t x = 0; x < dw; x++) {
-            uint32_t sx = (uint32_t)((uint64_t)x * sw / dw);
-            drow[x] = srow[sx];
+            uint32_t u=(uint32_t)((uint64_t)(2*x+1)*sw*128/dw-128),fx=u&255;
+            unsigned a=4*(u>>8),b=4*min((u>>8)+1,sw-1);
+            for(unsigned k=0;k<3;k++){
+                unsigned t=top[a+k]*(256-fx)+top[b+k]*fx;
+                unsigned d=bottom[a+k]*(256-fx)+bottom[b+k]*fx;
+                *out++=(uint8_t)((t*(256-fy)+d*fy+32768)>>16);
+            }
+            *out++=255;
         }
     }
 }
@@ -1173,9 +1179,13 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             if(changed>0){retire(1);status(L"Настройки доступа сохранены.");}
             return TRUE;
         }
-        if(id==1121 && !session.peer && !ticking && *device_id) {
+        if((id==1131||id==1132)&&(outgoing||session.peer||suspended||ticking)){
+            MessageBoxW((HWND)l,L"Откройте настройки в главном окне вне сеанса.",L"Remote Desktop",MB_ICONINFORMATION);
+            return TRUE;
+        }
+        if((id==1121||id==1131) && !session.peer && !ticking && *device_id) {
             ticking=1;
-            int ok=rd_otp_configure(root(),device_id);
+            int ok=rd_otp_configure(id==1131?(HWND)l:root(),device_id);
             ticking=0;
             if(ok>0) {
                 retire(1);
@@ -1189,9 +1199,9 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             status(L"Обновление пароля…");
             return TRUE;
         }
-        if(id==1116 && !session.peer && !ticking) {
+        if((id==1116||id==1132) && !session.peer && !ticking) {
             ticking=1;
-            int ok=DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(108),root(),network_proc,0)==IDOK;
+            int ok=DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(108),id==1132?(HWND)l:root(),network_proc,0)==IDOK;
             ticking=0;
             if(ok) {
                 retire(1);

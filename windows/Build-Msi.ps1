@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Package,
     [Parameter(Mandatory=$true)][string]$Notices,
     [string]$Wix="out/wix",
-    [string]$Version="0.4.0"
+    [string]$Version="0.5.0"
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path

@@ -3,6 +3,7 @@
 #include <wchar.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <math.h>
 
 int rd_dark;
 void rd_read_palette(void) {
@@ -33,14 +34,20 @@ int rd_dpi(HWND w) {
 }
 int rd_px(HWND w,int size) {return MulDiv(size,rd_dpi(w),96);}
 int rd_units(HWND w,int px) {return MulDiv(px,96,rd_dpi(w));}
-HFONT rd_font(HWND w,int size,int weight,int icons) {
-    return CreateFontW(-rd_px(w,size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,
+static HFONT fixed_font(int dpi,int size,int weight,int icons) {
+    return CreateFontW(-MulDiv(size,dpi,96),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,
         CLEARTYPE_QUALITY,0,icons ? L"Segoe MDL2 Assets" : L"Segoe UI");
+}
+HFONT rd_font(HWND w,int size,int weight,int icons) {
+    return fixed_font(rd_dpi(w),size,weight,icons);
+}
+RECT rd_scaled_rect(int d,int x,int y,int width,int height) {
+    return (RECT){MulDiv(x,d,96),MulDiv(y,d,96),MulDiv(x+width,d,96),MulDiv(y+height,d,96)};
 }
 void rd_place(HWND w,int id,int x,int y,int width,int height) {
     HWND h=id ? GetDlgItem(w,id) : w;
-    int d=rd_dpi(w);
-    SetWindowPos(h,NULL,MulDiv(x,d,96),MulDiv(y,d,96),MulDiv(width,d,96),MulDiv(height,d,96),
+    RECT r=rd_scaled_rect(rd_dpi(w),x,y,width,height);
+    SetWindowPos(h,NULL,r.left,r.top,r.right-r.left,r.bottom-r.top,
                  SWP_NOZORDER|SWP_NOACTIVATE);
 }
 #define PX(v) MulDiv((v),p->dpi,96)
@@ -53,19 +60,56 @@ void rd_begin(rd_paint *p, HWND w) {
     p->w=MulDiv(r.right,96,p->dpi);
     p->h=MulDiv(r.bottom,96,p->dpi);
     p->dc=CreateCompatibleDC(p->screen);
-    p->image=CreateCompatibleBitmap(p->screen,max(1,r.right),max(1,r.bottom));
+    p->pixels_w=max(1,r.right);p->pixels_h=max(1,r.bottom);
+    BITMAPINFO info={.bmiHeader={.biSize=sizeof(BITMAPINFOHEADER),.biWidth=p->pixels_w,
+        .biHeight=-p->pixels_h,.biPlanes=1,.biBitCount=32,.biCompression=BI_RGB}};
+    p->bits=NULL;
+    p->image=CreateDIBSection(p->screen,&info,DIB_RGB_COLORS,(void**)&p->bits,NULL,0);
+    if(!p->image)p->image=CreateCompatibleBitmap(p->screen,p->pixels_w,p->pixels_h);
     p->old=SelectObject(p->dc,p->image);
     SetBkMode(p->dc,TRANSPARENT);
 }
 void rd_end(rd_paint *p) {
-    BitBlt(p->screen,0,0,PX(p->w)+1,PX(p->h)+1,p->dc,0,0,SRCCOPY);
+    BitBlt(p->screen,0,0,p->pixels_w,p->pixels_h,p->dc,0,0,SRCCOPY);
     SelectObject(p->dc,p->old);
     DeleteObject(p->image);
     DeleteDC(p->dc);
     EndPaint(p->window,&p->ps);
 }
+static DWORD blend(DWORD a,DWORD b,unsigned t) {
+    unsigned s=256-t;
+    return (((a&0xff00ff)*s+(b&0xff00ff)*t)>>8&0xff00ff)|
+           (((a&0x00ff00)*s+(b&0x00ff00)*t)>>8&0x00ff00);
+}
+static DWORD dib_color(COLORREF c) {return RGB(GetBValue(c),GetGValue(c),GetRValue(c));}
+static void curve(rd_paint *p,int x,int y,int right,int bottom,int r,COLORREF fill,COLORREF edge) {
+    /* Rasterise only the two curved ends of a scanline. Coordinates and
+       coverage are measured in physical pixels, including fractional DPI. */
+    DWORD inner=dib_color(fill),outline=dib_color(edge);
+    int border=fill==edge?0:max(1,PX(1));
+    GdiFlush();
+    for(int j=max(y,0);j<min(p->pixels_h,bottom);j++){
+        float dy=max(0.f,r-min(j-y,bottom-1-j)-.5f);
+        float span=sqrtf(max(0.f,r*r-dy*dy));
+        float core=border?sqrtf(max(0.f,(r-border)*(r-border)-dy*dy)):span;
+        int cut=border&&dy>r-border;
+        float start=r-span,end=cut?(float)(right-x):r-core;
+        DWORD *row=p->bits+(size_t)j*p->pixels_w;
+        for(int i=max(0,x+(int)start);i<min(p->pixels_w,right-(int)start);i++){
+            float d=min(i-x,right-1-i)+1.f;
+            if(d>=end+1){row[i]=inner;continue;}
+            DWORD c=blend(outline,inner,(unsigned)(max(0.f,min(1.f,d-end))*256));
+            row[i]=blend(row[i],c,(unsigned)(max(0.f,min(1.f,d-start))*256));
+        }
+    }
+}
 void rd_box(rd_paint *p,int x,int y,int width,int height,int r,COLORREF bg,COLORREF edge) {
     if (width<1 || height<1) return;
+    if(r>0&&p->bits) {
+        int x0=PX(x),y0=PX(y),x1=PX(x+width),y1=PX(y+height);
+        curve(p,x0,y0,x1,y1,min(PX(r),min(x1-x0,y1-y0)/2),bg,edge);
+        return;
+    }
     HDC dc=p->dc;
     HGDIOBJ pen=SelectObject(dc,GetStockObject(DC_PEN)),brush=SelectObject(dc,GetStockObject(DC_BRUSH));
     SetDCPenColor(dc,edge);
@@ -75,21 +119,77 @@ void rd_box(rd_paint *p,int x,int y,int width,int height,int r,COLORREF bg,COLOR
     SelectObject(dc,brush);
     SelectObject(dc,pen);
 }
+/* Sample the outlines in physical pixels. A single grayscale coverage value
+   keeps colored fringes off small glyphs, including on rotated displays. */
+static int draw_mask(rd_paint *p,RECT rc,const wchar_t *s,HFONT font,COLORREF color,UINT align) {
+    LOGFONTW spec;
+    if(!p->bits||!GetObjectW(font,sizeof(spec),&spec))return 0;
+    int x=rc.left,y=rc.top,w=rc.right-x,h=rc.bottom-y;
+    if(w<1||h<1||x>=p->pixels_w||y>=p->pixels_h||rc.right<=0||rc.bottom<=0)return 1;
+    spec.lfHeight*=4;
+    spec.lfQuality=ANTIALIASED_QUALITY;
+    HFONT large=CreateFontIndirectW(&spec);
+    HDC mask=CreateCompatibleDC(p->dc);
+    HFONT old=mask&&large?SelectObject(mask,large):NULL;
+    SIZE extent;
+    if(old&&(align&DT_SINGLELINE)&&GetTextExtentPoint32W(mask,s,(int)wcslen(s),&extent)) {
+        int needed=(extent.cx+3)/4+6;
+        if(needed<w) {
+            if(align&DT_CENTER)x+=(w-needed)/2;
+            if(align&DT_RIGHT)x+=w-needed;
+            w=needed;
+        }
+    }
+    int ok=0;
+    if(old&&(size_t)w*h<=256*1024) {
+        int stride=w*4;
+        BITMAPINFO bi={.bmiHeader={.biSize=sizeof(BITMAPINFOHEADER),.biWidth=stride,.biHeight=-4*h,
+            .biPlanes=1,.biBitCount=32,.biCompression=BI_RGB}};
+        DWORD *bits=NULL;
+        HBITMAP image=CreateDIBSection(p->screen,&bi,DIB_RGB_COLORS,(void**)&bits,NULL,0);
+        if(image){
+            HBITMAP previous=SelectObject(mask,image);
+            RECT bounds={0,0,stride,4*h};
+            FillRect(mask,&bounds,GetStockObject(BLACK_BRUSH));
+            SetTextColor(mask,RGB(255,255,255));SetBkMode(mask,TRANSPARENT);
+            ok=DrawTextW(mask,s,-1,&bounds,align|DT_NOPREFIX);
+            GdiFlush();
+            DWORD ink=dib_color(color);
+            for(int j=max(0,-y);j<min(h,p->pixels_h-y);j++){
+                DWORD *row=p->bits+(size_t)(y+j)*p->pixels_w;
+                for(int i=max(0,-x);i<min(w,p->pixels_w-x);i++){
+                    unsigned sum=0;
+                    for(int a=0;a<4;a++)for(int b=0;b<4;b++)
+                        sum+=bits[(4*j+a)*stride+4*i+b]&255;
+                    if(sum)row[x+i]=blend(row[x+i],ink,(sum*16+127)/255);
+                }
+            }
+            SelectObject(mask,previous);
+            DeleteObject(image);
+        }
+    }
+    if(old)SelectObject(mask,old);
+    if(mask)DeleteDC(mask);
+    if(large)DeleteObject(large);
+    return ok;
+}
 static void draw(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,HFONT font,COLORREF color,UINT align) {
     RECT rc={PX(x),PX(y),PX(x+width),PX(y+height)};
-    HFONT old=SelectObject(p->dc,font);
-    SetTextColor(p->dc,color);
     if (!(align&DT_WORDBREAK)) align|=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
-    DrawTextW(p->dc,s,-1,&rc,align|DT_NOPREFIX);
-    SelectObject(p->dc,old);
+    if(s&&*s&&!draw_mask(p,rc,s,font,color,align)){
+        HFONT old=SelectObject(p->dc,font);
+        SetTextColor(p->dc,color);
+        DrawTextW(p->dc,s,-1,&rc,align|DT_NOPREFIX);
+        SelectObject(p->dc,old);
+    }
     DeleteObject(font);
 }
 void rd_label(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,int size,int weight,COLORREF color,UINT align) {
-    draw(p,x,y,width,height,s,rd_font(p->window,size,weight,0),color,align);
+    draw(p,x,y,width,height,s,fixed_font(p->dpi,size,weight,0),color,align);
 }
 void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color) {
     wchar_t s[2]={ch,0};
-    draw(p,x-3,y-3,size+6,size+6,s,rd_font(p->window,size,400,1),color,DT_CENTER);
+    draw(p,x-3,y-3,size+6,size+6,s,fixed_font(p->dpi,size,400,1),color,DT_CENTER);
 }
 void rd_logo(rd_paint *p,int x,int y) {
     int size=rd_px(p->window,26);
@@ -214,7 +314,8 @@ static void paint_button(HWND w,face *f) {
         GetTextExtentPoint32W(p.dc,text,(int)wcslen(text),&dim);
         SelectObject(p.dc,old);
         int group=f->icon && text[0]?23:0;
-        int x=GetDlgCtrlID(w)>=3100 && GetDlgCtrlID(w)<3109 ? 12:max(2,(p.w-rd_units(w,dim.cx)-group)/2);
+        int id=GetDlgCtrlID(w);
+        int x=((id>=3100&&id<3109)||(id>=2050&&id<=2057))?12:max(2,(p.w-rd_units(w,dim.cx)-group)/2);
         if (f->icon) rd_glyph(&p,text[0]?x:(p.w-16)/2,(p.h-16)/2,16,f->icon,fg);
         if (text[0]) draw(&p,x+group,pressed?1:0,p.w-x-group-2,p.h,text,font,fg,0);
         else DeleteObject(font);
