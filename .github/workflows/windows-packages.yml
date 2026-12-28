@@ -1,0 +1,35 @@
+name: Test published Windows installers
+on:
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: Previous signed release
+        type: string
+        required: true
+      current:
+        description: New release with a signed file catalog
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.scope }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [user, machine]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate signatures, install, upgrade, check version and uninstall
+        shell: pwsh
+        env:
+          RD_BEFORE: ${{ inputs.previous }}
+          RD_AFTER: ${{ inputs.current }}
+          RD_SCOPE: ${{ matrix.scope }}
+        run: ./tests/test-msi.ps1

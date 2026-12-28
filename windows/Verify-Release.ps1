@@ -27,11 +27,13 @@ try {
     }
 } finally {$key.Dispose()}
 $lines=$text.Substring(0,$length-1).Split([char]10)
-if($lines[0] -cne "RDFILES1 $Version"){throw 'Unexpected catalog version'}
+$packages=$lines[0] -ceq "RDUP1 $Version"
+if(!$packages -and $lines[0] -cne "RDFILES1 $Version"){throw 'Unexpected catalog version'}
 $entries=@{}
 foreach($line in $lines[1..($lines.Length-1)]){
     if($line -cnotmatch '^([a-zA-Z0-9._-]+) ([1-9][0-9]{0,8}) ([0-9a-f]{64})$'){throw 'Invalid catalog entry'}
-    $entries.Add($Matches[1],@{Length=[long]$Matches[2];Hash=$Matches[3]})
+    $name=if($packages){"Remote-Desktop-$Version-$($Matches[1])"}else{$Matches[1]}
+    $entries.Add($name,@{Length=[long]$Matches[2];Hash=$Matches[3]})
 }
 foreach($entry in $Path){
     $file=Get-Item -LiteralPath $entry
