@@ -118,7 +118,7 @@ void rd_transport_cleanup(void) {
 /* Password modes authenticate both peers. Request mode uses ephemeral TLS
  * with a channel code and always requires explicit approval in the host UI. */
 static int tls_pair(rd_tls_ctx *tls, const rd_transport_config *cfg) {
-    static const char *protocols[]={RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN6,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
+    static const char *protocols[]={RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN7,RD_WIN6,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
     if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols+(tls->is_server?0:2)))return -1;
 
     static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
@@ -143,13 +143,17 @@ static int tls_pair(rd_tls_ctx *tls, const rd_transport_config *cfg) {
 int rd_login_method(const rd_connection *c) {
     return c&&c->tls?c->tls->keys.method:-1;
 }
+int rd_resume_peer(const rd_connection *c){
+    const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
+    return p&&!strcmp(p,RD_WIN7);
+}
 int rd_windows_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&!strcmp(p,RD_WIN6);
+    return p&&(!strcmp(p,RD_WIN7)||!strcmp(p,RD_WIN6));
 }
 int rd_fast_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_WIN6)||!strcmp(p,RD_PORT6)||!strcmp(p,RD_MOBILE6));
+    return p&&(!strcmp(p,RD_WIN7)||!strcmp(p,RD_WIN6)||!strcmp(p,RD_PORT6)||!strcmp(p,RD_MOBILE6));
 }
 int rd_can_switch(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;

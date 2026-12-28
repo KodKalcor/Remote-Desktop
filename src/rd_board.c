@@ -42,6 +42,7 @@ void rd_board_create(HWND window) {
         rd_textfont(list,15,400);
         column(list,0,L"Имя");column(list,1,L"Размер");column(list,2,id==BOARD_LEFT?L"Изменён":L"Состояние");
     }
+    rd_button(window,BOARD_SEND_FOLDER,L"Папка в ZIP",RD_SECONDARY,0xe8b7);
     rd_button(window,BOARD_FOLDER,L"Выбрать папку",RD_SECONDARY,0xe8b7);
     rd_button(window,BOARD_ACCEPT,L"Скачать",RD_PRIMARY,0xe896);
     rd_button(window,BOARD_DECLINE,L"Отклонить",RD_QUIET,0xe711);
@@ -52,14 +53,16 @@ static void pending(HWND owner) {
     EnableWindow(GetDlgItem(owner,BOARD_ACCEPT),!!board.bytes);
     EnableWindow(GetDlgItem(owner,BOARD_DECLINE),!!board.bytes);
     EnableWindow(GetDlgItem(owner,RD_UI_BTN_OFFER),!board.bytes);
+    EnableWindow(GetDlgItem(owner,BOARD_SEND_FOLDER),!board.bytes);
 }
 void rd_board_layout(HWND owner,int active,int only,int w,int h) {
     board.shown=active;
-    for(int i=BOARD_LEFT;i<=BOARD_REFRESH;i++)
+    for(int i=BOARD_LEFT;i<=BOARD_SEND_FOLDER;i++)
         ShowWindow(GetDlgItem(owner,i),active&&(i!=BOARD_BACK||!only)?SW_SHOWNA:SW_HIDE);
     ShowWindow(GetDlgItem(owner,RD_UI_BTN_OFFER),active?SW_SHOWNA:SW_HIDE);
     if(!active)return;
     int half=w/2;
+    rd_place(owner,BOARD_SEND_FOLDER,half-164,82,148,34);
     rd_place(owner,BOARD_FOLDER,14,124,159,34);
     rd_place(owner,BOARD_REFRESH,177,124,36,34);
     rd_place(owner,RD_UI_BTN_OFFER,half-199,124,183,34);
@@ -81,10 +84,10 @@ void rd_board_paint(rd_paint *p,const wchar_t *peer) {
     rd_box(p,0,76,p->w,92,0,SIDE,SIDE);
     rd_box(p,half,76,1,p->h-108,0,LINE,LINE);
     rd_glyph(p,19,91,20,0xe770,BRAND);
-    rd_label(p,53,80,half-65,39,L"Этот компьютер",17,600,INK,0);
+    rd_label(p,53,80,half-222,39,L"Этот компьютер",17,600,INK,0);
     rd_glyph(p,half+19,91,20,0xe7f4,BRAND);
     rd_label(p,half+53,80,half-65,39,peer,17,600,INK,0);
-    rd_label(p,16,165,half-26,33,*board.folder?board.folder:L"Выберите папку или отправьте отдельный файл.",14,400,MUTED,0);
+    rd_label(p,16,165,half-26,33,*board.folder?board.folder:L"Перетащите сюда файл или папку для отправки.",14,400,MUTED,0);
     rd_label(p,half+16,165,half-26,33,L"Файлы, предложенные владельцем в этом сеансе",14,400,MUTED,0);
 }
 void rd_board_reset(HWND owner) {
@@ -134,7 +137,7 @@ static void row_state(HWND owner,const wchar_t *s) {
 int rd_board_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_type type,const void *data,uint32_t n,rd_report report) {
     if(board.bytes&&(type==RD_MSG_FILE_TRANSFER||type==RD_MSG_PRINT_JOB))
         return rd_connection_send(peer,RD_MSG_FILE_STATE,(const uint8_t[]){0},1);
-    if(type==RD_MSG_FILE_TRANSFER&&board.shown&&!t->file){
+    if(type==RD_MSG_FILE_TRANSFER&&board.shown&&!t->file&&!t->folder){
         wchar_t name[MAX_PATH];
         uint64_t size;
         if(rd_file_metadata(data,n,name,&size))goto decline;
@@ -156,7 +159,7 @@ decline:
     int receiving=t->receiving&&board.history;
     int rc=rd_file_message(t,owner,peer,type,data,n,report);
     if(receiving&&!t->file){
-        row_state(owner,type==RD_MSG_FILE_DATA&&!rc?L"Завершено":L"Остановлено");
+        row_state(owner,!rc&&(type==RD_MSG_FILE_DATA||(type==RD_MSG_FILE_STATE&&n==33&&*(const uint8_t*)data==6))?L"Завершено":L"Остановлено");
         board.history=0;pending(owner);
     }
     return rc;
@@ -177,6 +180,7 @@ void rd_board_action(int id,rd_transfer *t,HWND owner,rd_connection *peer,rd_rep
         SecureZeroMemory(board.offer,sizeof(board.offer));pending(owner);return;
     }
     if(board.bytes){report(L"Сначала примите или отклоните предложенный файл.");return;}
+    if(id==BOARD_SEND_FOLDER){rd_folder_offer(t,owner,report,NULL);return;}
     HWND list=GetDlgItem(owner,BOARD_LEFT);
     int index=board.shown?ListView_GetNextItem(list,-1,LVNI_SELECTED):-1;
     if(index<0){rd_file_offer(t,owner,peer,report);return;}

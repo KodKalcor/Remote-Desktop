@@ -27,6 +27,7 @@ struct rd_ui {
     uint64_t fps_last_time;
     double current_fps;
     double current_bitrate;
+    uint64_t media_bytes;
     int current_latency;
     int mouse_mode;  /* 0 = relative, 1 = absolute */
     unsigned access;
@@ -50,5 +51,23 @@ int rd_home_command(rd_ui *ui,int id,int event);
 void rd_home_paint(rd_ui *ui,rd_paint *p);
 void rd_home_prefill(rd_ui *ui,const char *address,uint16_t port);
 void rd_home_refresh(rd_ui *ui);
-void ui_save_connections(rd_ui *ui);
+enum rd_edit_contact { RD_CONTACT_ADD, RD_CONTACT_REMOVE, RD_CONTACT_NAME, RD_CONTACT_FAVORITE };
+int rd_contact_change(rd_ui *ui,const rd_connection_info *info,enum rd_edit_contact change);
+enum { RD_TAB_ATTACH=WM_APP+200,RD_TAB_DETACH,RD_TAB_SWITCH,RD_TAB_FOCUS,RD_TAB_REFRESH,RD_TAB_BOOK,RD_TAB_FULLSCREEN };
+HWND rd_tabs_parent(void);
+void rd_tabs_init(rd_ui *u);
+void rd_tabs_attach(HWND frame,HWND child);
+void rd_tabs_destroy(HWND w);
+void rd_tabs_detach(HWND frame,HWND child);
+void rd_tabs_changed(rd_ui *u);
+void rd_tabs_layout(rd_ui *u,int width,int home);
+void rd_tabs_paint(rd_ui *u,rd_paint *p,int home);
+void rd_tabs_new(rd_ui *u);
+int rd_tabs_busy(HWND frame);
+int rd_tabs_online(HWND w,const char *id);
+int rd_tabs_close_current(HWND w);
+void rd_tabs_activate(HWND frame,HWND target);
+void rd_tabs_resize(HWND frame);
+int rd_tabs_click(rd_ui *u,int x,int y,int width,int home);
+void rd_tabs_reload(HWND w);
 #endif

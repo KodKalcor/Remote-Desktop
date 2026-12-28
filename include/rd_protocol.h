@@ -10,6 +10,7 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+#define RD_WIN7 "rd7-win"
 #define RD_WIN6 "rd6-win"
 #define RD_MOBILE6 "rd6-phone"
 #define RD_PORT6 "rd6-portable"

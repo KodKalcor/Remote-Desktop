@@ -11,11 +11,11 @@
 **Remote Desktop** позволяет показать экран через интернет, передать управление мышью и клавиатурой, обменяться файлами и сообщениями. Введите ID и запросите доступ у владельца или войдите по паролю.
 
 <p align="center">
-  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64-user.msi"><b>Установить для Windows x64 · 0.6.0</b></a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64.msi">MSI со службой</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64.zip">Windows ZIP</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-android-arm64.apk">Android APK</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.6.0">Linux, macOS и iOS</a>
+  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64-user.msi"><b>Установить для Windows x64 · 0.7.0</b></a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64.msi">MSI со службой</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64.zip">Windows ZIP</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-android-arm64.apk">Android APK</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.7.0">Linux, macOS и iOS</a>
 </p>
 
 <p align="center"><img src="res/windows-home.png" alt="Главное окно Remote Desktop в Windows" width="900"></p>
@@ -28,7 +28,17 @@
 | Android ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ экрана, по отдельному разрешению касания и жесты в выбранных приложениях |
 | iOS ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ через ReplayKit. Для всего экрана нужны подписанное расширение и App Groups. Управление iPhone извне не поддерживается |
 
-Версия 0.6.0 предназначена для тестирования. Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
+Версия 0.7.0 предназначена для тестирования. Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
+
+## Вкладки и файлы
+
+В Windows нажмите **Новая вкладка** или **+**. В одном окне можно открыть до пяти вкладок. Зелёная точка на карточке означает открытый сеанс в одной из вкладок. В остальных случаях видны дата и время последнего подключения, если оно было.
+
+В меню сеанса выберите **Сохранить миниатюру для карточки**. Снимок хранится в профиле Windows и защищён DPAPI. Удалить его можно через **⋯** на карточке.
+
+Для отправки перетащите файл или папку в окно подключённого компьютера. Получателю нужно разрешение **Файлы и текст**. Папка передаётся как обычный ZIP размером меньше 4 ГБ, до 4096 элементов. Получатель выбирает место сохранения и сам открывает архив.
+
+Чтобы продолжить оборванную передачу между двумя клиентами Windows, отправьте тот же файл и выберите прежнее имя при сохранении. Программа предложит сверить данные в `.rdpart` и догрузить остаток. При несовпадении выберите другое имя. Ненужный частичный файл можно удалить вручную.
 
 ## Обновления
 

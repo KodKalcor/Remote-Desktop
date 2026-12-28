@@ -12,6 +12,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
@@ -26,7 +27,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND,UINT,WPARAM,LPARAM);
 static void ui_layout(rd_ui *ui);
 static void ui_paint_video(HWND hwnd, rd_ui *ui);
 static void ui_convert_frame(rd_ui *ui);
-static void ui_load_connections(rd_ui *ui);
+static int ui_load_connections(rd_ui *ui);
 static int ui_connections_path(wchar_t *path,size_t cap);
 static void fullscreen(rd_ui *ui);
 
@@ -130,9 +131,7 @@ static void paint_window(rd_ui *u) {
         rd_box(&p,0,0,p.w,38,0,SIDE,SIDE);
         rd_logo(&p,10,6);
         rd_label(&p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
-        rd_box(&p,187,4,202,34,5,PAPER,LINE);
-        rd_glyph(&p,201,13,16,0xe7f4,BRAND);
-        rd_label(&p,228,4,155,33,u->target,14,500,INK,0);
+        rd_tabs_paint(u,&p,0);
         rd_box(&p,12,48,18,18,9,on?GREEN:MUTED,on?GREEN:MUTED);
         rd_glyph(&p,15,51,12,0xe73e,RGB(255,255,255));
         rd_glyph(&p,42,49,16,0xe72e,on?GREEN:MUTED);
@@ -166,15 +165,15 @@ static void paint_window(rd_ui *u) {
         rd_box(&p,0,p.h-32,p.w,1,0,LINE,LINE);
         COLORREF dot=home||on?GREEN:RGB(246,152,42);
         rd_box(&p,18,p.h-20,8,8,4,dot,dot);
-        rd_label(&p,36,p.h-32,p.w-(on?330:190),32,u->notice,13,400,INK,0);
+        rd_label(&p,36,p.h-32,p.w-(on?475:190),32,u->notice,13,400,INK,0);
         wchar_t stats[128];
         if(on && !u->files_only) {
             unsigned codec=(unsigned)(UINT_PTR)GetPropW(u->hwnd,L"RD.Format");
-            swprintf(stats,128,L"%d × %d    %.0f FPS    %d мс    %ls    %ls",
-                     u->frame_width,u->frame_height,u->current_fps,u->current_latency,
+            swprintf(stats,128,L"%d × %d    %.0f FPS    %d мс    %.1f Мбит/с    %ls    %ls",
+                     u->frame_width,u->frame_height,u->current_fps,u->current_latency,u->current_bitrate,
                      codec==RD_FRAME_FLAG_HEVC?L"H.265":codec==RD_FRAME_FLAG_AVC?L"H.264":L"JPEG",
                      GetPropW(u->hwnd,L"RD.Direct")?L"P2P":L"TLS");
-            rd_label(&p,p.w-342,p.h-32,322,32,stats,13,400,MUTED,DT_RIGHT);
+            rd_label(&p,p.w-443,p.h-32,423,32,stats,13,400,MUTED,DT_RIGHT);
         } else {
             rd_glyph(&p,p.w-141,p.h-23,14,0xe72e,MUTED);
             rd_label(&p,p.w-120,p.h-32,117,32,L"Шифрование TLS",13,400,MUTED,0);
@@ -205,11 +204,14 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     int width=min(work.right-work.left,MulDiv(ui->config.width,GetDpiForSystem(),96));
     int height=min(work.bottom-work.top,MulDiv(ui->config.height,GetDpiForSystem(),96));
-    HWND w=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,UI_CLASS_NAME,L"Remote Desktop",
-        WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,(work.left+work.right-width)/2,(work.top+work.bottom-height)/2,
-        width,height,NULL,NULL,ui->hinstance,ui);
+    HWND parent=rd_tabs_parent();
+    HWND w=CreateWindowExW((parent?0:WS_EX_APPWINDOW)|WS_EX_CONTROLPARENT,UI_CLASS_NAME,L"Remote Desktop",
+        (parent?WS_CHILD|WS_CLIPSIBLINGS:WS_OVERLAPPEDWINDOW)|WS_CLIPCHILDREN,
+        parent?0:(work.left+work.right-width)/2,parent?0:(work.top+work.bottom-height)/2,
+        width,height,parent,NULL,ui->hinstance,ui);
     if(!w) {rd_ui_destroy(ui);return NULL;}
     rd_brand_window(w);
+    DragAcceptFiles(w,TRUE);
     ui_load_connections(ui);
     rd_home_init(ui);
     if(!ui->share){rd_ui_destroy(ui);return NULL;}
@@ -251,7 +253,8 @@ int rd_ui_run(rd_ui *ui) {
     if (!ui) return -1;
     ui->running = 1;
 
-    if(!GetPropW(ui->hwnd,L"RD.TrayStart"))ShowWindow(ui->hwnd, SW_SHOW);
+    rd_tabs_init(ui);
+    if(!rd_tabs_parent()&&!GetPropW(ui->hwnd,L"RD.TrayStart"))ShowWindow(ui->hwnd, SW_SHOW);
     UpdateWindow(ui->hwnd);
     SetFocus(GetDlgItem(ui->hwnd,H_ADDRESS));
     SetTimer(ui->hwnd, 1, 20, NULL);
@@ -305,7 +308,14 @@ void rd_ui_status(rd_ui *u,const wchar_t *message) {
     if(message!=u->notice)swprintf(u->notice,ARRAYSIZE(u->notice),L"%ls",message?message:L"");
     invalidate_footer(u);
 }
-void rd_ui_ping(rd_ui *u,unsigned latency) { u->current_latency=(int)latency;invalidate_footer(u); }
+void rd_ui_video_bytes(rd_ui *u,uint32_t bytes){u->media_bytes+=bytes;}
+void rd_ui_ping(rd_ui *u,unsigned latency) {
+    u->current_latency=(int)latency;
+    if(GetTickCount64()-u->fps_last_time>1500&&!u->fps_counter){
+        u->current_fps=0;u->current_bitrate=0;u->fps_last_time=GetTickCount64();
+    }
+    invalidate_footer(u);
+}
 void rd_ui_recording(rd_ui *u,int active) {
     u->recording=active;
     HWND b=GetDlgItem(u->hwnd,RD_UI_BTN_RECORD);
@@ -321,6 +331,7 @@ void rd_ui_set_access(rd_ui *u,unsigned mode) {
 void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(!u)return;
     u->state=state;
+    rd_tabs_changed(u);
     rd_share_suspend(!idle(u));
     if(state!=RD_UI_STATE_CONNECTED) {
         if(u->config.fullscreen)fullscreen(u);
@@ -329,7 +340,7 @@ void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
         if(u->frame_bitmap)DeleteObject(u->frame_bitmap);
         u->frame_bitmap=NULL;
         u->frame_width=u->frame_height=u->fps_counter=u->current_latency=0;
-        u->current_fps=0;u->fps_last_time=GetTickCount64();
+        u->current_fps=u->current_bitrate=0;u->media_bytes=0;u->fps_last_time=GetTickCount64();
         u->mode=0;
         rd_style(GetDlgItem(u->hwnd,RD_UI_BTN_ZOOM),RD_PLAIN,0xe8a3,PAPER);
         InvalidateRect(u->hwnd_video,NULL,FALSE);
@@ -347,6 +358,7 @@ void rd_ui_connect_prompt(rd_ui *u,const char *host,uint16_t port) {
 }
 static void fullscreen(rd_ui *u) {
     HWND w=u->hwnd;
+    if(rd_tabs_parent()){PostMessageW(rd_tabs_parent(),RD_TAB_FULLSCREEN,(WPARAM)w,0);return;}
     u->config.fullscreen=!u->config.fullscreen;
     if (u->config.fullscreen) {
         u->saved_window.length=sizeof(WINDOWPLACEMENT);
@@ -380,6 +392,19 @@ static void scrollbars(rd_ui *u) {
             .nPage=(UINT)max(1,dir?rc.bottom:rc.right)};
         SetScrollInfo(v,dir,&info,TRUE);
     }
+}
+static void card_preview(rd_ui *u){
+    UINT_PTR peer=(UINT_PTR)GetPropW(u->hwnd,L"RD.TabPeer");
+    if(!peer||u->state!=RD_UI_STATE_CONNECTED||!u->frame_bitmap)return;
+    char id[16];
+    snprintf(id,sizeof(id),"%09u",(unsigned)peer-1);
+    for(int i=0;i<u->connection_count;i++)if(!strcmp(u->connections[i].id,id)){
+        int ok=rd_preview_save(id,u->frame_bitmap);
+        rd_ui_status(u,ok?L"Миниатюра сохранена на этом компьютере":L"Не удалось сохранить миниатюру");
+        if(ok)rd_tabs_reload(u->hwnd);
+        return;
+    }
+    rd_ui_status(u,L"Сначала добавьте этот ID в адресную книгу.");
 }
 static void snapshot(rd_ui *u) {
     if(!u->frame_bitmap)return;
@@ -434,6 +459,8 @@ void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) 
     ui->fps_counter++;
     if (now - ui->fps_last_time >= 1000) {
         ui->current_fps = ui->fps_counter * 1000.0 / (now - ui->fps_last_time);
+        ui->current_bitrate=ui->media_bytes*0.008/(now-ui->fps_last_time);
+        ui->media_bytes=0;
         ui->fps_counter = 0;
         ui->fps_last_time = now;
 
@@ -450,40 +477,13 @@ int rd_ui_show_settings_dialog(rd_ui *ui, rd_ui_config *config) {
 
 /* Add connection to list */
 int rd_ui_add_connection(rd_ui *ui, const rd_connection_info *info) {
-    if (!ui || !info) return -1;
-
-    if (ui->connection_count >= ui->connection_capacity) {
-        int new_cap = ui->connection_capacity ? ui->connection_capacity * 2 : 16;
-        rd_connection_info *new_list = realloc(ui->connections, new_cap * sizeof(rd_connection_info));
-        if (!new_list) return -1;
-        ui->connections = new_list;
-        ui->connection_capacity = new_cap;
-    }
-
-    memmove(ui->connections+1,ui->connections,ui->connection_count*sizeof(*info));
-    ui->connections[0]=*info;
-    SecureZeroMemory(ui->connections[0].code,sizeof(ui->connections[0].code));
-    ui->connection_count++;
-    rd_home_refresh(ui);
-    ui_save_connections(ui);
-    return 0;
+    return rd_contact_change(ui,info,RD_CONTACT_ADD);
 }
-
-/* Remove connection from list */
-int rd_ui_remove_connection(rd_ui *ui, const char *id) {
-    if (!ui || !id) return -1;
-
-    for (int i = 0; i < ui->connection_count; i++) {
-        if (strcmp(ui->connections[i].id, id) == 0) {
-            memmove(&ui->connections[i], &ui->connections[i + 1],
-                    (ui->connection_count - i - 1) * sizeof(rd_connection_info));
-            ui->connection_count--;
-            rd_home_refresh(ui);
-            ui_save_connections(ui);
-            return 0;
-        }
-    }
-    return -1;
+int rd_ui_remove_connection(rd_ui *ui,const char *id){
+    if(!id||strlen(id)>=64)return -1;
+    rd_connection_info entry={0};
+    strcpy(entry.id,id);
+    return rd_contact_change(ui,&entry,RD_CONTACT_REMOVE);
 }
 
 /* Get connection list */
@@ -585,20 +585,56 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return 0;
     }
     if(!u) return DefWindowProcW(w,m,a,b);
+    if(m==WM_CLOSE&&rd_tabs_close_current(w))return 0;
     if(rd_background_events(w,m,a,b,u->sharing,idle(u)))return 0;
     switch(m) {
+    case WM_LBUTTONDOWN:{
+        RECT area;GetClientRect(w,&area);
+        if(!u->busy&&rd_tabs_click(u,rd_units(w,GET_X_LPARAM(b)),rd_units(w,GET_Y_LPARAM(b)),rd_units(w,area.right),idle(u)))return 0;
+        break;
+    }
+    case RD_TAB_ATTACH:rd_tabs_attach(w,(HWND)a);return 0;
+    case RD_TAB_DETACH:rd_tabs_detach(w,(HWND)a);return 0;
+    case RD_TAB_SWITCH:rd_tabs_activate(w,(HWND)a);return 0;
+    case RD_TAB_REFRESH:ui_layout(u);return 0;
+    case RD_TAB_FOCUS:
+        SetFocus(idle(u)?GetDlgItem(w,H_ADDRESS):u->hwnd_video);
+        return 0;
+    case RD_TAB_FULLSCREEN:
+        if(!rd_tabs_parent()&&GetParent((HWND)a)==w&&GetPropW((HWND)a,L"RD.TabRank"))fullscreen(u);
+        return 0;
+    case RD_TAB_BOOK:
+        if(u->busy){SetTimer(w,211,400,NULL);return 0;}
+        ui_load_connections(u);if(idle(u))rd_home_refresh(u);return 0;
+    case WM_DROPFILES: {
+        HDROP drop=(HDROP)a;
+        wchar_t path[MAX_PATH]={0};
+        unsigned n=DragQueryFileW(drop,0xffffffff,NULL,0);
+        if(n==1&&DragQueryFileW(drop,0,NULL,0)<MAX_PATH)DragQueryFileW(drop,0,path,MAX_PATH);
+        DragFinish(drop);
+        if(u->busy)return 0;
+        if(!*path){rd_ui_status(u,L"Перетащите один файл или одну папку с коротким путём.");return 0;}
+        u->busy=1;
+        if(u->sharing)rd_share_drop(path);
+        else if(u->state==RD_UI_STATE_CONNECTED&&(u->access&RD_ACCESS_EXCHANGE)&&u->callbacks.on_drop)
+            u->callbacks.on_drop(path,u->callbacks.user_data);
+        else rd_ui_status(u,L"Для отправки нужен сеанс с разрешением «Файлы и текст».");
+        u->busy=0;
+        return 0;
+    }
     case WM_CLOSE:
         if(rd_share_stop())return 0;
         break;
     case WM_DESTROY:
-        KillTimer(w,1);u->running=0;PostQuitMessage(0);return 0;
+        rd_tabs_destroy(w);KillTimer(w,1);u->running=0;PostQuitMessage(0);return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:paint_window(u);return 0;
     case RD_UI_LATENCY:return u->current_latency;
     case RD_UI_FRAME_WIDTH:return u->frame_bitmap?u->frame_width:0;
     case RD_SOCKET_EVENT:
     case WM_TIMER:
-        if(m==WM_TIMER&&a==RD_UPDATE_TIMER&&!u->busy){
+        if(m==WM_TIMER&&a==211){KillTimer(w,211);PostMessageW(w,RD_TAB_BOOK,0,0);return 0;}
+        if(m==WM_TIMER&&a==RD_UPDATE_TIMER&&!u->busy&&!rd_tabs_busy(w)){
             u->busy=1;rd_updates_tick(w,idle(u)&&!u->sharing&&!rd_share_has_peer());u->busy=0;
             return 0;
         }
@@ -612,12 +648,13 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     case RD_SHARING:
         if(u->sharing!=(int)a) {
             u->sharing=(int)a;
+            rd_tabs_changed(u);
             ui_layout(u);
-            rd_ui_status(u,a?L"Входящее подключение · для исходящего откройте новое окно":L"Готов к подключению");
+            rd_ui_status(u,a?L"Входящее подключение · для исходящего откройте новую вкладку":L"Готов к подключению");
         }
         return 0;
     case RD_UI_FRAME_READY:return u->state==RD_UI_STATE_CONNECTED&&u->frame_bitmap!=NULL;
-    case WM_SIZE:if(a!=SIZE_MINIMIZED)ui_layout(u);return 0;
+    case WM_SIZE:if(a!=SIZE_MINIMIZED){ui_layout(u);rd_tabs_resize(w);}return 0;
     case WM_DPICHANGED: {
         RECT *r=(RECT*)b;
         SetWindowPos(w,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
@@ -707,6 +744,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             if(u->state!=RD_UI_STATE_CONNECTED || u->files_only)break;
             HMENU menu=CreatePopupMenu();
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_SNAPSHOT,L"Сохранить снимок экрана…");
+            AppendMenuW(menu,MF_STRING,RD_UI_PREVIEW,L"Сохранить миниатюру для карточки");
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_RECORD,u->recording?L"Завершить запись":L"Записать видео…");
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_DISPLAY,L"Выбрать монитор…");
             if(GetPropW(w,L"RD.VideoChoice")){
@@ -723,11 +761,12 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             if(command) PostMessageW(w,WM_COMMAND,command,0);
             break;
         }
+        case RD_UI_PREVIEW:card_preview(u);break;
         case RD_UI_BTN_SNAPSHOT:u->busy=1;snapshot(u);u->busy=0;break;
         case RD_UI_CODEC_BASE:case RD_UI_CODEC_BASE+1:case RD_UI_CODEC_BASE+2:case RD_UI_CODEC_BASE+3:
         case RD_UI_BTN_RECORD:case RD_UI_BTN_DISPLAY:
         case RD_UI_BTN_OFFER:case RD_UI_BTN_CLIPBOARD:
-        case BOARD_FOLDER:case BOARD_ACCEPT:case BOARD_DECLINE:case BOARD_REFRESH:
+        case BOARD_FOLDER:case BOARD_ACCEPT:case BOARD_DECLINE:case BOARD_REFRESH:case BOARD_SEND_FOLDER:
         case RD_UI_BTN_CHAT:case RD_UI_BTN_AI:
             if(!u->busy&&u->callbacks.on_action){
                 u->busy=1;
@@ -1101,13 +1140,12 @@ static int ui_connections_path(wchar_t *path, size_t path_cch) {
 }
 
 /* Load saved connections from storage */
-static void ui_load_connections(rd_ui *ui) {
+static int ui_load_connections(rd_ui *ui) {
     wchar_t path[MAX_PATH];
-    if (!ui || ui_connections_path(path, sizeof(path) / sizeof(path[0])) != 0) return;
-
-    FILE *f = _wfopen(path, L"rb");
-    if (!f) return;
-
+    if(!ui||ui_connections_path(path,MAX_PATH)!=0)return -1;
+    FILE *f=_wfopen(path,L"rb");
+    if(!f)return errno==ENOENT?0:-1;
+    ui->connection_count=0;
     char line[1024];
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
@@ -1145,30 +1183,87 @@ static void ui_load_connections(rd_ui *ui) {
         if (ui->connection_count >= ui->connection_capacity) {
             int new_cap = ui->connection_capacity ? ui->connection_capacity * 2 : 16;
             rd_connection_info *new_list = realloc(ui->connections, new_cap * sizeof(rd_connection_info));
-            if (!new_list) break;
+            if (!new_list){fclose(f);return -1;}
             ui->connections = new_list;
             ui->connection_capacity = new_cap;
         }
         ui->connections[ui->connection_count++] = info;
     }
+    int ok=!ferror(f);
     fclose(f);
+    return ok?0:-1;
 }
 
-/* Save connections to storage */
-void ui_save_connections(rd_ui *ui) {
-    if (!ui) return;
-    wchar_t path[MAX_PATH];
-    if (ui_connections_path(path, sizeof(path) / sizeof(path[0])) != 0) return;
-
-    FILE *f = _wfopen(path, L"wb");
-    if (!f) return;
-
-    for (int i = 0; i < ui->connection_count; i++) {
-        const rd_connection_info *c = &ui->connections[i];
-        fprintf(f, "%s\t%s\t%s\t%u\t%d\t%d\t%d\t%llu\t%d\n",
-                c->id, c->name, c->host, (unsigned)c->port,
-                (int)c->auth_method, c->auto_connect ? 1 : 0,
-                c->remember ? 1 : 0, (unsigned long long)c->last_connected,c->favorite);
+/* Atomic files keep readers on the previous snapshot until commit. Every
+ * writer re-reads the latest copy while holding the same per-session mutex. */
+static int write_book(rd_ui *ui){
+    wchar_t path[MAX_PATH],temp[MAX_PATH];
+    if(ui_connections_path(path,MAX_PATH)||wcslen(path)>MAX_PATH-14)return -1;
+    swprintf(temp,MAX_PATH,L"%ls.%08lx",path,GetCurrentProcessId());
+    HANDLE h=CreateFileW(temp,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(h==INVALID_HANDLE_VALUE)return -1;
+    int ok=1;
+    for(int i=0;i<ui->connection_count&&ok;i++){
+        const rd_connection_info *c=ui->connections+i;
+        char line[1024];DWORD written=0;
+        int n=snprintf(line,sizeof(line),"%s\t%s\t%s\t%u\t%d\t%d\t%d\t%llu\t%d\n",
+            c->id,c->name,c->host,(unsigned)c->port,(int)c->auth_method,!!c->auto_connect,
+            !!c->remember,(unsigned long long)c->last_connected,!!c->favorite);
+        ok=n>0&&n<(int)sizeof(line)&&WriteFile(h,line,n,&written,NULL)&&written==(DWORD)n;
     }
-    fclose(f);
+    ok=ok&&FlushFileBuffers(h);
+    CloseHandle(h);
+    if(ok){
+        for(int i=0;i<5;i++){
+            if(MoveFileExW(temp,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return 0;
+            if(GetLastError()!=ERROR_SHARING_VIOLATION)break;
+            Sleep(15);
+        }
+    }
+    DeleteFileW(temp);
+    return -1;
+}
+int rd_contact_change(rd_ui *ui,const rd_connection_info *info,enum rd_edit_contact change){
+    if(!ui||!info||!*info->id||strpbrk(info->id,"\r\n\t")||strpbrk(info->name,"\r\n\t")||
+       strpbrk(info->host,"\r\n\t"))return -1;
+    rd_connection_info item=*info;
+    SecureZeroMemory(item.code,sizeof(item.code));
+    HANDLE mutex=CreateMutexW(NULL,FALSE,L"Local\\KodKalcor.RemoteDesktop.Book");
+    if(!mutex)return -1;
+    DWORD lock=WaitForSingleObject(mutex,2500);
+    if(lock!=WAIT_OBJECT_0&&lock!=WAIT_ABANDONED){CloseHandle(mutex);return -1;}
+    rd_ui disk={0};
+    int ok=0;
+    if(ui_load_connections(&disk))goto end;
+    int n=disk.connection_count,i=0;
+    while(i<n&&strcmp(item.id,disk.connections[i].id))i++;
+    if(change==RD_CONTACT_ADD){
+        if(i<n){
+            if(!item.last_connected)goto end;
+            rd_connection_info existing=disk.connections[i];
+            existing.last_connected=max(existing.last_connected,item.last_connected);
+            item=existing;
+        }else{
+            rd_connection_info *array=realloc(disk.connections,(n+1)*sizeof(item));
+            if(!array)goto end;
+            disk.connections=array;disk.connection_capacity=disk.connection_count=n+1;
+        }
+        memmove(disk.connections+1,disk.connections,i*sizeof(item));disk.connections[0]=item;
+    }else if(i==n)goto end;
+    else if(change==RD_CONTACT_NAME)strcpy(disk.connections[i].name,item.name);
+    else if(change==RD_CONTACT_FAVORITE)disk.connections[i].favorite=item.favorite;
+    else if(change==RD_CONTACT_REMOVE){
+        memmove(disk.connections+i,disk.connections+i+1,(n-i-1)*sizeof(item));
+        disk.connection_count--;
+    }else goto end;
+    if(write_book(&disk))goto end;
+    free(ui->connections);ui->connections=disk.connections;disk.connections=NULL;
+    ui->connection_count=disk.connection_count;ui->connection_capacity=disk.connection_capacity;
+    ok=1;
+end:
+    free(disk.connections);
+    ReleaseMutex(mutex);CloseHandle(mutex);
+    if(ok){rd_home_refresh(ui);rd_tabs_reload(ui->hwnd);}
+    else ui_load_connections(ui);
+    return ok?0:-1;
 }

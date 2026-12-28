@@ -71,6 +71,7 @@ add_library(rd_core
     src/rd_identity.c
     src/rd_exchange.c
     src/rd_file.c
+    src/rd_folder.c
     src/rd_board.c
     src/rd_audio.c
     src/rd_record.c
@@ -88,6 +89,8 @@ add_library(rd_core
     src/rd_encode.c
     src/rd_ui.c
     src/rd_home.c
+    src/rd_tabs.c
+    src/rd_preview.c
     src/rd_design.c
     src/rd_share.c
     src/rd_ai_tools.c
@@ -114,7 +117,7 @@ foreach(address IN LISTS relay_addresses)
     endif()
 endforeach()
 target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
-set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
+set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_tabs.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)
@@ -198,6 +201,9 @@ if (BUILD_TESTING)
     set_tests_properties(direct_video PROPERTIES TIMEOUT 25)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        rd_desktop_app(rd_transfer_tests tests/test_transfer.c)
+        add_test(NAME transfer_resume COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_transfer.py" "$<TARGET_FILE:rd_transfer_tests>")
         rd_desktop_app(rd_install_tests tests/test_install.c)
         add_test(NAME portable_upgrade COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_install.py" "$<TARGET_FILE:rd_install_tests>")
@@ -221,9 +227,8 @@ if (BUILD_TESTING)
         add_test(NAME background_lifecycle COMMAND rd_background_tests)
         rd_desktop_app(rd-test-host src/host_main.c)
         target_sources(rd-test-host PRIVATE tests/test_surface.c)
-        add_executable(rd_windows_tests tests/test_windows.c)
+        rd_desktop_app(rd_windows_tests tests/test_windows.c)
         add_dependencies(rd_windows_tests rd-test-host rd-client rd-host rd-mcp rd-relay)
-        target_link_libraries(rd_windows_tests PRIVATE rd_core)
         add_test(NAME windows_session COMMAND rd_windows_tests)
         set_tests_properties(windows_session PROPERTIES TIMEOUT 120)
     endif()

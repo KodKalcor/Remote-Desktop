@@ -4,6 +4,8 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <math.h>
+#include <time.h>
+#include <string.h>
 
 int rd_dark;
 void rd_read_palette(void) {
@@ -260,7 +262,11 @@ typedef struct {
     enum rd_variant style;
     wchar_t icon;
     int side;
-    int hover,check;
+    int hover,check,online;
+    unsigned fade;
+    void *preview;
+    uint64_t stamp,last;
+    char peer[10];
 } face;
 static void paint_button(HWND w,face *f) {
     rd_paint p;
@@ -279,10 +285,25 @@ static void paint_button(HWND w,face *f) {
         int j=(GetDlgCtrlID(w)-3100)%3;
         COLORREF fill=j==0?RGB(16,91,174):j==1?RGB(18,112,119):RGB(89,79,167);
         COLORREF glow=j==0?RGB(49,135,222):j==1?RGB(32,152,145):RGB(122,111,203);
-        rd_box(&p,0,0,p.w,p.h,7,hot?glow:fill,hot?BRAND:fill);
+        rd_box(&p,0,0,p.w,p.h,7,blend(fill,glow,f->fade),hot?BRAND:fill);
         rd_box(&p,p.w-114,8,102,70,25,glow,glow);
         rd_glyph(&p,p.w-86,20,45,0xe7f4,RGB(212,235,255));
-        rd_glyph(&p,14,14,16,f->icon,RGB(255,255,255));
+        if(f->preview)rd_preview_paint(&p,f->preview);
+        if(f->preview)rd_box(&p,9,9,27,27,7,RGB(18,42,73),RGB(18,42,73));
+        rd_glyph(&p,14,14,16,f->icon,f->icon==0xe735?RGB(255,213,101):RGB(255,255,255));
+        if(f->online||f->last){
+            wchar_t stamp[40]=L"Подключено";
+            if(!f->online){
+                time_t last=(time_t)f->last;
+                struct tm date={0};
+                if(localtime_s(&date,&last)||!wcsftime(stamp,40,L"%d.%m  %H:%M",&date))stamp[0]=0;
+            }
+            if(*stamp){
+                rd_box(&p,p.w-119,11,108,23,9,RGB(18,42,73),RGB(18,42,73));
+                rd_box(&p,p.w-111,19,7,7,4,f->online?RGB(59,221,157):RGB(180,202,225),RGB(18,42,73));
+                rd_label(&p,p.w-99,11,89,23,stamp,12,500,RGB(244,249,255),0);
+            }
+        }
         rd_label(&p,14,p.h-37,p.w-26,28,text,15,600,RGB(255,255,255),0);
     } else if (f->check) {
         int on=flags&BST_CHECKED, y=(p.h-17)/2;
@@ -305,6 +326,7 @@ static void paint_button(HWND w,face *f) {
         default: bg=border=hot?SOFT:base;fg=hot?BRAND:f->style==RD_QUIET?MUTED:INK;break;
         }
         if (!enabled) {fg=RGB(147,161,182);bg=border=f->style==RD_PRIMARY?LINE:base;}
+        if(enabled&&!pressed&&(f->style==RD_PLAIN||f->style==RD_QUIET))bg=border=blend(base,SOFT,f->fade);
         if(!tab)rd_box(&p,0,0,p.w,p.h,7,bg,border);
         if(selected) rd_box(&p,1,p.h-3,p.w-2,3,1,BRAND,BRAND);
         int sz=f->style==RD_PRIMARY?15:14,wt=tab||f->style==RD_PRIMARY?600:500;
@@ -332,12 +354,20 @@ static LRESULT CALLBACK face_handler(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR id
         if(!f->hover) {
             TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
             TrackMouseEvent(&t);
-            f->hover=1;InvalidateRect(w,NULL,FALSE);
+            f->hover=1;SetTimer(w,421,15,NULL);InvalidateRect(w,NULL,FALSE);
         }
         break;
-    case WM_MOUSELEAVE:f->hover=0; InvalidateRect(w,NULL,FALSE);break;
+    case WM_MOUSELEAVE:f->hover=0;SetTimer(w,421,15,NULL);InvalidateRect(w,NULL,FALSE);break;
+    case WM_TIMER:
+        if(a==421){
+            f->fade=f->hover?min(256u,f->fade+36):(f->fade>36?f->fade-36:0);
+            if(f->fade==0||f->fade==256)KillTimer(w,421);
+            InvalidateRect(w,NULL,FALSE);return 0;
+        }
+        break;
     case WM_SETCURSOR:SetCursor(LoadCursorW(NULL,MAKEINTRESOURCEW(32649)));return TRUE;
     case WM_NCDESTROY:
+        KillTimer(w,421);rd_preview_free(f->preview);
         RemoveWindowSubclass(w,face_handler,id);
         free(f);break;
     case WM_ENABLE:case BM_SETSTATE:case BM_SETCHECK:case WM_SETTEXT:
@@ -363,4 +393,19 @@ HWND rd_button(HWND w,int id,const wchar_t *title,enum rd_variant style,wchar_t 
         0,0,0,0,w,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
     rd_style(h,style,icon,PAPER);
     return h;
+}
+
+void rd_device_tile(HWND window,const char *id,int active,uint64_t last){
+    DWORD_PTR ptr=0;
+    if(!GetWindowSubclass(window,face_handler,1,&ptr)||!ptr||strlen(id)!=9)return;
+    face *f=(face *)ptr;
+    uint64_t stamp=rd_preview_stamp(id);
+    if(f->stamp!=stamp||strcmp(f->peer,id)){
+        rd_preview_free(f->preview);
+        f->preview=stamp?rd_preview_load(id):NULL;
+        f->stamp=stamp;
+        strcpy(f->peer,id);
+    }
+    f->online=active;f->last=last;
+    InvalidateRect(window,NULL,FALSE);
 }

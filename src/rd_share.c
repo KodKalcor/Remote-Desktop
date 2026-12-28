@@ -110,6 +110,7 @@ static void arrange_embedded(int w,int h) {
     show_control(1122,paired);
     show_control(1112,paired&&file_tab&&!session.files_only);
     show_control(1113,paired&&file_tab);
+    show_control(1135,paired&&file_tab);
     show_control(1124,paired&&file_tab);
     show_control(1125,paired&&file_tab&&!session.files_only);
     if(!incoming) {
@@ -139,9 +140,11 @@ static void arrange_embedded(int w,int h) {
     rd_place(panel,1122,split+half,0,width-half,44);
     rd_style(GetDlgItem(panel,1114),!file_tab?RD_SELECTED:RD_TAB,0xe8bd,PAPER);
     rd_style(GetDlgItem(panel,1122),file_tab?RD_SELECTED:RD_TAB,0xe8a5,PAPER);
-    rd_place(panel,1113,split+24,83,145,38);
-    rd_place(panel,1112,split+176,83,134,38);
-    rd_place(panel,1125,split+316,83,138,38);
+    int gap=6,columns=session.files_only?2:4,size=(width-32-(columns-1)*gap)/columns;
+    rd_place(panel,1113,split+16,83,size,38);
+    rd_place(panel,1135,split+16+size+gap,83,size,38);
+    rd_place(panel,1112,split+16+2*(size+gap),83,size,38);
+    rd_place(panel,1125,split+16+3*(size+gap),83,size,38);
     rd_place(panel,1124,split+24,150,width-50,h-180);
     if(paired) {
         HWND chat=rd_chat_dock(panel,session.peer);
@@ -314,6 +317,7 @@ static void style_share(void) {
     rd_style(GetDlgItem(panel,1111),RD_DANGER,0,SIDE);
     rd_style(GetDlgItem(panel,1112),RD_SECONDARY,0xe77f,SIDE);
     rd_style(GetDlgItem(panel,1113),RD_SECONDARY,0xe8a5,SIDE);
+    rd_style(GetDlgItem(panel,1135),RD_SECONDARY,0xe8b7,SIDE);
     rd_style(GetDlgItem(panel,1114),RD_SECONDARY,0xe8bd,SIDE);
     int ids[]={1105,1106,1107,1117};
     for(size_t i=0;i<ARRAYSIZE(ids);i++) rd_style(GetDlgItem(panel,ids[i]),RD_PLAIN,0,SIDE);
@@ -346,6 +350,7 @@ static void controls(void) {
     enable(1111,accepting);
     enable(1112,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1113,paired && (session.access & RD_ACCESS_EXCHANGE));
+    enable(1135,paired && (session.access & RD_ACCESS_EXCHANGE));
     enable(1114,paired);
     SetDlgItemTextW(panel,1110,session.peer?L"Разрешить":L"Принимать запросы");
     rd_style(GetDlgItem(panel,1110),RD_PRIMARY,session.peer?0xe73e:0xe710,SIDE);
@@ -821,6 +826,7 @@ static void host_on_tick(void) {
         stop_session(L"Нет ответа от участника.");
         return;
     }
+    if(session.access&RD_ACCESS_EXCHANGE)rd_file_tick(&session.file,session.peer,status);
     if(session.files_only) return;
     if (rd_sound_send(session.audio,session.peer)) {
         CheckDlgButton(panel,1117,BST_UNCHECKED);
@@ -1339,6 +1345,9 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             ticking=0;
             return TRUE;
         }
+        if(id==1135&&session.peer&&session.peer->authenticated&&(session.access&RD_ACCESS_EXCHANGE)){
+            release_input();rd_folder_offer(&session.file,root(),status,NULL);return TRUE;
+        }
         if (id>=1112 && id<=1114 && session.peer && session.peer->authenticated) {
             if (id!=1114 && !(session.access & RD_ACCESS_EXCHANGE)) return TRUE;
             if (id==1112 && session.files_only) return TRUE;
@@ -1353,6 +1362,13 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 }
 
 
+void rd_share_drop(const wchar_t *path){
+    if(session.stopped||!session.peer||!session.peer->authenticated||!(session.access&RD_ACCESS_EXCHANGE)){
+        status(L"Передача файлов недоступна.");return;
+    }
+    release_input();
+    rd_file_offer_selected(&session.file,root(),session.peer,status,path);
+}
 HWND rd_share_create(HWND parent) {
     return CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(105),parent,host_proc,0);
 }

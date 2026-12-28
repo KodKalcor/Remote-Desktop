@@ -47,6 +47,8 @@ typedef struct rd_transfer {
     HANDLE file;
     uint64_t size, offset;
     int receiving,printing;
+    struct rd_resume *resume;
+    struct rd_folder *folder;
     wchar_t path[MAX_PATH], partial[MAX_PATH];
 } rd_transfer;
 
@@ -58,5 +60,9 @@ int rd_print_offer(rd_transfer *t,HWND owner,rd_connection *peer,rd_report repor
 int rd_file_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_type type,
                     const void *payload,uint32_t bytes,rd_report report);
 void rd_file_close(rd_transfer *t);
+void rd_file_tick(rd_transfer *t,rd_connection *peer,rd_report report);
+int rd_folder_offer(rd_transfer *t,HWND owner,rd_report report,const wchar_t *path);
+void rd_folder_cancel(struct rd_folder **job);
+int rd_folder_ready(struct rd_folder **job,HANDLE *file,wchar_t name[MAX_PATH]);
 
 #endif

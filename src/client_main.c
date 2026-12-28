@@ -129,16 +129,6 @@ static void settings(const rd_ui_config *config,void *ctx) {
 
 static void remember_address(void) {
     if (!address.remember) return;
-    rd_connection_info saved[64];
-    int n=rd_ui_get_connections(ui,saved,64);
-    for (int i=0;i<n;++i) {
-        if (!_stricmp(saved[i].host,address.host) && saved[i].port==address.port) {
-            saved[i].last_connected=(uint64_t)time(NULL);
-            rd_ui_remove_connection(ui,saved[i].id);
-            rd_ui_add_connection(ui,&saved[i]);
-            return;
-        }
-    }
     address.last_connected=(uint64_t)time(NULL);
     rd_ui_add_connection(ui,&address);
 }
@@ -283,6 +273,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             pixels=image.pixels;
         }
         SetPropW(rd_ui_get_window(ui),L"RD.Format",(HANDLE)(UINT_PTR)wire.flags);
+        rd_ui_video_bytes(ui,h->payload_size);
         rd_ui_update_frame(ui,&info,pixels);
         frame_width=(int)info.width;
         frame_height=(int)info.height;
@@ -441,6 +432,12 @@ static void input(const rd_input_event *e,void *ctx) {
     rd_connection_send(peer,RD_MSG_INPUT,bytes,sizeof(bytes));
 }
 
+static void drop_file(const wchar_t *path,void *ctx){
+    (void)ctx;
+    if(!dialing&&peer&&peer->authenticated&&(access&RD_ACCESS_EXCHANGE)&&
+       IsWindowEnabled(GetDlgItem(rd_ui_get_window(ui),RD_UI_BTN_OFFER)))
+        rd_file_offer_selected(&file,rd_ui_get_window(ui),peer,report,path);
+}
 static void action(int id,void *ctx) {
     (void)ctx;
     if(id==RD_UI_BTN_LOGIN&&!dialing&&peer&&!peer->authenticated&&!otp_requested&&
@@ -513,7 +510,7 @@ static void action(int id,void *ctx) {
     if (id==RD_UI_BTN_CHAT) type=RD_MSG_CHAT;
     else if (!(access & RD_ACCESS_EXCHANGE)) return;
     else if (id==RD_UI_BTN_CLIPBOARD) type=RD_MSG_CLIPBOARD;
-    else if (id==RD_UI_BTN_OFFER || (id>=BOARD_FOLDER&&id<=BOARD_REFRESH)) {
+    else if (id==RD_UI_BTN_OFFER || (id>=BOARD_FOLDER&&id<=BOARD_SEND_FOLDER)) {
         rd_board_action(id,&file,rd_ui_get_window(ui),peer,report);
         last_packet=GetTickCount64();
         return;
@@ -619,6 +616,7 @@ static void tick(void *ctx) {
         if (!rc) break;
     }
     now=GetTickCount64();
+    if(peer->authenticated&&(access&RD_ACCESS_EXCHANGE))rd_file_tick(&file,peer,report);
     if(peer->authenticated&&direct_tick()){finish("Ошибка при получении видео");return;}
     if (peer->authenticated && now-last_ping>1500) {
         last_ping=now;
@@ -634,17 +632,24 @@ int main(int argc,char **argv) {
     if(argc==5&&!strcmp(argv[1],"--finish-update"))return rd_update_worker();
     char id[10]={0};
     int outgoing=0,tray=0;
+    HWND tab=NULL;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--id") && i+1<argc) {
             if(rd_id_parse(argv[++i],id))return 2;
         } else if(!strcmp(argv[i],"--loopback"))loopback=1;
         else if(!strcmp(argv[i],"--outgoing"))outgoing=1;
+        else if(!strcmp(argv[i],"--tab")&&i+1<argc){
+            char *end=NULL;
+            tab=(HWND)(UINT_PTR)strtoull(argv[++i],&end,10);
+            if(!tab||*end)return 2;
+        }
         else if(!strcmp(argv[i],"--tray"))tray=1;
         else {
             puts("rd-client [--id ID] [--outgoing] [--loopback] [--tray]");
             return strcmp(argv[i],"--help")?2:0;
         }
     }
+    if((tab&&(!outgoing||tray))||!rd_tabs_configure(tab,loopback))return 2;
     int primary=!loopback&&!outgoing&&!*id;
     if(primary&&rd_background_existing(tray))return 0;
     if(rd_transport_init())return 1;
@@ -654,7 +659,7 @@ int main(int argc,char **argv) {
     rd_ui_config cfg;
     rd_ui_config_default(&cfg);
     rd_ui_callbacks callbacks={.on_connect=start_connect,.on_disconnect=disconnect,
-        .on_action=action,.on_input=input,.on_settings_changed=settings,.on_tick=tick};
+        .on_action=action,.on_input=input,.on_drop=drop_file,.on_settings_changed=settings,.on_tick=tick};
     ui=rd_ui_create(&cfg,&callbacks);
     if (!ui) return 1;
     rd_ui_connect_prompt(ui,id,0);
@@ -665,6 +670,7 @@ int main(int argc,char **argv) {
         WaitForSingleObject(dialing,INFINITE);
         CloseHandle(dialing);
     }
+    if(peer&&peer->authenticated)rd_connection_send(peer,RD_MSG_DISCONNECT,NULL,0);
     finish(NULL);
     rd_ui_destroy(ui);
     return rc;

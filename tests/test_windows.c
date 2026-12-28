@@ -1,6 +1,7 @@
 /* Use a private, non-interactive Win32 desktop and disposable application profiles.
  * The video tests link a synthetic surface. No user screen or input is needed. */
 #include "rd_ui.h"
+#include "../src/rd_window.h"
 #include "rd_session.h"
 #include "rd_identity.h"
 #include "rd_otp.h"
@@ -12,6 +13,43 @@ static wchar_t desktop_name[80];
 static PROCESS_INFORMATION server,client,relay,partner;
 static int live;
 static HWND panel,window;
+
+static int tab_error(int line){fprintf(stderr,"tab failed at %d, error %lu\n",line,GetLastError());return 0;}
+static int tabs_switch(void){
+    HWND tab=NULL;
+    PostMessageW(window,WM_COMMAND,H_NEW,0);
+    for(int i=0;i<140;i++){
+        tab=FindWindowExW(window,NULL,L"RemoteDesktopUI",NULL);
+        if(tab&&GetPropW(tab,L"RD.TabRank")&&IsWindowVisible(tab))break;
+        Sleep(40);
+    }
+    if(!tab||!IsWindowVisible(tab)||GetParent(tab)!=window||!GetDlgItem(tab,H_ADDRESS))return tab_error(__LINE__);
+    HWND control=GetDlgItem(tab,H_ADDRESS);
+    if(!SendMessageW(control,WM_SETTEXT,0,(LPARAM)L"123 456 789"))return 0;
+    PostMessageW(window,RD_TAB_SWITCH,(WPARAM)window,0);
+    for(int i=0;i<80&&IsWindowVisible(tab);i++)Sleep(25);
+    if(IsWindowVisible(tab))return tab_error(__LINE__);
+    PostMessageW(window,RD_TAB_SWITCH,(WPARAM)tab,0);
+    for(int i=0;i<80&&!IsWindowVisible(tab);i++)Sleep(25);
+    if(!IsWindowVisible(tab)||!GetWindowTextLengthW(tab))return tab_error(__LINE__);
+    wchar_t entry[32]={0};
+    SendMessageW(control,WM_GETTEXT,32,(LPARAM)entry);
+    if(wcscmp(entry,L"123 456 789"))return tab_error(__LINE__);
+    if(!SendDlgItemMessageW(window,H_ADDRESS,WM_SETTEXT,0,(LPARAM)L"321 654 987"))return tab_error(__LINE__);
+    PostMessageW(tab,WM_COMMAND,H_ADD,0);
+    PostMessageW(window,WM_COMMAND,H_ADD,0);
+    HWND second=GetDlgItem(tab,H_ITEM+1);
+    for(int i=0;i<120&&!IsWindowVisible(second);i++)Sleep(25);
+    if(!IsWindowVisible(second))return tab_error(__LINE__);
+    puts("Concurrent additions in two native tabs synchronized");
+    PostMessageW(tab,WM_CLOSE,0,0);
+    for(int i=0;i<100&&IsWindow(tab);i++)Sleep(30);
+    if(IsWindow(tab)||!IsWindowVisible(window))return tab_error(__LINE__);
+    SendMessageW(window,WM_COMMAND,H_RECENT,0);
+    SendDlgItemMessageW(window,H_ADDRESS,WM_SETTEXT,0,(LPARAM)L"");
+    puts("Native child tab focus, state and close passed");
+    return 1;
+}
 
 static HWND prompt_for(DWORD pid, HWND exclude) {
     for (int i=0;i<100;++i) {
@@ -342,7 +380,7 @@ static int use_package(const wchar_t *path,unsigned port) {
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
-    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key",L"access.dat"};
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key",L"access.dat",L"connection.ini"};
     wchar_t name[MAX_PATH];
     for(size_t i=0;i<ARRAYSIZE(files);i++) {
         swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
@@ -370,10 +408,17 @@ static int check_book(const wchar_t *base,const char *id,const char *password) {
     FILE *f=_wfopen(file,L"rb");
     if(!f)return 0;
     char row[1024]={0};
-    int ok=fgets(row,sizeof(row),f) && !strncmp(row,id,9) && row[9]=='\t' &&
-        !strstr(row,password) && !strstr(row,"127.0.0.1") && fgetc(f)==EOF;
+    unsigned entries=0,mask=0;
+    while(fgets(row,sizeof(row),f)){
+        if(row[9]!='\t'||strstr(row,password)||strstr(row,"127.0.0.1")){fclose(f);return 0;}
+        if(!entries&&strncmp(row,id,9)){fclose(f);return 0;}
+        if(!strncmp(row,id,9))mask|=1;
+        if(!strncmp(row,"123456789\t",10))mask|=2;
+        if(!strncmp(row,"321654987\t",10))mask|=4;
+        entries++;
+    }
     fclose(f);
-    return ok;
+    return entries==3&&mask==7;
 }
 int main(int argc,char **argv) {
     /* Explicit opt-in runs synthetic video and file-only sessions.
@@ -502,7 +547,7 @@ int main(int argc,char **argv) {
         CHECK(launch(&client,cmd));
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
         CHECK(window && GetDlgItem(window,3001) && !GetDlgItem(window,3002));
-        if(!run)CHECK(agent_settings());
+        if(!run){CHECK(tabs_switch());CHECK(agent_settings());}
         wchar_t label[16];
         rd_id_label(label,id);
         if(run==2) {
@@ -559,6 +604,15 @@ int main(int argc,char **argv) {
             CHECK(wait_flag(panel,1114,1));
             CHECK(frame(1));
             CHECK(SendMessageW(window,RD_UI_FRAME_WIDTH,0,0)==800);
+            if(!live&&run==2){
+                CHECK(!rd_preview_stamp(id));
+                SendMessageW(window,WM_COMMAND,RD_UI_PREVIEW,0);
+                void *thumbnail=rd_preview_load(id);
+                CHECK(thumbnail!=NULL);
+                rd_preview_free(thumbnail);
+                rd_preview_remove(id);CHECK(!rd_preview_stamp(id));
+                puts("Explicit card preview, per-user protection, removal passed");
+            }
             CHECK(select_screen(1,640)&&select_screen(0,800));
             puts("Viewer switched 1 -> 2 -> 1 with matching frame sizes and no host dialog");
             if(live) {

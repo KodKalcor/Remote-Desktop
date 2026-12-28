@@ -1,7 +1,7 @@
 #ifndef RD_BOARD_H
 #define RD_BOARD_H
 #include "rd_design.h"
-enum { BOARD_LEFT=4401, BOARD_RIGHT, BOARD_FOLDER, BOARD_ACCEPT, BOARD_DECLINE, BOARD_BACK, BOARD_REFRESH };
+enum { BOARD_LEFT=4401, BOARD_RIGHT, BOARD_FOLDER, BOARD_ACCEPT, BOARD_DECLINE, BOARD_BACK, BOARD_REFRESH, BOARD_SEND_FOLDER };
 void rd_board_create(HWND window);
 void rd_board_layout(HWND window,int active,int only,int w,int h);
 void rd_board_paint(rd_paint *p,const wchar_t *peer);

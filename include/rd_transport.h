@@ -104,6 +104,7 @@ int rd_can_switch(const rd_connection *c);
 int rd_phone_peer(const rd_connection *c);
 int rd_fast_peer(const rd_connection *c);
 int rd_windows_peer(const rd_connection *c);
+int rd_resume_peer(const rd_connection *c);
 void rd_transport_config_default(rd_transport_config *config);
 
 /* Transport object (opaque)*/

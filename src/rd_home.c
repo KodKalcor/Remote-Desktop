@@ -44,7 +44,7 @@ void rd_home_init(rd_ui *u) {
     HWND w=u->hwnd;
     u->share=rd_share_create(w);
     if(u->share) SetWindowLongPtrW(u->share,GWLP_ID,H_HOST);
-    rd_button(w,H_NEW,L"Новое окно",RD_QUIET,0xe710);
+    rd_button(w,H_NEW,L"Новая вкладка",RD_QUIET,0xe710);
     rd_button(w,RD_UI_BTN_SETTINGS,L"Настройки",RD_PLAIN,0xe713);
     input(u,H_ADDRESS,L"Введите ID удалённого компьютера",25,0);
     rd_textfont(part(u,H_ADDRESS),16,400);
@@ -205,9 +205,7 @@ void rd_home_paint(rd_ui *u,rd_paint *p) {
     rd_box(p,0,0,w,38,0,SIDE,SIDE);
     rd_logo(p,10,6);
     rd_label(p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
-    rd_box(p,187,4,202,34,5,PAPER,LINE);
-    rd_glyph(p,201,13,16,0xe7f4,BRAND);
-    rd_label(p,228,4,159,33,u->sharing?L"Входящий сеанс":L"Новое подключение",14,500,INK,0);
+    rd_tabs_paint(u,p,1);
     if(u->sharing)return;
     COLORREF state=IsWindowEnabled(GetDlgItem(u->share,1118))?GREEN:MUTED;
     rd_box(p,16,57,12,12,6,state,state);
@@ -269,6 +267,7 @@ static void position_rows(rd_ui *u,int w,int h) {
         int x=LEFT+(j%cols)*tw,top=y+(j/cols)*row;
         SetDlgItemTextW(win,H_ITEM+j,label);
         rd_style(part(u,H_ITEM+j),u->config.compact_book?RD_SECONDARY:RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
+        rd_device_tile(part(u,H_ITEM+j),c->id,rd_tabs_online(win,c->id),c->last_connected);
         rd_place(win,H_ITEM+j,x,top,tw-(u->config.compact_book?58:12),u->config.compact_book?43:112);
         rd_place(win,H_MORE+j,x+tw-49,top+(u->config.compact_book?7:113),36,28);
     }
@@ -284,8 +283,7 @@ void rd_home_layout(rd_ui *u,int w,int h) {
     for(int id=H_ADDRESS;id<H_LAST;id++)if(part(u,id))visible(u,id,on);
     visible(u,RD_UI_BTN_CONNECT,on);
     visible(u,H_NEW,1);
-    SetDlgItemTextW(win,H_NEW,home?L"Новое окно":L"");
-    rd_place(win,H_NEW,396,3,home?132:32,31);
+    rd_tabs_layout(u,w,home);
     ShowWindow(u->share,home?SW_SHOWNA:SW_HIDE);
     if(home) {
         rd_place(win,H_HOST,0,u->sharing?39:TOP,w,u->sharing?h-72:183);
@@ -317,18 +315,12 @@ void rd_home_refresh(rd_ui *u) {
     rd_home_layout(u,rd_units(u->hwnd,rc.right),rd_units(u->hwnd,rc.bottom));
     InvalidateRect(u->hwnd,NULL,FALSE);
 }
-static void new_window(rd_ui *u) {
-    wchar_t path[MAX_PATH];
-    DWORD n=GetModuleFileNameW(NULL,path,MAX_PATH);
-    if(!n || n>=MAX_PATH || (INT_PTR)ShellExecuteW(u->hwnd,L"open",path,L"--outgoing",NULL,SW_SHOWNORMAL)<=32)
-        notify(u,L"Не удалось открыть второе окно.");
-}
 static void rename_entry(rd_ui *u,rd_connection_info *c) {
     wchar_t alias[43]={0};
     if(!rd_prompt(u->hwnd,L"Адресная книга",L"Как назвать этот компьютер?",alias,42)) return;
     if(wcspbrk(alias,L"\r\n\t") || !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,alias,-1,
         c->name,sizeof(c->name),NULL,NULL)) { notify(u,L"Проверьте имя компьютера.");return; }
-    ui_save_connections(u);
+    if(rd_contact_change(u,c,RD_CONTACT_NAME))notify(u,L"Не удалось сохранить имя.");
 }
 static void entry_menu(rd_ui *u,int index,int button) {
     rd_connection_info *c=&u->connections[index];
@@ -336,26 +328,30 @@ static void entry_menu(rd_ui *u,int index,int button) {
     AppendMenuW(menu,MF_STRING,1,c->favorite?L"Убрать из избранного":L"В избранное");
     AppendMenuW(menu,MF_STRING,2,L"Переименовать");
     AppendMenuW(menu,MF_STRING,3,L"Скопировать ID");
+    if(rd_preview_stamp(c->id))AppendMenuW(menu,MF_STRING,5,L"Удалить миниатюру");
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
     AppendMenuW(menu,MF_STRING,4,L"Удалить из адресной книги");
     RECT rect;
     GetWindowRect(part(u,button),&rect);
     int id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN,rect.right,rect.bottom,0,u->hwnd,NULL);
     DestroyMenu(menu);
-    if(id==1){c->favorite=!c->favorite;ui_save_connections(u);}
+    if(id==1){c->favorite=!c->favorite;if(rd_contact_change(u,c,RD_CONTACT_FAVORITE))notify(u,L"Не удалось сохранить избранное.");}
     if(id==2)rename_entry(u,c);
     if(id==3) {
         wchar_t text[280];
         rd_id_label(text,c->id);
         notify(u,rd_clip_set(u->hwnd,text)?L"Не удалось скопировать ID.":L"ID скопирован");
     }
+    if(id==5){rd_preview_remove(c->id);rd_tabs_reload(u->hwnd);}
     if(id==4 && MessageBoxW(u->hwnd,L"Удалить компьютер из адресной книги?",L"Адресная книга",
-            MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES)rd_ui_remove_connection(u,c->id);
+            MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES){
+        rd_preview_remove(c->id);rd_ui_remove_connection(u,c->id);
+    }
     rd_home_refresh(u);
 }
 int rd_home_command(rd_ui *u,int id,int event) {
     HWND w=u->hwnd;
-    if(id==H_NEW) {new_window(u);return 1;}
+    if(id==H_NEW) {rd_tabs_new(u);return 1;}
     if(u->state!=RD_UI_STATE_DISCONNECTED && u->state!=RD_UI_STATE_ERROR) return 0;
     if(id==H_FILTER && event==EN_CHANGE) {
         u->page=0;rd_home_refresh(u);
@@ -374,7 +370,9 @@ int rd_home_command(rd_ui *u,int id,int event) {
         rd_home_prefill(u,c->host,c->port);
         CheckDlgButton(w,H_REMEMBER,BST_CHECKED);
         notify(u,L"ID выбран. Нажмите «Подключиться».");
-    } else if(id>=H_MORE && id<H_MORE+u->visible_count) entry_menu(u,u->visible[id-H_MORE],id);
+    } else if(id>=H_MORE && id<H_MORE+u->visible_count){
+        if(!u->busy){u->busy=1;entry_menu(u,u->visible[id-H_MORE],id);u->busy=0;}
+    }
     else if(id==H_ADD) {
         rd_connection_info c={0};
         if(!read_address(u,&c)) return 1;

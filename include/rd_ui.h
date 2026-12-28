@@ -77,6 +77,7 @@ typedef struct rd_ui_config {
 typedef struct rd_ui_callbacks {
     void (*on_connect)(const char *host, uint16_t port, const rd_connection_info *info, void *user_data);
     void (*on_disconnect)(void *user_data);
+    void (*on_drop)(const wchar_t *path,void *user_data);
     void (*on_action)(int id, void *user_data);
     void (*on_frame)(const rd_frame_info *info, const void *data, void *user_data);
     void (*on_input)(const rd_input_event *event, void *user_data);
@@ -101,6 +102,8 @@ int rd_ui_run(rd_ui *ui);
 
 /* Request UI to stop */
 void rd_ui_stop(rd_ui *ui);
+int rd_tabs_configure(HWND owner,int loopback);
+void rd_ui_video_bytes(rd_ui *ui,uint32_t bytes);
 
 /* Get UI window handle */
 HWND rd_ui_get_window(rd_ui *ui);
@@ -156,6 +159,7 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_DISPLAY     1018
 #define RD_UI_BTN_LOGIN       1019
 #define RD_UI_CODEC_BASE      4200
+#define RD_UI_PREVIEW         4205
 #define RD_UI_ENTER_PASSWORD  (WM_APP+142)
 #define RD_UI_DISPLAY_BASE    4100
 
