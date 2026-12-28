@@ -39,12 +39,14 @@ import xml.etree.ElementTree as ET
 tree = ET.parse(sys.argv[1])
 settings = [n for n in tree.iter('node') if n.get('package') == 'com.android.settings']
 assert any(n.get('text') == 'Remote Desktop' for n in settings)
-toggle, = [n for n in settings if n.get('class') == 'android.widget.Switch' and n.get('enabled') == 'true']
-if toggle.get('checked') == 'false':
-    x, y, right, bottom = map(int, re.findall(r'\d+', toggle.get('bounds')))
-    subprocess.run(['adb', 'shell', 'input', 'tap', str((x+right)//2), str((y+bottom)//2)], check=True)
+# Some Android settings releases use a compound preference with no
+# separate Switch element. The labelled row is present in both versions.
+row, = [n for n in settings if n.get('text') == 'Allow from this source' and n.get('enabled') == 'true']
+x, y, right, bottom = map(int, re.findall(r'\d+', row.get('bounds')))
+subprocess.run(['adb', 'shell', 'input', 'tap', str((x+right)//2), str((y+bottom)//2)], check=True)
 PY
 sleep 1
+adb shell appops get "$app" REQUEST_INSTALL_PACKAGES | grep 'allow'
 adb shell input keyevent KEYCODE_BACK
 adb shell am start -W -n "$app/.DesktopActivity"
 for n in {1..35}; do
