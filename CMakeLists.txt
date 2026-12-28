@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.8.0 LANGUAGES C)
+project(remote_desktop VERSION 0.9.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -61,6 +61,7 @@ add_library(rd_core
     src/rd_access.c
     src/rd_release.c
     src/rd_catalog.c
+    src/rd_health.c
     src/rd_local.c
     src/rd_dav_win.c
     src/rd_devices.c
@@ -203,6 +204,8 @@ if (BUILD_TESTING)
     add_test(NAME sync_catalog COMMAND rd_catalog_tests)
     rd_desktop_app(rd_device_tests tests/test_devices.c)
     add_test(NAME trusted_devices COMMAND rd_device_tests)
+    rd_desktop_app(rd_health_tests tests/test_health.c)
+    add_test(NAME relay_health COMMAND rd_health_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
     rd_desktop_app(rd_video_tests tests/test_video.c)
     add_test(NAME video_roundtrip COMMAND rd_video_tests)

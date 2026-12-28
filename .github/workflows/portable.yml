@@ -71,7 +71,7 @@ jobs:
           python3 tests/test_stun.py ./nodes/rd-stun
           mkdir -p server
           cp nodes/rd-stun nodes/rd-relay deploy/*.service server/
-          tar -czf Remote-Desktop-0.8.0-nodes-linux-x86_64.tar.gz -C server .
+          tar -czf Remote-Desktop-0.9.0-nodes-linux-x86_64.tar.gz -C server .
       - uses: actions/upload-artifact@v4
         if: matrix.system == 'linux'
         with:
@@ -79,7 +79,7 @@ jobs:
           path: Remote-Desktop-*-nodes-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 10
-      - name: Configure and build
+      - name: Configure client and dependencies
         if: matrix.system != 'android'
         run: |
           options=()
@@ -88,12 +88,16 @@ jobs:
             macos) options+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
           esac
           cmake -S portable -B build -DCMAKE_BUILD_TYPE=Release "-DRD_SERVERS=$RD_SERVERS" "${options[@]}"
+      - name: Compile and validate client
+        if: matrix.system != 'android'
+        run: |
           cmake --build build --parallel 4 --target RemoteDesktop
           mkdir dist
           if [[ '${{ matrix.system }}' == linux ]]; then
             xvfb-run -a ./build/RemoteDesktop --self-test
             cc -Iinclude src/relay_main.c -o build/test-relay
-            cmake --build build --parallel 4 --target pair_test phone_test dav_test
+            cmake --build build --parallel 4 --target pair_test phone_test dav_test health_test
+            build/health_test
             python3 portable/test_webdav.py build/dav_test
             SDL_VIDEODRIVER=dummy build/phone_test
             build/test-relay --loopback &
@@ -104,7 +108,7 @@ jobs:
             strip build/RemoteDesktop
             cp portable/assets/desktop.png build/RemoteDesktop.png
             cp portable/RemoteDesktop.desktop build/
-            tar -C build -czf dist/Remote-Desktop-0.8.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop
+            tar -C build -czf dist/Remote-Desktop-0.9.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop
           else
             if [[ '${{ matrix.system }}' == macos ]]; then
               file build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
@@ -120,7 +124,7 @@ jobs:
               plutil -lint "$extension/Info.plist"
               lipo "$extension/ScreenBroadcast" -verify_arch arm64
             fi
-            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.8.0-${{ matrix.target }}.zip
+            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.9.0-${{ matrix.target }}.zip
           fi
       - uses: actions/setup-java@v4
         if: matrix.system == 'android'
@@ -140,7 +144,7 @@ jobs:
           echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
           tar xf sdl.tgz -C sdl --strip-components=1
           gradle -p portable/android assembleRelease --no-daemon
-          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-0.8.0-android-arm64-unsigned.apk
+          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-0.9.0-android-arm64-unsigned.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 dist/*.apk
           unzip -p dist/*.apk lib/arm64-v8a/libmain.so > main.so

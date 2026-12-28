@@ -114,6 +114,7 @@ static void contacts(int h) {
     }
 }
 #include "account_page.h"
+#include "diagnostic_page.h"
 static void home(int h) {
     char id[16];format_id(id,app.id);
     if(pane==0||pane==1) {
@@ -148,15 +149,16 @@ static void home(int h) {
             box((SDL_Rect){0,0,294,h},PAPER);
             SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){21,31,42,42});
             label((SDL_Rect){75,28,208,46},"Remote Desktop",INK,25,1);
-            const char *items[]={"Мои устройства","Избранные","История сеансов","Группы устройств","Профиль WebDAV","Настройки","Пароль и доступ","Как подключиться","О программе","Выход"};
-            for(int i=0;i<10;i++){
-                int step=SDL_min(52,(h-92)/10);
+            const char *items[]={"Мои устройства","Избранные","История сеансов","Группы устройств","Профиль WebDAV","Настройки","Пароль и доступ","Как подключиться","О программе","Сеть и события","Выход"};
+            for(int i=0;i<11;i++){
+                int step=SDL_min(52,(h-92)/11);
                 SDL_Rect r={12,86+step*i,270,step-1};
                 if(i==0)rounded(r,10,TINT);
-                label((SDL_Rect){27,r.y,240,r.h},items[i],i==0?BLUE:i==9?RED:INK,21,1);
+                label((SDL_Rect){27,r.y,240,r.h},items[i],i==0?BLUE:i==10?RED:INK,21,1);
                 if(hit(r)) {
                     if(i<2){tab=i;page=0;filter_group[0]=0;navigate(0);}
-                    else if(i==9)running=0;
+                    else if(i==10)running=0;
+                    else if(i==9){events_page=0;navigate(12);}
                     else {history_page=0;navigate(i==2?10:i==3?11:i==4?9:i==5?2:i==6?6:i==7?3:7);}
                 }
             }
@@ -167,7 +169,7 @@ static void home(int h) {
         label((SDL_Rect){21,74,354,33},"Изображение и скорость",MUTED,19,1);
         profile(-1,115);
         toggle(163,"Качество для каждого устройства",&book.per_device);
-        toggle(211,"Сохранять историю сеансов",&book.history);
+        toggle(211,"Сохранять историю и события",&book.history);
         toggle(259,"Показывать значки устройств",&book.preview);
         if(button(18,309,175,"Пароль и доступ",TINT))navigate(6);
 #ifndef RD_PHONE_TEST
@@ -225,6 +227,8 @@ static void home(int h) {
             if(!ask)ask=1;
             else if(!edit_contact(c,"","",0,1))navigate(0);
         }
+    } else if(pane==12){
+        diagnostics_page(h);
     } else if(pane==9){
         account_page();
     } else if(pane==10||pane==11){
@@ -282,5 +286,6 @@ static void home(int h) {
         label((SDL_Rect){20,274,360,40},"Для подключения нужны ID и разрешение.",MUTED,18,0);
         label((SDL_Rect){20,316,360,40},"Содержимое экрана видно участнику сеанса.",MUTED,17,0);
         if(button(18,390,364,"Как подключиться",BLUE))navigate(3);
+        if(button(18,443,364,"Сеть и события",TINT))navigate(12);
     }
 }

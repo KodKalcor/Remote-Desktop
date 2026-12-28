@@ -29,6 +29,7 @@ static void color(unsigned rgb);
 #include "widgets.h"
 #include "library.h"
 #include "sync.h"
+#include "diagnostics.h"
 #include "update.h"
 #ifdef RD_PHONE
 static void phone_stop(void);
@@ -41,6 +42,9 @@ static void stop(const char *text) {
     if(broadcasting){broadcast_stop();broadcasting=0;}
 #endif
     if(app.hosting)system_stop();
+    if(previous_state==APPROVE)activity_note(RD_EVENT_DENIED);
+    if(previous_state==ACTIVE)activity_note(RD_EVENT_END);
+    previous_state=OFF;
     finish_visit();
     rd_end(&app);
     SDL_DestroyTexture(app.image);app.image=NULL;
@@ -258,7 +262,7 @@ static void screen(int w,int h) {
 #ifdef __ANDROID__
             stop("Управление и показ отключены");SDL_RenderSetViewport(app.render,NULL);return;
 #endif
-            app.access=1;unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
+            app.access=1;activity_note(RD_EVENT_PERMISSION);unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
         }
     } else if(app.hosting && app.state==DIAL) {
         char label[32];
@@ -501,7 +505,7 @@ int main(int argc,char **argv) {
     if(!app.render)app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_SOFTWARE);
     if(!app.render||rd_identity(&app))return 1;
     if(!prepare_fonts())return 1;
-    library(0);appearance(0);
+    library(0);appearance(0);load_activity();
     if(argc==2 && !strcmp(argv[1],"--self-test")) {
         int w=0,h=0;
         unsigned char *rgb=NULL;
@@ -558,6 +562,9 @@ int main(int argc,char **argv) {
 #ifndef RD_PHONE_TEST
         int idle=app.state==OFF&&!broadcasting&&!app.link&&!app.focus&&drawable&&(pane==0||pane==8)
             &&(SDL_GetWindowFlags(app.window)&SDL_WINDOW_INPUT_FOCUS);
+        probe_poll(0);
+        observe_session();
+        idle=idle&&!probe;
         sync_poll(idle&&pane==0);
         idle=idle&&!sync_thread;
         update_poll(idle);
@@ -570,6 +577,7 @@ int main(int argc,char **argv) {
         SDL_Delay(app.state==ACTIVE?3:12);
     }
 #ifndef RD_PHONE_TEST
+    probe_poll(1);
     sync_shutdown();
 #endif
     stop("");SDL_DestroyRenderer(app.render);SDL_DestroyWindow(app.window);SDL_Quit();return 0;

@@ -70,6 +70,12 @@ int main(void){
     CHECK(!pane&&!strcmp(app.target,"157236140")&&app.state==OFF);
     clear_visits();CHECK(!catalog.used&&!book.people[0].visit&&book.people[0].star);
     book.history=0;CHECK(!remember(1)&&!here.when);book.history=1;
+    for(int i=0;i<140;i++)activity_note(RD_EVENT_END);
+    CHECK(activity.count==RD_EVENT_LIMIT&&rd_activity_valid(&activity));
+    book.history=0;activity_note(RD_EVENT_DENIED);book.history=1;
+    CHECK(activity.events[0].kind==RD_EVENT_END);
+    navigate(12);click=0;measured=1;latency.ms[0]=20;latency.ms[1]=-1;screen(432,900);
+    clear_activity();CHECK(!activity.count);
     filter_group[0]=app.target[0]=0;
     pane=0;click=0;app.window=NULL;app.image=logo;app.w=1920;app.h=1080;app.phone_protocol=1;
     app.state=ACTIVE;app.access=27;app.displays.count=3;app.displays.active=2;
