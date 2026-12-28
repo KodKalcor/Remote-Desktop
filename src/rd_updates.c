@@ -14,6 +14,7 @@
 #include <share.h>
 #include <io.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 
 #define RECHECK (6ULL*60*60*1000)
 #define STAGE_FILE L"RemoteDesktop.updates"
@@ -125,6 +126,15 @@ static void clean(const wchar_t *dir) {
     for(unsigned i=0;i<ARRAYSIZE(names);i++)if(join(path,dir,names[i]))DeleteFileW(path);
     RemoveDirectoryW(dir);
 }
+static FILE *new_file(const wchar_t *path){
+    /* C11's "x" mode isn't implemented in every Windows CRT. */
+    int fd=-1;
+    if(_wsopen_s(&fd,path,_O_CREAT|_O_EXCL|_O_BINARY|_O_RDWR|_O_NOINHERIT,_SH_DENYRW,
+                 _S_IREAD|_S_IWRITE)||fd<0)return NULL;
+    FILE *file=_wfdopen(fd,L"w+b");
+    if(!file)_close(fd);
+    return file;
+}
 static DWORD WINAPI fetch_job(void *unused) {
     (void)unused;
     if(!u.fetching){
@@ -135,11 +145,11 @@ static DWORD WINAPI fetch_job(void *unused) {
     u.rc=-1;
     wchar_t path[MAX_PATH];
     if(!stage_dir(u.stage)||!join(path,u.stage,STAGE_FILE))return 0;
-    FILE *file=_wfopen(path,L"wbx");
+    FILE *file=new_file(path);
     if(!file)return 0;
     int saved=fwrite(u.manifest,1,u.length,file)==u.length;
     if(fclose(file)||!saved||!join(path,u.stage,u.product?SETUP:ARCHIVE))return 0;
-    file=_wfopen(path,L"w+bx");
+    file=new_file(path);
     if(!file)return 0;
     if(download(u.release.url,file,NULL,u.release.size)==u.release.size&&rd_package_matches(&u.release,file))u.rc=1;
     if(fclose(file))u.rc=-1;
@@ -283,7 +293,7 @@ static int run_system(const wchar_t *exe,wchar_t *params,int elevate) {
     DWORD rc=1;
     WaitForSingleObject(spec.hProcess,INFINITE);
     GetExitCodeProcess(spec.hProcess,&rc);CloseHandle(spec.hProcess);
-    return rc==0;
+    return rc==0||(rc==ERROR_SUCCESS_REBOOT_REQUIRED&&!_wcsicmp(exe,L"msiexec.exe"));
 }
 static int replace_zip(const wchar_t *bin,const wchar_t *stage,const wchar_t *package,const char *ver) {
     /* Only these application files belong to us. Config, downloads, logs and
@@ -292,7 +302,7 @@ static int replace_zip(const wchar_t *bin,const wchar_t *stage,const wchar_t *pa
     struct item {wchar_t src[MAX_PATH],dest[MAX_PATH],tmp[MAX_PATH],backup[MAX_PATH];int exists;} items[5]={0};
     wchar_t params[1200],extract[MAX_PATH];
     if(wcslen(bin)>MAX_PATH-50||!join(extract,stage,L"bin")||!CreateDirectoryW(extract,NULL))return 0;
-    swprintf(params,ARRAYSIZE(params),L"-xf \"%ls\" -C \"%ls\" --strip-components=2 \"Remote-Desktop-%hs-win64/bin\"",package,extract,ver);
+    swprintf(params,ARRAYSIZE(params),L"-xf \"%ls\" -C \"%ls\" --strip-components=2 \"Remote-Desktop-%hs-win64/bin/*.exe\"",package,extract,ver);
     int ok=run_system(L"tar.exe",params,0),moved=0;
     for(int i=0;i<5;i++){
         struct item *a=&items[i];
@@ -355,7 +365,7 @@ int rd_update_worker(void){
     int ok;
     if(type){
         wchar_t args[480];
-        swprintf(args,ARRAYSIZE(args),L"/i \"%ls\" /quiet /norestart MSIRESTARTMANAGERCONTROL=Disable",path);
+        swprintf(args,ARRAYSIZE(args),L"/i \"%ls\" /quiet /norestart",path);
         ok=run_system(L"msiexec.exe",args,type==2);
     }else ok=replace_zip(bin,stage,path,release.version);
     fclose(locked);

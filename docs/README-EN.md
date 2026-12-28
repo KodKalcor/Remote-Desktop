@@ -8,7 +8,7 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.5.0/Remote-Desktop-0.5.0-android-arm64-debug.apk) · [All 0.5.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.5.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.6.0/Remote-Desktop-0.6.0-android-arm64.apk) · [All 0.6.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.6.0).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
@@ -16,7 +16,11 @@ The Windows x64 client includes chat, file transfers, audio and AI agent tools. 
 
 ## Connect
 
-Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends to 0.5.0 for the new mobile controls.
+Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends together for the latest controls.
+
+**Settings → Updates** checks the signed GitHub channel on startup and every six hours. Automatic mode installs between sessions and reports the new version after restart. Approval mode asks before downloading. Manual mode only checks when requested. Use the per-user MSI or a writable folder for unattended Windows updates. System installations may require UAC. Android may request installation permission. On iOS, check for releases and sign the app with your Apple identity.
+
+Both Windows participants can opt into ICE video under Connection settings. This discloses their network addresses to each other. Control remains on TLS and video falls back to TLS on packet loss. Automatic reconnect requests require new authorization.
 
 1. Share your nine-digit ID. On mobile, tap **Принять сеанс** (Receive a session).
 2. Enter that ID on the other device and press **Подключиться** (Connect). Compare the eight digits shown on both screens over a separate channel, such as a phone call. Decline unexpected requests or mismatched codes.

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-28
+
+- Signed updates with automatic, approval and manual modes. Added a per-user Windows installer.
+- Adaptive frame pacing up to 60 FPS and Windows Media Foundation H.264 and HEVC with JPEG fallback.
+- Mutual opt-in for direct Windows video with encrypted ICE transport and reliable relay fallback.
+- New requests after an interrupted session require fresh approval. Added an optional standalone Linux STUN responder.
+- Android now uses a persistent release signing key. iOS checks for releases and links to the download page.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added
