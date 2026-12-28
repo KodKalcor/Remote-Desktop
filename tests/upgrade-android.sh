@@ -67,16 +67,39 @@ apk="$RUNNER_TEMP/Remote-Desktop-$after-android-arm64.apk"
 adb pull "$path" "$apk"
 verify_apk "$apk"
 pwsh -NoProfile -File ./windows/Verify-Release.ps1 -Version "$after" -Catalog updates/v1.txt -Path "$apk"
-adb shell am start -W -n "$app/.DesktopActivity"
-sleep 5
-adb shell pidof "$app"
+# PackageManager can already report the new APK while Launcher is still
+# closing the previous task. Wait for the activity, not just its process.
+open_updated_app(){
+    for attempt in 1 2 3; do
+        adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$app/.DesktopActivity"
+        for n in {1..10}; do
+            sleep 1
+            if adb shell dumpsys activity activities | grep 'topResumedActivity=' | grep -F "$app/.DesktopActivity"; then
+                adb shell pidof "$app" && return 0
+            fi
+        done
+    done
+    adb logcat -d -s RDUpdate:I AndroidRuntime:E
+    adb exec-out screencap -p > screens/android-result.png
+    return 1
+}
+open_updated_app
+if [[ "$after" != 0.* ]]; then
+    for n in {1..15}; do
+        if adb logcat -d -s RDUpdate:I | grep -F "Installed release $after" >/dev/null; then break; fi
+        sleep 1
+    done
+fi
+sleep 2
 adb exec-out screencap -p > screens/android-ready.png
 if [[ "$after" != 0.* ]]; then
+    adb logcat -d -s RDUpdate:I
     adb logcat -d -s RDUpdate:I | grep -F "Installed release $after"
     adb shell am force-stop "$app"
-    adb shell am start -W -n "$app/.DesktopActivity"
+    open_updated_app
     sleep 5
     adb shell pidof "$app"
+    adb exec-out screencap -p > screens/android-reopened.png
     test "$(adb logcat -d -s RDUpdate:I | grep -cF "Installed release $after")" -eq 1
 fi
 echo "Verified signed Android app upgrade $before to $after"
