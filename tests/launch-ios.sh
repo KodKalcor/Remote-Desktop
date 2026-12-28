@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$GITHUB_ACTIONS" = true && "$RUNNER_ENVIRONMENT" = github-hosted && "$(uname -m)" = arm64 ]]
+[[ "$GITHUB_ACTIONS" = true && "$RUNNER_ENVIRONMENT" = github-hosted && "$(uname -s)" = Darwin ]]
 mkdir screens
-ditto -x -k pkg/*-ios-simulator-arm64.zip pkg
+if [[ "$(uname -m)" = arm64 ]]; then ditto -x -k pkg/*-ios-simulator-arm64.zip pkg; fi
+lipo pkg/RemoteDesktop.app/RemoteDesktop -verify_arch "$(uname -m)"
 id=$(xcrun simctl list -j devices available | python3 -c '
 import json,sys
 devices=json.load(sys.stdin)["devices"]

@@ -8,7 +8,7 @@ on:
         required: true
       target:
         type: choice
-        options: [both, android, ios]
+        options: [both, android, ios, ios-intel]
         default: both
 permissions:
   actions: read
@@ -17,20 +17,25 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-24.04
+    outputs:
+      source: ${{ steps.reference.outputs.sha }}
     steps:
       - name: Require this repository's manual build on main
+        id: reference
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.build_run }}
         run: |
           [[ "$RUN" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > "$RUNNER_TEMP/build.json"
+          echo "sha=$(jq -er .head_sha "$RUNNER_TEMP/build.json")" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/build.json" |
             jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and
               .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/portable.yml"'
 
   android:
     needs: package
-    if: inputs.target != 'ios'
+    if: inputs.target == 'both' || inputs.target == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -56,13 +61,30 @@ jobs:
   ios:
     needs: package
     if: inputs.target != 'android'
-    runs-on: macos-26
+    runs-on: ${{ inputs.target == 'ios-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Build a test-only simulator for Intel hosts from the same commit
+        if: inputs.target == 'ios-intel'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.package.outputs.source }}
+          path: verified-source
+          persist-credentials: false
+      - name: Compile the simulator for Intel
+        if: inputs.target == 'ios-intel'
+        run: |
+          cmake -S verified-source/portable -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            "-DCMAKE_OSX_SYSROOT=$(xcrun --sdk iphonesimulator --show-sdk-path)" -DRD_SERVERS=127.0.0.1,127.0.0.1
+          cmake --build build --parallel 4 --target RemoteDesktop
+          mkdir pkg
+          ditto build/RemoteDesktop.app pkg/RemoteDesktop.app
       - uses: actions/download-artifact@v4
+        if: inputs.target != 'ios-intel'
         with:
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
