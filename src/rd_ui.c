@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include "rd_background.h"
 #include "rd_updates.h"
+#include "rd_direct.h"
 #include <shellapi.h>
 #include <commdlg.h>
 #include <stdlib.h>
@@ -38,7 +39,7 @@ static void prefs(rd_ui *u,int save) {
     wcscpy(wcsrchr(file,L'\\')+1,L"settings.ini");
     rd_ui_config *c=&u->config;
     struct {const wchar_t *name; int *field,low,high;} entries[]={
-        {L"quality",&c->quality,20,95},{L"fps",&c->fps_limit,1,30},
+        {L"quality",&c->quality,20,95},{L"fps",&c->fps_limit,1,60},
         {L"history",&c->show_connection_bar,0,1},{L"stats",&c->show_statusbar,0,1},
         {L"audio",&c->enable_audio,0,1},{L"dark",&c->dark,0,1},
         {L"compact",&c->compact_book,0,1},{L"recordIn",&c->automatic_in,0,1},
@@ -58,7 +59,7 @@ static void prefs(rd_ui *u,int save) {
 void rd_ui_config_default(rd_ui_config *c) {
     if(!c) return;
     *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=0,.show_cursor=1,
-        .show_connection_bar=1,.quality=80,.fps_limit=20,.enable_clipboard=1,.dpi_aware=1};
+        .show_connection_bar=1,.quality=80,.fps_limit=30,.enable_clipboard=1,.dpi_aware=1};
     strcpy(c->theme,"light");
 }
 
@@ -168,8 +169,11 @@ static void paint_window(rd_ui *u) {
         rd_label(&p,36,p.h-32,p.w-(on?330:190),32,u->notice,13,400,INK,0);
         wchar_t stats[128];
         if(on && !u->files_only) {
-            swprintf(stats,128,L"%d × %d       %.0f FPS       %d мс       TLS",
-                     u->frame_width,u->frame_height,u->current_fps,u->current_latency);
+            unsigned codec=(unsigned)(UINT_PTR)GetPropW(u->hwnd,L"RD.Format");
+            swprintf(stats,128,L"%d × %d    %.0f FPS    %d мс    %ls    %ls",
+                     u->frame_width,u->frame_height,u->current_fps,u->current_latency,
+                     codec==RD_FRAME_FLAG_HEVC?L"H.265":codec==RD_FRAME_FLAG_AVC?L"H.264":L"JPEG",
+                     GetPropW(u->hwnd,L"RD.Direct")?L"P2P":L"TLS");
             rd_label(&p,p.w-342,p.h-32,322,32,stats,13,400,MUTED,DT_RIGHT);
         } else {
             rd_glyph(&p,p.w-141,p.h-23,14,0xe72e,MUTED);
@@ -556,6 +560,7 @@ int rd_ui_load_settings(rd_ui *ui, const char *path) {
     if (c->quality < 0) c->quality = 0;
     if (c->quality > 100) c->quality = 100;
     if (c->fps_limit < 1) c->fps_limit = 1;
+    if (c->fps_limit > 60) c->fps_limit = 60;
 
     if (ui->hwnd) {
         ui_layout(ui);
@@ -704,6 +709,13 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_SNAPSHOT,L"Сохранить снимок экрана…");
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_RECORD,u->recording?L"Завершить запись":L"Записать видео…");
             AppendMenuW(menu,MF_STRING,RD_UI_BTN_DISPLAY,L"Выбрать монитор…");
+            if(GetPropW(w,L"RD.VideoChoice")){
+                static const wchar_t *names[]={L"Автоматически",L"H.264",L"H.265",L"JPEG · чёткий текст"};
+                HMENU codecs=CreatePopupMenu();
+                unsigned choice=(unsigned)(UINT_PTR)GetPropW(w,L"RD.VideoChoice")-1;
+                for(unsigned i=0;i<ARRAYSIZE(names);i++)AppendMenuW(codecs,MF_STRING|(i==choice?MF_CHECKED:0),RD_UI_CODEC_BASE+i,names[i]);
+                AppendMenuW(menu,MF_POPUP,(UINT_PTR)codecs,L"Формат видео");
+            }
             RECT r;
             GetWindowRect(GetDlgItem(w,id),&r);
             int command=TrackPopupMenu(menu,TPM_RETURNCMD,r.left,r.bottom,0,w,NULL);
@@ -712,6 +724,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             break;
         }
         case RD_UI_BTN_SNAPSHOT:u->busy=1;snapshot(u);u->busy=0;break;
+        case RD_UI_CODEC_BASE:case RD_UI_CODEC_BASE+1:case RD_UI_CODEC_BASE+2:case RD_UI_CODEC_BASE+3:
         case RD_UI_BTN_RECORD:case RD_UI_BTN_DISPLAY:
         case RD_UI_BTN_OFFER:case RD_UI_BTN_CLIPBOARD:
         case BOARD_FOLDER:case BOARD_ACCEPT:case BOARD_DECLINE:case BOARD_REFRESH:
@@ -834,12 +847,12 @@ static void settings_page(HWND hwnd,unsigned page) {
     static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
         {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039}},
         {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026}},
-        {0xe7f4,L"Для мелкого текста выберите «Качество». Если изображение запаздывает, попробуйте «Скорость».",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
+        {0xe7f4,L"Вы задаёте верхний предел. При задержках программа временно снижает качество и частоту кадров.",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
         {0xe767,L"Звук передаётся, если владелец второго компьютера разрешил его в сеансе.",{1004}},
         {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
         {0xe7c8,L"Автоматические записи сохраняются без звука в папке «Видео» текущего пользователя.",{2031,2032,2033}},
         {0xe943,L"Выберите, какие действия сможет запрашивать ИИ-агент. Доступ включается отдельно для каждого сеанса.",{2024}},
-        {0xe774,L"Выберите способ соединения в главном окне вне сеанса. Изменения сети применяются отдельно.",{2061}},
+        {0xe774,L"По умолчанию соединение идёт через сервер. Настройки прямой передачи и повторного запроса действуют со следующего сеанса.",{2061,2080,2081,2082,2083}},
         {0xe895,L"Проверка при запуске и каждые 6 часов. Установка после сеанса с перезапуском. В автоматическом режиме сообщим, когда новая версия уже установлена.",{2070,2071,2072,2073,2074}}
     };
     if(page>=ARRAYSIZE(sections))return;
@@ -883,9 +896,10 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         CheckDlgButton(hwnd,2036,c->compact_book);
         CheckDlgButton(hwnd,2037,c->per_device);
         CheckDlgButton(hwnd,2038,c->show_cursor);
+        rd_network_options(hwnd,0);
         SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
         SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
-        SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
+        SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,60));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
         for(int i=2001;i<=2002;i++)SetWindowSubclass(GetDlgItem(hwnd,i),slider_skin,1,0);
         rd_style(GetDlgItem(hwnd,2074),RD_SECONDARY,0xe72c,PAPER);
@@ -932,7 +946,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         rd_agent_settings(hwnd);
         return TRUE;
     }
-    const int presets[][2]={{45,15},{80,20},{95,30}};
+    const int presets[][2]={{52,60},{80,30},{95,30}};
     if(msg==WM_COMMAND && LOWORD(w)>=2021 && LOWORD(w)<=2023) {
         for(int j=0;j<2;j++)SendDlgItemMessageW(hwnd,2001+j,TBM_SETPOS,TRUE,presets[LOWORD(w)-2021][j]);
         msg=WM_HSCROLL;
@@ -953,6 +967,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         rd_ui_config *c=(rd_ui_config *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
         if (LOWORD(w)==IDOK) {
             rd_updates_save(hwnd,0);
+            rd_network_options(hwnd,1);
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
             c->enable_audio=IsDlgButtonChecked(hwnd,1004);

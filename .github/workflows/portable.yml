@@ -10,7 +10,7 @@ on:
       apple_runner:
         description: Apple build image
         type: choice
-        options: [macos-15, macos-latest, macos-15-intel]
+        options: [macos-15, macos-latest, macos-15-intel, macos-26-intel]
         default: macos-15
 permissions:
   contents: read
@@ -45,6 +45,7 @@ jobs:
     runs-on: >-
       ${{ matrix.runner == 'macos-15' &&
           (inputs.apple_runner == 'macos-15-intel' && 'macos-15-intel' ||
+           inputs.apple_runner == 'macos-26-intel' && 'macos-26-intel' ||
            inputs.apple_runner == 'macos-latest' && 'macos-latest') || matrix.runner }}
     timeout-minutes: 40
     env:
@@ -62,6 +63,22 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev xvfb xauth
+      - name: Build and verify optional Linux nodes
+        if: matrix.system == 'linux'
+        run: |
+          cmake -S . -B nodes -DCMAKE_BUILD_TYPE=Release
+          cmake --build nodes --parallel 2
+          python3 tests/test_stun.py ./nodes/rd-stun
+          mkdir -p server
+          cp nodes/rd-stun nodes/rd-relay deploy/*.service server/
+          tar -czf Remote-Desktop-0.6.0-nodes-linux-x86_64.tar.gz -C server .
+      - uses: actions/upload-artifact@v4
+        if: matrix.system == 'linux'
+        with:
+          name: nodes-linux-x86_64
+          path: Remote-Desktop-*-nodes-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 10
       - name: Configure and build
         if: matrix.system != 'android'
         run: |

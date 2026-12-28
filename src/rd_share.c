@@ -2,6 +2,10 @@
 #include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_design.h"
+#include "rd_pacing.h"
+#include "rd_video.h"
+#include "rd_direct.h"
+#include <bcrypt.h>
 #include "rd_identity.h"
 #include "rd_otp.h"
 #include "rd_access.h"
@@ -60,6 +64,7 @@ typedef struct sharing {
     unsigned char held[256], buttons[3];
     ULONGLONG last_seen, last_frame, last_display_check;
     uint32_t seq, acked, switch_seq, in_flight[3];
+    rd_pacing pace;
     int changing;
     int quality, fps, stopped, files_only, otp_pending;
     int width, height;
@@ -70,6 +75,10 @@ typedef struct sharing {
     uint8_t *pixels, *scaled, *previous;
     size_t pixel_cap, scaled_cap, prev_cap, prev_len;
     rd_image jpeg;
+    rd_video *encoder;
+    unsigned allowed_formats;
+    rd_direct *direct;
+    int direct_requested,direct_allowed;
     rd_transfer file;
     rd_sound *audio;
 } sharing;
@@ -362,6 +371,8 @@ static void release_input(void) {
 static void stop_session(const wchar_t *reason) {
     if (session.stopped) return;
     session.stopped = 1;
+    if(session.peer&&rd_windows_peer(session.peer)&&!session.redial)
+        rd_connection_send(session.peer,RD_MSG_DISCONNECT,NULL,0);
     release_input();
     if (session.server) rd_transport_stop(session.server);
     status(reason);
@@ -430,6 +441,7 @@ static void password_access(void) {
 static void connected(rd_connection *c, void *ctx) {
     (void)ctx;
     session.peer = c;
+    session.direct_allowed=rd_network_option(L"direct");
     if(rd_login_method(c)==RD_REQUEST) {
         char code[10];
         if(!registration.policy.requests||(registration.policy.requests==2&&
@@ -505,6 +517,42 @@ static int apply_input(rd_input_event *e) {
 }
 
 static int swap_monitor(int index);
+static void frame_acked(uint32_t seq){
+    if(seq-session.acked!=1||session.seq==session.acked)return;
+    rd_direct_acked(session.direct,seq);
+    rd_pacing_ack(&session.pace,seq,GetTickCount64());
+    session.acked=seq;
+    session.in_flight[seq%3]=0;
+    if(session.changing&&seq==session.switch_seq)session.changing=0;
+}
+static int relay_only(int notify){
+    const uint8_t *saved;
+    uint32_t size;
+    int result=0;
+    if(rd_direct_retry(session.direct,~(ULONGLONG)0,&saved,&size))
+        result=rd_connection_send(session.peer,RD_MSG_SCREEN_FRAME,saved,size);
+    rd_direct_close(&session.direct);
+    uint8_t off=RD_ICE_OFF;
+    return result||(notify&&rd_connection_send(session.peer,RD_MSG_DIRECT,&off,1));
+}
+static int media_signal(rd_connection *c,const uint8_t *p,size_t n){
+    if(!rd_windows_peer(c)||!n)return -1;
+    if(p[0]==RD_ICE_OFF&&n==1)return relay_only(0);
+    if(p[0]==RD_ICE_WANT&&n==1&&!session.direct_requested){
+        session.direct_requested=1;
+        if(!session.direct_allowed)return relay_only(1);
+        uint8_t signal[RD_DIRECT_KEY+1]={RD_ICE_ACCEPT};
+        if(BCryptGenRandom(NULL,signal+1,RD_DIRECT_KEY,BCRYPT_USE_SYSTEM_PREFERRED_RNG))return relay_only(1);
+        session.direct=rd_direct_open(1,signal+1,local_only?NULL:registration.net.relay,local_only);
+        int rc=session.direct?rd_connection_send(c,RD_MSG_DIRECT,signal,sizeof(signal)):relay_only(1);
+        SecureZeroMemory(signal,sizeof(signal));
+        return rc;
+    }
+    if(p[0]==RD_ICE_SDP&&session.direct)
+        return rd_direct_answer(session.direct,p,n)?relay_only(1):0;
+    return p[0]==RD_ICE_SDP?0:-1;
+}
+
 static int message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
     (void)ctx;
     if (session.stopped || session.peer!=c) return -1;
@@ -640,8 +688,17 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     case RD_MSG_RELEASE:
         release_input();
         return 0;
+    case RD_MSG_DIRECT:
+        return media_signal(c,p,h->payload_size);
+    case RD_MSG_VIDEO_FORMAT:
+        if(!rd_windows_peer(c)||h->payload_size!=1||(p[0]&~(RD_FRAME_FLAG_AVC|RD_FRAME_FLAG_HEVC)))return -1;
+        if(session.allowed_formats!=p[0]){
+            rd_video_close(&session.encoder);
+            session.allowed_formats=p[0];session.prev_len=0;
+        }
+        return 0;
     case RD_MSG_QUALITY:
-        if (h->payload_size!=2 || p[0]<20 || p[0]>95 || !p[1] || p[1]>30) return -1;
+        if (h->payload_size!=2 || p[0]<20 || p[0]>95 || !p[1] || p[1]>(rd_fast_peer(c)?60:30)) return -1;
         session.quality=p[0];
         session.fps=p[1];
         session.prev_len=0;
@@ -651,11 +708,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         if (h->payload_size!=sizeof(seq)) return -1;
         memcpy(&seq,data,sizeof(seq));
         seq=ntohl(seq);
-        if(seq-session.acked==1 && session.seq!=session.acked) {
-            session.acked=seq;
-            session.in_flight[seq%3]=0;
-            if(session.changing && seq==session.switch_seq)session.changing=0;
-        }
+        frame_acked(seq);
         return 0;
     }
     case RD_MSG_PING:
@@ -733,6 +786,7 @@ static int swap_monitor(int index) {
     CheckDlgButton(panel,1107,BST_UNCHECKED);
     rd_screen_destroy(session.capture);
     session.capture=capture;
+    rd_video_close(&session.encoder);
     rd_record_finish(&incoming_video);
     session.monitor=*m;
     session.width=session.height=0;
@@ -741,7 +795,9 @@ static int swap_monitor(int index) {
     session.prev_len=0;
     grant_access();
     uint8_t display=(uint8_t)(index+1);
-    if(rd_connection_send(session.peer,RD_MSG_DISPLAY_CHANGED,&display,1))
+    /* An old monitor's last frame must precede DISPLAY_CHANGED on the viewer. */
+    if((rd_direct_pending(session.direct)&&relay_only(1))||
+       rd_connection_send(session.peer,RD_MSG_DISPLAY_CHANGED,&display,1))
         stop_session(L"Соединение прервано.");
     return 0;
 }
@@ -771,9 +827,24 @@ static void host_on_tick(void) {
         grant_access();
         status(L"Передача звука остановлена.");
     }
-    if(session.seq-session.acked>=3 || session.peer->queued ||
+    if(session.direct){
+        uint8_t signal[RD_DIRECT_SIGNAL];
+        int n=rd_direct_offer(session.direct,signal);
+        if(n<0){if(relay_only(1))return;}
+        else if(n&&rd_connection_send(session.peer,RD_MSG_DIRECT,signal,n))return;
+        uint32_t ack=rd_direct_get_ack(session.direct);
+        if(ack)frame_acked(ack);
+        const uint8_t *saved;uint32_t size;
+        if(rd_direct_retry(session.direct,now,&saved,&size)){
+            if(rd_connection_send(session.peer,RD_MSG_SCREEN_FRAME,saved,size)||relay_only(1))
+                stop_session(L"Соединение прервано.");
+            return;
+        }
+        if(rd_direct_pending(session.direct)||(rd_direct_ready(session.direct)&&session.seq!=session.acked))return;
+    }
+    if(session.seq-session.acked>=(unsigned)rd_pacing_window(&session.pace) || session.peer->queued ||
        session.in_flight[0]+session.in_flight[1]+session.in_flight[2]>=196608 ||
-       now-session.last_frame < (unsigned)(1000/session.fps))return;
+       now-session.last_frame < (unsigned)(1000/rd_pacing_fps(&session.pace,session.fps)))return;
     if (now-session.last_display_check>1000) {
         session.last_display_check=now;
         if (!same_monitor()) {
@@ -824,9 +895,25 @@ static void host_on_tick(void) {
     if (host_ensure_buffer(&session.previous,&session.prev_cap,bytes)) goto fail;
     memcpy(session.previous,frame,bytes);
     session.prev_len=bytes;
-    size_t n;
-    if (rd_frame_encode(&session.jpeg,frame,w,h,session.quality,++session.seq,now*1000,&n)) goto fail;
-    if (rd_connection_send(session.peer,RD_MSG_SCREEN_FRAME,session.jpeg.pixels,(uint32_t)n)) {
+    size_t n=0;
+    int quality=rd_pacing_quality(&session.pace,session.quality);
+    const unsigned char *packet=NULL;unsigned size=0;
+    session.seq++;
+    if(session.allowed_formats&&!record_in&&!incoming_video){
+        if(!rd_video_encode(&session.encoder,session.allowed_formats,frame,w,h,session.fps,quality,
+                            session.seq,now*1000,&packet,&size)){
+            session.allowed_formats=0;
+            rd_video_close(&session.encoder);
+        }
+    }
+    if(!packet){
+        rd_video_close(&session.encoder);
+        if(rd_frame_encode(&session.jpeg,frame,w,h,quality,session.seq,now*1000,&n))goto fail;
+        packet=session.jpeg.pixels;
+    }else n=size;
+    if ((session.changing||session.seq-session.acked!=1||
+         !rd_direct_send(session.direct,session.seq,packet,(uint32_t)n,GetTickCount64()))&&
+        rd_connection_send(session.peer,RD_MSG_SCREEN_FRAME,packet,(uint32_t)n)) {
         stop_session(L"Соединение прервано.");
         return;
     }
@@ -838,6 +925,7 @@ static void host_on_tick(void) {
             n-RD_FRAME_WIRE_HEADER_SIZE,w,h,now)){
         rd_record_finish(&incoming_video);status(L"Запись остановлена.");
     }
+    rd_pacing_sent(&session.pace,session.seq,now);
     session.in_flight[session.seq%3]=(uint32_t)n;
     session.width=(int)w;
     session.height=(int)h;
@@ -875,6 +963,8 @@ static void destroy_server(void) {
     free(session.pixels);
     free(session.scaled);
     free(session.previous);
+    rd_direct_close(&session.direct);
+    rd_video_close(&session.encoder);
     rd_image_free(&session.jpeg);
     if(discovery!=INVALID_SOCKET)closesocket(discovery);
     discovery=INVALID_SOCKET;
@@ -1091,7 +1181,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             status(accepting?L"Ожидание регистрации ID…":L"Для входящих подключений используйте первое окно.");
         }
         controls();
-        SetTimer(hwnd,42,16,NULL);
+        SetTimer(hwnd,42,12,NULL);
         return TRUE;
     }
     if((msg==WM_TIMER && w==42) || (msg==RD_SOCKET_EVENT && session.peer && w==session.peer->socket)) {

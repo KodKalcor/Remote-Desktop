@@ -5,9 +5,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_executable(rd-relay src/relay_main.c)
+add_executable(rd-stun src/stun_main.c)
 target_include_directories(rd-relay PRIVATE include)
 if(NOT WIN32)
-    install(TARGETS rd-relay RUNTIME DESTINATION bin)
+    install(TARGETS rd-relay rd-stun RUNTIME DESTINATION bin)
     return()
 endif()
 
@@ -15,6 +16,7 @@ enable_language(RC)
 set_property(SOURCE res/desktop.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/res/share.inc" "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.manifest")
 target_link_libraries(rd-relay PRIVATE ws2_32)
+target_link_libraries(rd-stun PRIVATE ws2_32)
 if(MINGW)
     target_link_options(rd-relay PRIVATE -static -static-libgcc)
 endif()
@@ -22,6 +24,7 @@ endif()
 # Find mbedTLS
 find_package(MbedTLS 3.6 CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build portable static dependencies" FORCE)
 include(FetchContent)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
@@ -34,6 +37,13 @@ FetchContent_Declare(qr
     URL https://codeload.github.com/nayuki/QR-Code-generator/tar.gz/refs/tags/v1.8.0
     URL_HASH SHA256=2ec0a4d33d6f521c942eeaf473d42d5fe139abcfa57d2beffe10c5cf7d34ae60)
 FetchContent_MakeAvailable(qr)
+set(NO_SERVER ON CACHE BOOL "" FORCE)
+set(NO_TESTS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(juice
+    URL https://codeload.github.com/paullouisageneau/libjuice/tar.gz/refs/tags/v1.7.6
+    URL_HASH SHA256=eeff67ebd5c163e219d93dc1957ec0c60bf9d9e3df5fcf4e7560fdd71d4db062)
+FetchContent_MakeAvailable(juice)
+set_target_properties(juice PROPERTIES EXCLUDE_FROM_ALL TRUE)
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:C>:/utf-8>)
 endif()
@@ -51,6 +61,8 @@ add_library(rd_core
     src/rd_access.c
     src/rd_release.c
     src/rd_updates.c
+    src/rd_video.c
+    src/rd_direct.c
     src/rd_background.c
     src/rd_otp.c
     ${qr_SOURCE_DIR}/c/qrcodegen.c
@@ -111,7 +123,7 @@ else()
         libjpeg-turbo::turbojpeg)
 endif()
 target_compile_definitions(rd_core PUBLIC RD_VERSION="${PROJECT_VERSION}" RD_VERSION_W=L"${PROJECT_VERSION}")
-target_link_libraries(rd_core PRIVATE winhttp bcrypt comdlg32 iphlpapi winmm avifil32 yyjson)
+target_link_libraries(rd_core PRIVATE juice-static mfuuid strmiids winhttp bcrypt comdlg32 iphlpapi winmm avifil32 yyjson)
 if(MINGW)
     target_link_options(rd_core INTERFACE -static -static-libgcc)
 endif()
@@ -175,6 +187,16 @@ if (BUILD_TESTING)
     target_link_libraries(rd_update_tests PRIVATE rd_core)
     add_test(NAME update_policy COMMAND rd_update_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
+    rd_desktop_app(rd_video_tests tests/test_video.c)
+    add_test(NAME video_roundtrip COMMAND rd_video_tests)
+    rd_desktop_app(rd_direct_tests tests/test_direct.c)
+    add_test(NAME direct_video COMMAND rd_direct_tests)
+    set_tests_properties(direct_video PROPERTIES TIMEOUT 25)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME stun_binding COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stun.py" "$<TARGET_FILE:rd-stun>")
+    endif()
     rd_desktop_app(rd_session_tests tests/test_session.c)
     add_test(NAME session COMMAND rd_session_tests)
     find_program(RD_POWERSHELL NAMES pwsh powershell)
@@ -209,6 +231,7 @@ install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
 install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png
     res/mobile-session.png res/mobile-screens.png res/mobile-keys.png DESTINATION res COMPONENT desktop)
+install(FILES "${juice_SOURCE_DIR}/LICENSE" DESTINATION licenses/libjuice COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)
 if(MINGW)

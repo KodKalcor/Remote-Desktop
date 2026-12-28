@@ -1,4 +1,6 @@
 #include "rd_session.h"
+#include "rd_video.h"
+#include "rd_direct.h"
 #include "rd_board.h"
 #include "rd_identity.h"
 #include "rd_pair.h"
@@ -34,6 +36,10 @@ static unsigned char pairing[16];
 static char room[9],resolved[16],password[193];
 static rd_network network;
 static int loopback;
+static rd_direct *direct;
+static int direct_wanted,direct_allowed,remote_closed,reconnect_allowed,retries;
+static uint32_t last_frame;
+static ULONGLONG retry_at;
 static const char *dial_error;
 static rd_bridge bridge;
 static int frame_width,frame_height;
@@ -45,6 +51,22 @@ static uint8_t want_audio;
 static rd_record *recording;
 static int automatic_out,per_device,record_attempted;
 static unsigned char default_quality[2]={80,20};
+static rd_video *decoder;
+static int codec_choice,decoder_mask=-1;
+static unsigned bad_formats;
+static int send_format(rd_connection *c) {
+    if(!rd_windows_peer(c)||address.files_only)return 0;
+    if(decoder_mask<0)decoder_mask=(int)rd_video_supported();
+    static const unsigned modes[]={RD_FRAME_FLAG_AVC|RD_FRAME_FLAG_HEVC,RD_FRAME_FLAG_AVC,RD_FRAME_FLAG_HEVC,0};
+    unsigned char mask=(unsigned char)(modes[codec_choice]&decoder_mask&~bad_formats);
+    if(bridge.pipe||recording||automatic_out)mask=0;
+    SetPropW(rd_ui_get_window(ui),L"RD.VideoChoice",(HANDLE)(UINT_PTR)(codec_choice+1));
+    return rd_connection_send(c,RD_MSG_VIDEO_FORMAT,&mask,1);
+}
+static int send_quality(rd_connection *c) {
+    unsigned char q[]={quality[0],(unsigned char)min(quality[1],rd_fast_peer(c)?60:30)};
+    return send_format(c)||rd_connection_send(c,RD_MSG_QUALITY,q,sizeof(q));
+}
 static void profile_quality(int save) {
     wchar_t path[MAX_PATH],id[24],values[32];
     if(!per_device||strlen(address.id)!=9||rd_profile_path(path,L"displays.ini"))return;
@@ -54,7 +76,7 @@ static void profile_quality(int save) {
         WritePrivateProfileStringW(id,L"quality",values,path);
     } else {
         unsigned n=GetPrivateProfileIntW(id,L"quality",0,path);
-        if(n/100>=20&&n/100<=95&&n%100>=1&&n%100<=30){quality[0]=n/100;quality[1]=n%100;}
+        if(n/100>=20&&n/100<=95&&n%100>=1&&n%100<=60){quality[0]=n/100;quality[1]=n%100;}
     }
 }
 static void report(const wchar_t *text) { rd_ui_status(ui,text); }
@@ -66,7 +88,7 @@ static void end_recording(const wchar_t *reason) {
     report(failed?L"Запись прервана. Проверьте размер файла и место на диске.":reason);
 }
 static void toggle_recording(void) {
-    if(recording) {end_recording(L"Видеозапись сохранена");return;}
+    if(recording) {end_recording(L"Видеозапись сохранена");send_format(peer);return;}
     if(!frame_width||!frame_height){report(L"Дождитесь первого кадра");return;}
     wchar_t path[MAX_PATH]=L"Remote Desktop.avi";
     OPENFILENAMEW dialog={.lStructSize=sizeof(dialog),.hwndOwner=rd_ui_get_window(ui),
@@ -78,7 +100,7 @@ static void toggle_recording(void) {
     if(!recording) {report(L"Для записи выберите новое имя файла AVI.");return;}
     rd_ui_recording(ui,1);
     report(L"Идёт запись видео без звука");
-    rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
+    send_quality(peer);
 }
 
 static void disable_agents(void) {
@@ -102,7 +124,7 @@ static void settings(const rd_ui_config *config,void *ctx) {
     if (!dialing && peer && (access & RD_ACCESS_SOUND))
         rd_connection_send(peer,RD_MSG_SOUND_REQUEST,&want_audio,1);
     if (!dialing && peer && peer->authenticated && !address.files_only)
-        rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
+        send_quality(peer);
 }
 
 static void remember_address(void) {
@@ -128,10 +150,33 @@ static void display_label(void) {
     SetWindowTextW(button,current);
     EnableWindow(button,!switching&&displays.count!=1);
 }
+static int handle_ice(rd_connection *c,const uint8_t *p,size_t n){
+    if(!rd_windows_peer(c)||!n)return -1;
+    if(p[0]==RD_ICE_OFF&&n==1){
+        direct_wanted=0;
+        rd_direct_close(&direct);
+        RemovePropW(rd_ui_get_window(ui),L"RD.Direct");
+        return 0;
+    }
+    if(!direct_wanted)return 0;
+    if(p[0]==RD_ICE_ACCEPT&&n==RD_DIRECT_KEY+1&&!direct){
+        const char *stun=*network.second?network.second:network.relay;
+        direct=rd_direct_open(0,p+1,loopback?NULL:stun,loopback);
+        if(direct)return 0;
+    }else if(p[0]==RD_ICE_SDP&&direct){
+        if(!rd_direct_answer(direct,p,n))return 0;
+    }else return -1;
+    direct_wanted=0;
+    rd_direct_close(&direct);
+    unsigned char off=RD_ICE_OFF;
+    return rd_connection_send(c,RD_MSG_DIRECT,&off,1);
+}
+
 static int receive_message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
     (void)ctx;
     const unsigned char *p=data;
     last_packet=GetTickCount64();
+    if(h->type==RD_MSG_DISCONNECT&&!h->payload_size){remote_closed=1;return -1;}
     if (h->type==RD_MSG_HELLO) return c->authenticated || h->payload_size ? -1 : 0;
     if(h->type==RD_MSG_TOTP_REQUEST) {
         if(c->authenticated||otp_requested||h->payload_size)return -1;
@@ -150,7 +195,13 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             c->authenticated=1;
             remember_address();
             rd_ui_set_state(ui,RD_UI_STATE_CONNECTED,"Подключено");
-            if (!address.files_only && rd_connection_send(c,RD_MSG_QUALITY,quality,sizeof(quality))) return -1;
+            retries=0;
+            if (!address.files_only && send_quality(c)) return -1;
+            if(!address.files_only&&direct_allowed&&rd_windows_peer(c)){
+                uint8_t want=RD_ICE_WANT;
+                direct_wanted=1;
+                if(rd_connection_send(c,RD_MSG_DIRECT,&want,1))return -1;
+            }
         }
         access=p[0];
         if (!(access & RD_ACCESS_SOUND)) rd_sound_close(&audio);
@@ -199,10 +250,40 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         frame_width=frame_height=0;
         report(L"Переключение монитора…");
         return 0;
+    case RD_MSG_DIRECT:
+        return handle_ice(c,p,h->payload_size);
     case RD_MSG_SCREEN_FRAME: {
         rd_frame_info info;
-        if (rd_frame_decode(&image,data,h->payload_size,&info)) return -1;
-        rd_ui_update_frame(ui,&info,image.pixels);
+        rd_frame_wire_info wire;
+        if(rd_frame_wire_unpack(data,h->payload_size,&wire))return -1;
+        if(rd_windows_peer(c)){
+            if(wire.frame_number==last_frame){
+                uint32_t repeated=htonl(last_frame);
+                return rd_connection_send(c,RD_MSG_ACK,&repeated,sizeof(repeated));
+            }
+            if(wire.frame_number!=last_frame+1)return -1;
+            last_frame=wire.frame_number;
+        }
+        int encoded=wire.flags==RD_FRAME_FLAG_AVC||wire.flags==RD_FRAME_FLAG_HEVC;
+        const uint8_t *pixels=NULL;
+        if(encoded){
+            if(!rd_windows_peer(c))return -1;
+            if((bad_formats&wire.flags)||!rd_video_decode(&decoder,data,h->payload_size,&info,&pixels)){
+                if(!(bad_formats&wire.flags)){
+                    bad_formats|=wire.flags;
+                    report(L"Переключение на совместимый формат видео");
+                    if(send_format(c))return -1;
+                }
+                uint32_t rejected=htonl(wire.frame_number);
+                return rd_connection_send(c,RD_MSG_ACK,&rejected,sizeof(rejected));
+            }
+        }else{
+            rd_video_close(&decoder);
+            if(rd_frame_decode(&image,data,h->payload_size,&info))return -1;
+            pixels=image.pixels;
+        }
+        SetPropW(rd_ui_get_window(ui),L"RD.Format",(HANDLE)(UINT_PTR)wire.flags);
+        rd_ui_update_frame(ui,&info,pixels);
         frame_width=(int)info.width;
         frame_height=(int)info.height;
         if(switching==2) {
@@ -217,11 +298,11 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             if(recording)rd_ui_recording(ui,1);
             report(recording?L"Идёт запись в папку «Видео»":L"Не удалось создать файл записи");
         }
-        if(recording && rd_record_write(recording,p+RD_FRAME_WIRE_HEADER_SIZE,h->payload_size-RD_FRAME_WIRE_HEADER_SIZE,
+        if(!encoded&&recording && rd_record_write(recording,p+RD_FRAME_WIRE_HEADER_SIZE,h->payload_size-RD_FRAME_WIRE_HEADER_SIZE,
                                         info.width,info.height,last_packet))
             end_recording(L"Запись завершена · изменился формат кадра");
         snapshot_size=0;
-        if (bridge.pipe && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
+        if (!encoded&&bridge.pipe && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
             size_t n=h->payload_size-RD_FRAME_WIRE_HEADER_SIZE;
             const uint8_t *jpeg=p+RD_FRAME_WIRE_HEADER_SIZE;
             if (n>2 && n<=RD_IMAGE_LIMIT && jpeg[0]==0xff && jpeg[1]==0xd8) {
@@ -275,6 +356,14 @@ static void finish(const char *text) {
     frame_width=frame_height=0;
     access=0;
     rd_image_free(&image);
+    rd_video_close(&decoder);bad_formats=0;
+    rd_direct_close(&direct);last_frame=0;direct_wanted=0;
+    retry_at=0;
+    if(IsWindow(rd_ui_get_window(ui))){
+        RemovePropW(rd_ui_get_window(ui),L"RD.Format");
+        RemovePropW(rd_ui_get_window(ui),L"RD.Direct");
+        RemovePropW(rd_ui_get_window(ui),L"RD.VideoChoice");
+    }
     SecureZeroMemory(pairing,sizeof(pairing));
     if (text) rd_ui_set_state(ui,RD_UI_STATE_DISCONNECTED,text);
 }
@@ -321,6 +410,9 @@ static void start_connect(const char *host,uint16_t port,const rd_connection_inf
         (info->login_method==RD_TEMPORARY&&!rd_password_valid(info->code))) return;
     memcpy(password,info->code,sizeof(password));
     address=*info;
+    retries=remote_closed=0;
+    direct_allowed=rd_network_option(L"direct");
+    reconnect_allowed=rd_network_option(L"reconnect");
     record_attempted=0;
     memcpy(quality,default_quality,2);profile_quality(0);
     SecureZeroMemory(address.code,sizeof(address.code));
@@ -360,6 +452,14 @@ static void action(int id,void *ctx) {
         return;
     }
     if (dialing || !peer || !peer->authenticated) return;
+    if(id>=RD_UI_CODEC_BASE&&id<RD_UI_CODEC_BASE+4&&rd_windows_peer(peer)){
+        codec_choice=id-RD_UI_CODEC_BASE;bad_formats=0;
+        send_format(peer);
+        if(bridge.pipe||recording||automatic_out)report(L"Для записи и ИИ используется JPEG");
+        else if((codec_choice==1&&!(decoder_mask&RD_FRAME_FLAG_AVC))||
+                (codec_choice==2&&!(decoder_mask&RD_FRAME_FLAG_HEVC)))report(L"Декодер недоступен. Используется JPEG.");
+        return;
+    }
     if(id==RD_UI_BTN_RECORD && !address.files_only) {toggle_recording();return;}
     if(id==RD_UI_BTN_DISPLAY || (id>=RD_UI_DISPLAY_BASE&&id<RD_UI_DISPLAY_BASE+RD_DISPLAY_LIMIT)) {
         if(address.files_only||switching||displays.count==1)return;
@@ -390,6 +490,7 @@ static void action(int id,void *ctx) {
     if (id==RD_UI_BTN_AI && (access & RD_ACCESS_AI)) {
         if (bridge.pipe) {
             disable_agents();
+            send_format(peer);
             rd_ui_status(ui,L"Доступ ИИ-агентов отключён");
         } else if (MessageBoxW(rd_ui_get_window(ui),
             L"Разрешить локальным ИИ-агентам получать снимки этого экрана и запрашивать действия? "
@@ -399,7 +500,7 @@ static void action(int id,void *ctx) {
             else {
                 SetWindowTextW(rd_ui_get_window(ui),L"Remote Desktop   ·   Доступ ИИ-агентов включён");
                 rd_ui_status(ui,L"Доступ ИИ-агентов включён. Нажмите ещё раз для отключения.");
-                rd_connection_send(peer,RD_MSG_QUALITY,quality,sizeof(quality));
+                send_quality(peer);
             }
         }
         return;
@@ -423,9 +524,54 @@ static void action(int id,void *ctx) {
     last_packet=GetTickCount64();
 }
 
+/* Lost transport never resumes authority. Retry ID lookup at most three times.
+   As soon as a peer answers, a new owner decision and any configured OTP are
+   required. A refusal, end message or user cancellation stops the sequence. */
+static void lost_connection(const char *text){
+    int retry=!cancelled&&!remote_closed&&reconnect_allowed&&retries<3&&!address.files_only&&
+        ((peer&&peer->authenticated&&rd_windows_peer(peer))||(!peer&&retries));
+    if(!retry){finish(text);return;}
+    finish(NULL);
+    char state[160];
+    retries++;
+    retry_at=GetTickCount64()+(2000u<<(retries-1));
+    address.login_method=RD_REQUEST;
+    record_attempted=0;
+    snprintf(state,sizeof(state),"Связь прервалась. Новый запрос через %u с · попытка %d из 3",2u<<(retries-1),retries);
+    rd_ui_set_state(ui,RD_UI_STATE_CONNECTING,state);
+}
+static int direct_tick(void){
+    if(!direct)return 0;
+    uint8_t signal[RD_DIRECT_SIGNAL];
+    int n=rd_direct_offer(direct,signal);
+    if(n<0){
+        direct_wanted=0;
+        rd_direct_close(&direct);
+        uint8_t off=RD_ICE_OFF;
+        return rd_connection_send(peer,RD_MSG_DIRECT,&off,1);
+    }
+    if(n&&rd_connection_send(peer,RD_MSG_DIRECT,signal,n))return -1;
+    uint8_t *packet=NULL;uint32_t size=0;
+    if(!rd_direct_read(direct,last_frame+1,&packet,&size))return 0;
+    rd_message_header h={size,RD_MSG_SCREEN_FRAME,RD_PROTOCOL_VERSION};
+    int result=receive_message(peer,&h,packet,NULL);
+    free(packet);
+    if(!result){
+        rd_direct_confirm(direct,last_frame);
+        SetPropW(rd_ui_get_window(ui),L"RD.Direct",(HANDLE)1);
+    }
+    return result;
+}
 static void tick(void *ctx) {
     (void)ctx;
     ULONGLONG now=GetTickCount64();
+    if(retry_at){
+        if(now<retry_at)return;
+        retry_at=0;
+        rd_ui_set_state(ui,RD_UI_STATE_CONNECTING,"Повторное подключение по ID…");
+        dialing=(HANDLE)_beginthreadex(NULL,0,dial,NULL,0,NULL);
+        if(!dialing){finish("Не удалось повторить подключение");return;}
+    }
     if(rd_record_tick(recording,now))end_recording(L"Запись завершена");
     if (dialing) {
         if (WaitForSingleObject(dialing,0)!=WAIT_OBJECT_0) return;
@@ -433,7 +579,7 @@ static void tick(void *ctx) {
         dialing=NULL;
         SecureZeroMemory(pairing,sizeof(pairing));
         if (cancelled || !peer) {
-            finish(cancelled ? "Подключение отменено" : dial_error);
+            lost_connection(cancelled ? "Подключение отменено" : dial_error);
             return;
         }
         otp_requested=0;
@@ -460,19 +606,20 @@ static void tick(void *ctx) {
     }
     if (!peer) return;
     if ((!peer->authenticated && now-started>65000) || now-last_packet>120000) {
-        finish("Время ожидания истекло");
+        lost_connection("Время ожидания истекло");
         return;
     }
     /* A single frame spans multiple TLS records. Limit work per UI tick. */
     for (int i=0;i<96 && GetTickCount64()-now<14;++i) {
         int rc=rd_connection_poll(peer,0);
         if (rc<0) {
-            finish(peer->authenticated ? "Сеанс завершён" : "Подключение отклонено или прервано");
+            lost_connection(peer->authenticated ? "Сеанс завершён" : "Подключение отклонено или прервано");
             return;
         }
         if (!rc) break;
     }
     now=GetTickCount64();
+    if(peer->authenticated&&direct_tick()){finish("Ошибка при получении видео");return;}
     if (peer->authenticated && now-last_ping>1500) {
         last_ping=now;
         rd_connection_send(peer,RD_MSG_PING,&now,sizeof(now));

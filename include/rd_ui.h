@@ -155,6 +155,7 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_RECORD      1017
 #define RD_UI_BTN_DISPLAY     1018
 #define RD_UI_BTN_LOGIN       1019
+#define RD_UI_CODEC_BASE      4200
 #define RD_UI_ENTER_PASSWORD  (WM_APP+142)
 #define RD_UI_DISPLAY_BASE    4100
 

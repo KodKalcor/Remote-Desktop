@@ -31,6 +31,8 @@ int rd_displays_unpack(rd_displays *screens,const void *payload,uint32_t len);
 #define RD_FRAME_MAGIC 0x52444652u  /* "RDFR" */
 #define RD_FRAME_FLAG_RAW 0x00000001u
 #define RD_FRAME_FLAG_JPEG 0x00000002u
+#define RD_FRAME_FLAG_AVC 0x00000004u
+#define RD_FRAME_FLAG_HEVC 0x00000008u
 #define RD_FRAME_WIRE_HEADER_SIZE 40u
 
 typedef struct rd_frame_wire_info {
@@ -84,6 +86,8 @@ typedef enum rd_message_type {
     RD_MSG_SWITCH_LOGIN = 32,
     RD_MSG_TYPE_TEXT = 33,
     RD_MSG_CURSOR = 34,
+    RD_MSG_VIDEO_FORMAT = 35,
+    RD_MSG_DIRECT = 36,
     RD_MSG_ERROR = 255
 } rd_message_type;
 
