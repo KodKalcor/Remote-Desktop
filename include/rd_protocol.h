@@ -10,6 +10,7 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+#define RD_WIN9 "rd9-win"
 #define RD_WIN8 "rd8-win"
 #define RD_WIN7 "rd7-win"
 #define RD_WIN6 "rd6-win"
@@ -91,6 +92,8 @@ typedef enum rd_message_type {
     RD_MSG_VIDEO_FORMAT = 35,
     RD_MSG_DIRECT = 36,
     RD_MSG_DEVICE = 37,
+    RD_MSG_AGENT_SCOPE = 38,
+    RD_MSG_AGENT_TEXT = 39,
     RD_MSG_ERROR = 255
 } rd_message_type;
 

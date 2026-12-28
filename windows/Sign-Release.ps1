@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Initialize,[string]$Version,[string]$Directory)
+param([switch]$Initialize,[string]$Version,[string]$Directory,[string]$WindowsBinaries)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $public=Join-Path $root 'include/rd_release_key.h'
@@ -28,7 +28,8 @@ try {
     if($Version -notmatch '^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$'){throw 'Invalid version'}
     $dir=(Resolve-Path -LiteralPath $Directory).Path
     $data="RDUP1 $Version`n"
-    foreach($suffix in 'win64.msi','win64-user.msi','win64.zip','android-arm64.apk','linux-x86_64.tar.gz','macos-universal.zip','ios-simulator-arm64.zip','ios-device-arm64-unsigned.zip'){
+    $packages='win64.msi','win64-user.msi','win64.zip','android-arm64.apk','linux-x86_64.tar.gz','macos-universal.zip','ios-simulator-arm64.zip','ios-device-arm64-unsigned.zip'
+    foreach($suffix in $packages){
         $file=Get-Item -LiteralPath (Join-Path $dir "Remote-Desktop-$Version-$suffix")
         if(!$file.Length -or $file.Length -gt 256MB){throw 'Unexpected file size'}
         $hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -38,4 +39,25 @@ try {
     $sig=$signer.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
     $data+='sig '+[Convert]::ToHexString($sig).ToLowerInvariant()+"`n"
     [IO.File]::WriteAllText((Join-Path $dir 'RemoteDesktop.updates'),$data,[Text.Encoding]::ASCII)
+    if($WindowsBinaries){
+        # A separate, domain-specific catalog also covers the server package,
+        # notices and the individual Windows binaries after installation.
+        $catalog="RDFILES1 $Version`n"
+        $paths=@('rd-client.exe','rd-host.exe','rd-mcp.exe','rd-relay.exe','rd-service.exe') |
+            ForEach-Object {Join-Path $WindowsBinaries $_}
+        $paths+=@($packages+'nodes-linux-x86_64.tar.gz') | ForEach-Object {Join-Path $dir "Remote-Desktop-$Version-$_"}
+        $paths+=@(Join-Path $dir 'RemoteDesktop.updates')
+        $paths+=@(Join-Path $dir 'THIRD-PARTY-NOTICES.txt')
+        foreach($path in $paths){
+            $file=Get-Item -LiteralPath $path
+            if(!$file.Length -or $file.Length -gt 256MB){throw 'Unexpected file size'}
+            if($file.Extension -eq '.exe' -and $file.VersionInfo.ProductVersion -cne $Version){throw 'Wrong executable version'}
+            $hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $catalog+="$($file.Name) $($file.Length) $hash`n"
+        }
+        $bytes=[Text.Encoding]::ASCII.GetBytes($catalog)
+        $signature=$signer.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
+        $catalog+='sig '+[Convert]::ToHexString($signature).ToLowerInvariant()+"`n"
+        [IO.File]::WriteAllText((Join-Path $dir 'RemoteDesktop.files'),$catalog,[Text.Encoding]::ASCII)
+    }
 } finally {$signer.Dispose();$key.Dispose()}

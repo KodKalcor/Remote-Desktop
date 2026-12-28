@@ -104,6 +104,7 @@ int rd_can_switch(const rd_connection *c);
 int rd_phone_peer(const rd_connection *c);
 int rd_fast_peer(const rd_connection *c);
 int rd_windows_peer(const rd_connection *c);
+int rd_agent_peer(const rd_connection *c);
 int rd_device_peer(const rd_connection *c);
 int rd_device_channel(rd_connection *c,unsigned char out[32]);
 int rd_resume_peer(const rd_connection *c);

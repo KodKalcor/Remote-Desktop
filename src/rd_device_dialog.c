@@ -21,7 +21,9 @@ static void populate(HWND w,device_editor *ed){
     SendDlgItemMessageW(w,2205,CB_RESETCONTENT,0,0);
     for(unsigned i=0;i<ed->book.count;i++){
         const rd_device *d=ed->book.devices+i;
-        SendDlgItemMessageW(w,2205,CB_ADDSTRING,0,(LPARAM)(*d->name?d->name:L"Текущее устройство"));
+        wchar_t label[80];
+        swprintf(label,80,L"%ls%ls",d->mask?L"":L"Блокировка · ",*d->name?d->name:L"Текущее устройство");
+        SendDlgItemMessageW(w,2205,CB_ADDSTRING,0,(LPARAM)label);
     }
     if(!ed->book.count){
         SendDlgItemMessageW(w,2205,CB_ADDSTRING,0,(LPARAM)L"Нет сохранённых устройств");
@@ -43,6 +45,9 @@ static void fields(HWND w,device_editor *ed){
     SetDlgItemTextW(w,2207,text);
     SetDlgItemTextW(w,2208,d->name);
     for(int i=0;i<4;i++)CheckDlgButton(w,2209+i,d->mask&permits[i]?BST_CHECKED:BST_UNCHECKED);
+    EnableWindow(GetDlgItem(w,2214),selected);
+    CheckDlgButton(w,2214,selected&&!d->mask?BST_CHECKED:BST_UNCHECKED);
+    for(int id=2209;id<=2211;id++)EnableWindow(GetDlgItem(w,id),selected&&d->mask);
     EnableWindow(GetDlgItem(w,2212),(d->mask&RD_ACCESS_CONTROL)!=0);
 }
 static int capture(HWND w,device_editor *ed){
@@ -56,6 +61,7 @@ static int capture(HWND w,device_editor *ed){
     }
     wcscpy(d->name,name);d->mask=RD_ACCESS_VIEW;
     for(int i=0;i<4;i++)if(IsDlgButtonChecked(w,2209+i)==BST_CHECKED)d->mask|=permits[i];
+    if(IsDlgButtonChecked(w,2214)==BST_CHECKED)d->mask=0;
     return 1;
 }
 static INT_PTR CALLBACK procedure(HWND w,UINT m,WPARAM a,LPARAM b){
@@ -67,7 +73,7 @@ static INT_PTR CALLBACK procedure(HWND w,UINT m,WPARAM a,LPARAM b){
         rd_style(GetDlgItem(w,2206),RD_SECONDARY,0,PAPER);
         rd_style(GetDlgItem(w,IDOK),RD_PRIMARY,0,PAPER);
         rd_style(GetDlgItem(w,IDCANCEL),RD_SECONDARY,0,PAPER);
-        const int checks[]={2201,2203,2209,2210,2211,2212};
+        const int checks[]={2201,2203,2209,2210,2211,2212,2214};
         for(unsigned i=0;i<ARRAYSIZE(checks);i++)rd_style(GetDlgItem(w,checks[i]),RD_PLAIN,0,PAPER);
         SendDlgItemMessageW(w,2208,EM_SETLIMITTEXT,47,0);
         CheckDlgButton(w,2201,ed->book.advertise?BST_CHECKED:BST_UNCHECKED);
@@ -101,6 +107,12 @@ static INT_PTR CALLBACK procedure(HWND w,UINT m,WPARAM a,LPARAM b){
         memset(ed->book.devices+ed->book.count,0,sizeof(rd_device));
         if(!ed->book.count)CheckDlgButton(w,2203,BST_UNCHECKED);
         ed->index=0;populate(w,ed);fields(w,ed);return TRUE;
+    case 2214:{
+        int on=IsDlgButtonChecked(w,2214)!=BST_CHECKED;
+        for(int i=2209;i<=2211;i++)EnableWindow(GetDlgItem(w,i),on);
+        EnableWindow(GetDlgItem(w,2212),on&&IsDlgButtonChecked(w,2209)==BST_CHECKED);
+        return TRUE;
+    }
     case 2209:{
         int on=IsDlgButtonChecked(w,2209)==BST_CHECKED;
         EnableWindow(GetDlgItem(w,2212),on);
@@ -112,6 +124,12 @@ static INT_PTR CALLBACK procedure(HWND w,UINT m,WPARAM a,LPARAM b){
         unsigned strict=IsDlgButtonChecked(w,2203)==BST_CHECKED;
         if(strict&&!ed->book.listed_only&&MessageBoxW(w,L"Отклонять все подключения с незнакомых устройств? Старые версии и другие платформы без ключа тоже не смогут подключиться.",
             L"Ограничение входа",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)return TRUE;
+        int allowed=0;
+        for(unsigned i=0;i<ed->book.count;i++)if(ed->book.devices[i].mask)allowed=1;
+        if(strict&&!allowed){
+            MessageBoxW(w,L"Оставьте хотя бы одно разрешённое устройство или отключите строгий режим.",
+                        L"Доверенные устройства",MB_ICONWARNING);return TRUE;
+        }
         ed->book.listed_only=strict;
         ed->book.advertise=IsDlgButtonChecked(w,2201)==BST_CHECKED;
         if(rd_trust_write(&ed->book)){

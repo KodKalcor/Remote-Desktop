@@ -10,6 +10,7 @@
 #include "rd_updates.h"
 #include "rd_book.h"
 #include "rd_devices.h"
+#include "rd_audit.h"
 #include "rd_local.h"
 #include "rd_direct.h"
 #include <shellapi.h>
@@ -892,7 +893,7 @@ static LRESULT CALLBACK slider_skin(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR i
 static void settings_page(HWND hwnd,unsigned page) {
     static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
         {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039,2090}},
-        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026,2091}},
+        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026,2091,2092}},
         {0xe7f4,L"Вы задаёте верхний предел. При задержках программа временно снижает качество и частоту кадров.",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
         {0xe767,L"Звук передаётся, если владелец второго компьютера разрешил его в сеансе.",{1004}},
         {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
@@ -920,6 +921,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
+        rd_style(GetDlgItem(hwnd,2092),RD_SECONDARY,0xe9d9,PAPER);
         rd_style(GetDlgItem(hwnd,2091),RD_SECONDARY,0xe72e,PAPER);
         EnableWindow(GetDlgItem(hwnd,2091),!rd_tabs_parent()&&!rd_share_has_peer());
         rd_style(GetDlgItem(hwnd,2090),RD_SECONDARY,0xe77b,PAPER);
@@ -965,6 +967,9 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2074){
         rd_updates_save(hwnd,1);EndDialog(hwnd,IDCANCEL);return TRUE;
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)==2092){
+        rd_audit_dialog(hwnd);return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2091){
         if(!rd_tabs_parent()&&!rd_share_has_peer())rd_devices_dialog(hwnd,NULL);

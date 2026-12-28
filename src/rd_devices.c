@@ -11,13 +11,15 @@
 static int valid_settings(const rd_trust *s){
     if(s->version!=1||s->advertise>1||s->listed_only>1||s->count>RD_DEVICE_LIMIT||
        (s->listed_only&&!s->count))return 0;
+    unsigned allowed=0;
     for(unsigned i=0;i<s->count;i++){
         const rd_device *d=s->devices+i;
         if(!d->name[0]||!wmemchr(d->name,0,ARRAYSIZE(d->name))||wcspbrk(d->name,L"\r\n\t")||
-           !d->mask||d->mask>RD_DEVICE_RIGHTS||!(d->mask&1)||((d->mask&4)&&!(d->mask&2)))return 0;
+           d->mask>RD_DEVICE_RIGHTS||(d->mask&&!(d->mask&1))||((d->mask&4)&&!(d->mask&2)))return 0;
+        if(d->mask)allowed++;
         for(unsigned j=0;j<i;j++)if(!memcmp(d->key,s->devices[j].key,64))return 0;
     }
-    return 1;
+    return !s->listed_only||allowed>0;
 }
 int rd_trust_read(rd_trust *s){
     int rc=rd_secret_load(TRUST,s,sizeof(*s));
@@ -35,7 +37,7 @@ int rd_trust_lookup(rd_device *peer){
     static const unsigned char empty[64]={0};
     if(memcmp(peer->key,empty,64)){
         for(unsigned i=0;i<s.count;i++){
-            if(!memcmp(peer->key,s.devices[i].key,64)){*peer=s.devices[i];return 1;}
+            if(!memcmp(peer->key,s.devices[i].key,64)){*peer=s.devices[i];return peer->mask?1:-2;}
         }
     }
     return s.listed_only?-1:0;

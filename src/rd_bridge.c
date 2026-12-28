@@ -70,6 +70,24 @@ static void say(rd_bridge *b,int error,const char *s) {
     reply(b,error,s,strlen(s));
 }
 
+void rd_bridge_text(rd_bridge *b,uint32_t ticket,int success,const void *bytes,size_t n){
+    if(!rd_bridge_pending(b,ticket))return;
+    if(!n||n>RD_TEXT_LIMIT||memchr(bytes,0,n)||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes,(int)n,NULL,0))
+        say(b,1,"Invalid text response");
+    else reply(b,!success,bytes,n);
+}
+static void monitor_list(rd_bridge *b){
+    if(b->restricted){say(b,1,"Restricted to one application window.");return;}
+    if(!b->displays.count){say(b,1,"Display details unavailable.");return;}
+    char data[1600];int used=snprintf(data,sizeof(data),"{\"active\":%u,\"monitors\":[",b->displays.active);
+    for(unsigned i=0;i<b->displays.count;i++){
+        int n=snprintf(data+used,sizeof(data)-used,"%s{\"monitor\":%u,\"width\":%u,\"height\":%u}",
+                       i?",":"",i+1,b->displays.width[i],b->displays.height[i]);
+        if(n<0||(size_t)n+3>=sizeof(data)-used){say(b,1,"Display list too large.");return;}
+        used+=n;
+    }
+    strcpy(data+used,"]}");say(b,0,data);
+}
 void rd_bridge_answer(rd_bridge *b,int success) {
     if (b->pipe && b->state==RD_PENDING)
         say(b,!success,success ? "Action completed" : "Declined, expired or unavailable");
@@ -85,6 +103,12 @@ int rd_bridge_pending(rd_bridge *b,uint32_t ticket) {
 void rd_bridge_tick(rd_bridge *b,rd_connection *peer,int w,int h,
                     const uint8_t *jpeg,size_t size) {
     if (!b->pipe || !peer || !peer->authenticated) return;
+    if(b->closing){
+        DWORD remaining=0;
+        if(!PeekNamedPipe(b->pipe,NULL,0,NULL,&remaining,NULL)||GetTickCount64()-b->since>600)
+            rd_bridge_close(b);
+        return;
+    }
     if (b->state==RD_LISTEN) {
         if (!ConnectNamedPipe(b->pipe,NULL)) {
             DWORD err=GetLastError();
@@ -116,10 +140,21 @@ void rd_bridge_tick(rd_bridge *b,rd_connection *peer,int w,int h,
     if (rd_parse_call(data,length,w,h,&c)) {
         say(b,1,"Invalid tool, arguments or coordinates");
     } else if (c.tool==RD_STATUS) {
-        char status[96];
-        snprintf(status,sizeof(status),"Connected. Shared screen: %d x %d pixels.",w,h);
+        char status[160];
+        snprintf(status,sizeof(status),"Connected. Shared screen: %d x %d pixels. %s",w,h,
+                 b->restricted?"One window only. Full screenshots disabled.":"Shared desktop.");
         say(b,0,status);
-    } else if (!w || !h || !jpeg) {
+    } else if(c.tool==RD_STOP_AGENT){
+        b->closing=1;b->since=GetTickCount64();say(b,0,"AI access stopped.");
+    } else if(c.tool==RD_MONITORS){
+        monitor_list(b);
+    } else if(c.tool>=RD_SELECT_MONITOR&&!rd_agent_peer(peer)){
+        say(b,1,"Update the remote Windows client for this tool.");
+    } else if(b->restricted&&(c.tool==RD_SCREENSHOT||c.tool==RD_OPEN||c.tool==RD_SELECT_MONITOR)){
+        say(b,1,"Unavailable in single-window mode.");
+    } else if(c.tool==RD_SELECT_MONITOR&&(!b->displays.count||c.x>b->displays.count)){
+        say(b,1,"Monitor not available.");
+    } else if (!w || !h || (!jpeg&&!b->restricted)) {
         say(b,1,"Wait for the first frame");
     } else if (c.tool==RD_SCREENSHOT) {
         if (!size || size>RD_IMAGE_LIMIT) say(b,1,"Frame too large. Reduce quality.");

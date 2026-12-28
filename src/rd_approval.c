@@ -14,14 +14,22 @@ int rd_call_confirm(HWND panel,const rd_call *c) {
     static const wchar_t *names[RD_TOOL_COUNT]={
         L"Состояние",L"Снимок экрана",L"Переместить курсор",L"Щелчок",L"Двойной щелчок",
         L"Щелчок правой кнопкой",L"Прокрутить",L"Перетащить",L"Напечатать текст",
-        L"Нажать клавишу",L"Сочетание клавиш",L"Открыть приложение"
+        L"Нажать клавишу",L"Сочетание клавиш",L"Открыть приложение",
+        L"Список мониторов",L"Переключить монитор",L"Передать заголовок активного окна",
+        L"Передать видимые подписи и координаты элементов активного окна",L"Найти подписи в активном окне",
+        L"Распознать текст в активном окне и передать его агенту",L"Дождаться активного окна",L"Остановить ИИ"
     };
     wchar_t text[1500],arg[1025];
-    if (c->tool>=RD_TYPE) {
+    if(c->tool==RD_SELECT_MONITOR)
+        swprintf(text,1500,L"Переключить показ на монитор %d? Для нового экрана потребуется повторно включить ИИ.",c->x);
+    else if(c->tool==RD_ACTIVE_WINDOW||c->tool==RD_UI_TREE||c->tool==RD_READ_TEXT)
+        swprintf(text,1500,L"%ls.\n\nПроверьте, что в окне нет конфиденциальных данных.",names[c->tool]);
+    else if (c->tool>=RD_TYPE) {
         if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,c->argument,-1,arg,1025)) return 0;
         for (const wchar_t *p=arg;*p;++p)
             if ((*p>=0x202a && *p<=0x202e) || (*p>=0x2066 && *p<=0x2069)) return 0;
-        swprintf(text,1500,L"%ls\n\n%ls",names[c->tool],arg);
+        if(c->tool==RD_WAIT_WINDOW)swprintf(text,1500,L"%ls в течение %d мс. Вернётся только результат поиска.\n\n%ls",names[c->tool],c->steps,arg);
+        else swprintf(text,1500,L"%ls\n\n%ls",names[c->tool],arg);
     } else if (c->tool==RD_DRAG)
         swprintf(text,1500,L"Перетащить (%d, %d) → (%d, %d)",c->x,c->y,c->to_x,c->to_y);
     else if (c->tool==RD_SCROLL)
@@ -55,7 +63,7 @@ static int pointer(int (*apply)(rd_input_event *),int x,int y,int w,int h,
 
 int rd_call_execute(const rd_call *c,rd_input_injector *input,int w,int h,
                     int (*apply)(rd_input_event *)) {
-    if (!input || w<2 || h<2) return -1;
+    if (!input || w<2 || h<2||c->tool<RD_MOVE||c->tool>RD_OPEN) return -1;
     if (c->tool==RD_TYPE) return rd_input_text(input,c->argument);
     if (c->tool==RD_OPEN) {
         wchar_t path[MAX_PATH];

@@ -7,6 +7,7 @@
 #include "rd_background.h"
 #include "rd_updates.h"
 #include "rd_book.h"
+#include "rd_audit.h"
 #include "rd_devices.h"
 #include "rd_otp.h"
 #include "rd_design.h"
@@ -47,6 +48,7 @@ static rd_bridge bridge;
 static int frame_width,frame_height;
 static uint8_t *snapshot;
 static size_t snapshot_size;
+static int agent_limited;
 static rd_transfer file;
 static rd_sound *audio;
 static uint8_t want_audio;
@@ -132,6 +134,7 @@ static void settings(const rd_ui_config *config,void *ctx) {
 static rd_visit active_visit;
 static void remember_address(unsigned rights) {
     if(!address.remember||strlen(address.id)!=9)return;
+    rd_audit(RD_EVENT_CONNECT,rights,0,address.id);
     address.last_connected=(uint64_t)time(NULL);
     if(rd_ui_add_connection(ui,&address))return;
     active_visit=(rd_visit){.when=rd_catalog_time(),.access=rights};
@@ -184,6 +187,11 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         started=last_packet=GetTickCount64();
         return rc;
     }
+    if(h->type==RD_MSG_AGENT_SCOPE){
+        if(!rd_agent_peer(c)||h->payload_size!=1||p[0]>1)return -1;
+        if(agent_limited!=p[0]&&bridge.pipe)disable_agents();
+        agent_limited=p[0];return 0;
+    }
     if (h->type==RD_MSG_ACCESS) {
         if (h->payload_size!=1 || (address.files_only ?
             p[0]!=(RD_ACCESS_FILES_ONLY|RD_ACCESS_EXCHANGE) : (!(p[0]&RD_ACCESS_VIEW)||p[0]>31))) return -1;
@@ -220,6 +228,13 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             report(L"Нет устройства воспроизведения");
         }
         return 0;
+    case RD_MSG_AGENT_TEXT:{
+        uint32_t ticket;
+        if(!rd_agent_peer(c)||h->payload_size<=5||h->payload_size>RD_TEXT_LIMIT+5||p[4]>1)return -1;
+        memcpy(&ticket,p,4);
+        if(access&RD_ACCESS_AI)rd_bridge_text(&bridge,ticket,p[4],p+5,h->payload_size-5);
+        return 0;
+    }
     case RD_MSG_AI_CONFIRM:
     case RD_MSG_AI_RESPONSE: {
         uint32_t ticket;
@@ -299,7 +314,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
                                         info.width,info.height,last_packet))
             end_recording(L"Запись завершена · изменился формат кадра");
         snapshot_size=0;
-        if (!encoded&&bridge.pipe && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
+        if (!encoded&&bridge.pipe&&!agent_limited && h->payload_size>RD_FRAME_WIRE_HEADER_SIZE) {
             size_t n=h->payload_size-RD_FRAME_WIRE_HEADER_SIZE;
             const uint8_t *jpeg=p+RD_FRAME_WIRE_HEADER_SIZE;
             if (n>2 && n<=RD_IMAGE_LIMIT && jpeg[0]==0xff && jpeg[1]==0xd8) {
@@ -341,6 +356,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 
 static void finish(const char *text) {
     if(active_visit.when){
+        rd_audit(RD_EVENT_END,active_visit.access,0,active_visit.id);
         uint64_t now=rd_catalog_time();
         if(now>active_visit.when)active_visit.seconds=(unsigned)min((now-active_visit.when)/1000,31536000ULL);
         rd_book_commit(ui,NULL,0,&active_visit);
@@ -353,7 +369,7 @@ static void finish(const char *text) {
     if (transport) rd_transport_destroy(transport);
     transport=NULL;
     peer=NULL;
-    displays=(rd_displays){0};switching=0;
+    displays=(rd_displays){0};switching=0;agent_limited=0;
     if(IsWindow(rd_ui_get_window(ui)))display_label();
     disable_agents();
     frame_width=frame_height=0;
@@ -503,6 +519,7 @@ static void action(int id,void *ctx) {
             send_format(peer);
             rd_ui_status(ui,L"Доступ ИИ-агентов отключён");
         } else if (MessageBoxW(rd_ui_get_window(ui),
+            agent_limited?L"Подключить ИИ-агентов только к выбранному владельцем окну? Полные снимки недоступны. Каждое чтение и действие нужно подтвердить на удалённом ПК.":
             L"Разрешить локальным ИИ-агентам получать снимки этого экрана и запрашивать действия? "
             L"Содержимое экрана может попасть в контекст модели. Повторное нажатие отключит доступ.",
             L"Подключить ИИ-агентов",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES) {
@@ -639,8 +656,14 @@ static void tick(void *ctx) {
         rd_connection_send(peer,RD_MSG_PING,&now,sizeof(now));
     }
     if (bridge.pipe && (access & RD_ACCESS_AI) && peer->authenticated) {
+        int closing=bridge.closing;
+        bridge.restricted=agent_limited;
+        bridge.displays=displays;
         rd_bridge_tick(&bridge,peer,frame_width,frame_height,snapshot,snapshot_size);
-        if (!bridge.pipe) { disable_agents(); rd_ui_status(ui,L"Время ожидания ИИ-агента истекло"); }
+        if(!bridge.pipe){
+            disable_agents();send_format(peer);
+            rd_ui_status(ui,closing?L"Доступ ИИ отключён":L"Время ожидания ИИ-агента истекло");
+        }
     }
 }
 

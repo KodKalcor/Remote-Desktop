@@ -1,5 +1,7 @@
 #include "rd_session.h"
 #include "rd_devices.h"
+#include "rd_audit.h"
+#include "rd_scope.h"
 #include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_design.h"
@@ -59,7 +61,7 @@ typedef struct sharing {
     rd_monitor_info monitor;
     unsigned char access;
     int login,owner_confirmed,redial,lock_on_end;
-    int proof_pending,identified;
+    int proof_pending,identified,announced,agent_hotkey;
     rd_device viewer;
     uint16_t pointer[3];
     ULONGLONG activity;
@@ -72,6 +74,9 @@ typedef struct sharing {
     int quality, fps, stopped, files_only, otp_pending;
     int width, height;
     rd_call approved;
+    rd_scope scope;
+    rd_inspection *inspection;
+    int agent_switch;
     uint32_t ticket;
     ULONGLONG approved_until;
     HWND approved_target;
@@ -86,6 +91,27 @@ typedef struct sharing {
     rd_sound *audio;
 } sharing;
 static sharing session;
+static void record_event(enum rd_event e,unsigned tool){
+    char tag[13]={0};
+    if(session.identified){
+        wchar_t key[48];
+        rd_key_label(session.viewer.key,key);
+        int n=0;
+        for(int i=0;key[i]&&n<12;i++)if(key[i]!=' ')tag[n++]=(char)key[i];
+    }
+    rd_audit(e,session.access,tool,tag);
+}
+static void failed_login(enum rd_event kind){
+    ULONGLONG now=GetTickCount64();
+    if(!failed_handshakes||now-failed_since>=60000){
+        failed_since=now;failed_handshakes=0;
+    }
+    record_event(kind,0);
+    if(++failed_handshakes>=5){
+        failed_handshakes=0;cooldown_until=now+10000;
+        record_event(RD_EVENT_THROTTLE,0);
+    }
+}
 
 
 static int embedded;
@@ -110,6 +136,8 @@ static void arrange_embedded(int w,int h) {
     show_control(1121,!incoming);
     show_control(1115,paired);
     show_control(1136,paired&&session.identified);
+    show_control(1137,paired&&rd_agent_peer(session.peer)&&!session.files_only);
+    rd_place(panel,1137,199,155,128,32);
     rd_place(panel,1136,109,45,222,28);
     show_control(1114,paired);
     show_control(1122,paired);
@@ -171,6 +199,7 @@ static void arrange(void) {
     }
     show_control(1121,!session.peer);
     show_control(1136,0);
+    show_control(1137,session.peer&&session.peer->authenticated&&rd_agent_peer(session.peer)&&!session.files_only);
     for(int id=1122;id<=1125;id++)show_control(id,0);
     int left=22, span=w-44,half=(span-8)/2;
     int active=session.server!=NULL,paired=session.peer&&session.peer->authenticated;
@@ -189,6 +218,7 @@ static void arrange(void) {
     ShowWindow(GetDlgItem(panel,1111),accepting?SW_SHOWNA:SW_HIDE);
     rd_place(panel,1116,left,320+offset,span-116,31);
     rd_place(panel,1121,left+span-112,320+offset,112,31);
+    rd_place(panel,1137,left+span-112,320+offset,112,31);
     rd_place(panel,1105,left,392+offset,half,27);
     rd_place(panel,1106,left+half+6,392+offset,half+2,27);
     rd_place(panel,1117,left,422+offset,half,27);
@@ -324,6 +354,7 @@ static void style_share(void) {
     rd_style(GetDlgItem(panel,1111),RD_DANGER,0,SIDE);
     rd_style(GetDlgItem(panel,1112),RD_SECONDARY,0xe77f,SIDE);
     rd_style(GetDlgItem(panel,1113),RD_SECONDARY,0xe8a5,SIDE);
+    rd_style(GetDlgItem(panel,1137),RD_QUIET,0xe713,SIDE);
     rd_style(GetDlgItem(panel,1136),RD_QUIET,0xe72e,SIDE);
     rd_style(GetDlgItem(panel,1135),RD_SECONDARY,0xe8b7,SIDE);
     rd_style(GetDlgItem(panel,1114),RD_SECONDARY,0xe8bd,SIDE);
@@ -356,6 +387,8 @@ static void controls(void) {
     }
     if(session.identified&&paired)
         SetDlgItemTextW(panel,1136,*session.viewer.name?session.viewer.name:L"Запомнить устройство");
+    SetDlgItemTextW(panel,1137,session.scope.window?L"Одно окно":L"Окно ИИ");
+    enable(1137,(mask&RD_ACCESS_AI)&&!session.files_only);
     enable(1107,!session.files_only&&(mask&RD_ACCESS_AI)&&IsDlgButtonChecked(panel,1105)==BST_CHECKED);
     enable(1105,!session.files_only&&(mask&RD_ACCESS_CONTROL));
     enable(1106,!session.files_only&&(mask&RD_ACCESS_EXCHANGE));
@@ -421,6 +454,10 @@ static void grant_access(void) {
     }
     if (IsDlgButtonChecked(panel,1106)==BST_CHECKED) mode |= RD_ACCESS_EXCHANGE;
     if (IsDlgButtonChecked(panel,1117)==BST_CHECKED) mode |= RD_ACCESS_SOUND;
+    if(session.scope.window&&(!rd_scope_valid(&session.scope)||!rd_agent_peer(session.peer))){
+        mode&=(unsigned char)~RD_ACCESS_AI;
+        CheckDlgButton(panel,1107,BST_UNCHECKED);
+    }
     mode&=(unsigned char)session.viewer.mask;
     if(!(mode&RD_ACCESS_CONTROL))release_input();
     if(!(mode&RD_ACCESS_SOUND))rd_sound_close(&session.audio);
@@ -430,10 +467,25 @@ static void grant_access(void) {
         }
         mode=RD_ACCESS_EXCHANGE|RD_ACCESS_FILES_ONLY;
     }
+    unsigned prior=session.access;
     session.access = mode;
+    if(first)record_event(RD_EVENT_ACCEPT,0);
+    else if(prior!=mode)record_event(RD_EVENT_PERMISSION,0);
+    if((prior^mode)&RD_ACCESS_AI){
+        record_event(mode&RD_ACCESS_AI?RD_EVENT_AGENT_ALLOW:RD_EVENT_AGENT_OFF,0);
+        if(mode&RD_ACCESS_AI){
+            session.agent_hotkey=!!RegisterHotKey(panel,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F11);
+            SetDlgItemTextW(panel,1115,session.agent_hotkey?L"Ctrl + Alt + F11     Отключить ИИ":L"Снимите галочку «ИИ-агенты» для остановки.");
+        }else{
+            if(session.agent_hotkey)UnregisterHotKey(panel,2);
+            session.agent_hotkey=0;
+            SetDlgItemTextW(panel,1115,L"Ctrl + Alt + F12     Завершить показ");
+        }
+    }
     if((mode&RD_ACCESS_CONTROL)&&registration.policy.lock_on_end)session.lock_on_end=1;
     if (!(mode & RD_ACCESS_EXCHANGE)) rd_file_close(&session.file);
     if (!(mode & RD_ACCESS_AI)) {
+        rd_inspect_cancel(&session.inspection);
         session.approved_until=0;
         SecureZeroMemory(&session.approved,sizeof(session.approved));
     }
@@ -443,12 +495,16 @@ static void grant_access(void) {
     }
     session.peer->authenticated = 1;
     session.last_seen = GetTickCount64();
-    if (rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1) ||
+    unsigned char limited=session.scope.window!=NULL;
+    if (((mode&RD_ACCESS_AI)&&rd_agent_peer(session.peer)&&
+         rd_connection_send(session.peer,RD_MSG_AGENT_SCOPE,&limited,1))||
+        rd_connection_send(session.peer,RD_MSG_ACCESS,&mode,1) ||
         (first&&!session.files_only&&rd_connection_displays(session.peer)&&send_displays())) {
         stop_session(L"Соединение прервано.");
         return;
     }
     status(session.files_only?L"Доступны файлы и чат. Экран не передаётся." :
+           (mode&RD_ACCESS_AI)&&limited?L"ИИ ограничен одним окном. Снимки экрана для ИИ недоступны.":
            mode & RD_ACCESS_AI ? L"ИИ-агенты могут получать снимки экрана. Каждое действие требует вашего подтверждения."
            : mode & RD_ACCESS_CONTROL ? L"Экран виден участнику. Доступны мышь и клавиатура."
                                     : L"Идёт показ экрана. Управление отключено.");
@@ -471,8 +527,10 @@ static void connected(rd_connection *c, void *ctx) {
     session.peer = c;
     session.proof_pending=rd_device_peer(c);
     if(!session.proof_pending&&rd_trust_lookup(&session.viewer)<0){
+        record_event(RD_EVENT_DEVICE_BLOCK,0);
         stop_session(L"Устройство не входит в список разрешённых.");return;
     }
+    if(!session.proof_pending){session.announced=1;record_event(RD_EVENT_REQUEST,0);}
     session.direct_allowed=rd_network_option(L"direct");
     if(rd_login_method(c)==RD_REQUEST) {
         char code[10];
@@ -511,17 +569,7 @@ static void disconnected(rd_connection *c, void *ctx) {
     if (session.peer == c) {
         session.peer = NULL;
         stop_session(L"Участник отключился. Пароль будет обновлён.");
-    } else if(!session.peer && !session.stopped) {
-        ULONGLONG now=GetTickCount64();
-        if(!failed_handshakes||now-failed_since>=60000) {
-            failed_since=now;
-            failed_handshakes=0;
-        }
-        if(++failed_handshakes>=5) {
-            failed_handshakes=0;
-            cooldown_until=now+10000;
-        }
-    }
+    } else if(!session.peer && !session.stopped)failed_login(RD_EVENT_BAD_LOGIN);
 }
 
 static int apply_input(rd_input_event *e) {
@@ -591,10 +639,12 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     if (h->type==RD_MSG_DISCONNECT) return -1;
     if(session.proof_pending){
         if(h->type!=RD_MSG_DEVICE||rd_device_receive(c,data,h->payload_size,&session.viewer)<0){
+            record_event(RD_EVENT_DEVICE_BLOCK,0);
             stop_session(L"Устройство не прошло проверку.");return -1;
         }
         session.proof_pending=0;
         session.identified=h->payload_size==RD_PROOF_BYTES;
+        session.announced=1;record_event(RD_EVENT_REQUEST,0);
         controls();return 0;
     }
     if(h->type==RD_MSG_DEVICE)return -1;
@@ -622,6 +672,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     }
     if(!c->authenticated && session.otp_pending==1 && h->type==RD_MSG_TOTP_CODE) {
         if(h->payload_size!=6 || rd_otp_verify(data)) {
+            failed_login(RD_EVENT_OTP_DENY);
             stop_session(L"Код не принят. Вход заблокирован.");
             return -1;
         }
@@ -662,45 +713,74 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         }
         return 0;
     case RD_MSG_AI_COMMAND: {
-        if (h->payload_size<=4) return -1;
+        if(h->payload_size<=4)return -1;
         uint8_t reply[5]={0};
         memcpy(reply,data,4);
-        session.approved_until=0;
-        rd_call call;
-        if ((session.access & RD_ACCESS_AI) && session.width && session.height &&
-            !rd_parse_call(p+4,h->payload_size-4,session.width,session.height,&call) &&
-            call.tool>RD_SCREENSHOT) {
-            release_input();
-            if (rd_call_confirm(root(),&call) && !session.stopped && (session.access & RD_ACCESS_AI)) {
-                session.approved=call;
-                memcpy(&session.ticket,p,4);
-                session.approved_target=GetForegroundWindow();
-                session.approved_until=GetTickCount64()+3500;
-                return rd_connection_send(c,RD_MSG_AI_CONFIRM,reply,5);
-            }
-            status(L"Запрос ИИ-агента отклонён.");
+        rd_call call={0};
+        if(!(session.access&RD_ACCESS_AI)||session.inspection||session.approved_until||
+           !session.width||!session.height||session.changing||
+           rd_parse_call(p+4,h->payload_size-4,session.width,session.height,&call)||
+           call.tool<=RD_SCREENSHOT||call.tool==RD_STOP_AGENT||call.tool==RD_MONITORS||
+           (call.tool>=RD_SELECT_MONITOR&&!rd_agent_peer(c)))
+            return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,sizeof(reply));
+        release_input();
+        HWND before=GetForegroundWindow();
+        if(rd_scope_permits(&session.scope,&call,&session.monitor,session.width,session.height)&&
+           rd_call_confirm(root(),&call)&&!session.stopped&&(session.access&RD_ACCESS_AI)&&
+           (call.tool==RD_WAIT_WINDOW||call.tool==RD_SELECT_MONITOR||call.tool==RD_OPEN||before==GetForegroundWindow())&&
+           rd_scope_permits(&session.scope,&call,&session.monitor,session.width,session.height)){
+            session.approved=call;
+            memcpy(&session.ticket,p,4);
+            session.approved_target=GetForegroundWindow();
+            session.approved_until=GetTickCount64()+3500;
+            SecureZeroMemory(&call,sizeof(call));
+            return rd_connection_send(c,RD_MSG_AI_CONFIRM,reply,5);
         }
+        record_event(RD_EVENT_AGENT_DENY,call.tool+1);
+        SecureZeroMemory(&call,sizeof(call));
+        status(L"Запрос ИИ-агента отклонён.");
         return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
     }
     case RD_MSG_AI_COMMIT: {
-        if (h->payload_size!=5) return -1;
+        if(h->payload_size!=5||p[4]>1)return -1;
         uint8_t reply[5]={0};
         memcpy(reply,p,4);
-        if (session.approved_until && !memcmp(&session.ticket,p,4)) {
-            int current=session.approved_until>=GetTickCount64() &&
+        if(session.approved_until&&!memcmp(&session.ticket,p,4)){
+            int current=session.approved_until>=GetTickCount64()&&
                 session.approved_target==GetForegroundWindow();
             session.approved_until=0;
-            if (current && p[4]==1 && (session.access & RD_ACCESS_AI)) {
+            rd_call *call=&session.approved;
+            int sent=0;
+            if(current&&p[4]==1&&(session.access&RD_ACCESS_AI)&&!session.changing&&
+               rd_scope_permits(&session.scope,call,&session.monitor,session.width,session.height)){
                 release_input();
-                reply[4]=!rd_call_execute(&session.approved,session.input,session.width,session.height,apply_input);
-                release_input();
-                session.prev_len=0;
+                if(call->tool>=RD_ACTIVE_WINDOW&&call->tool<=RD_WAIT_WINDOW){
+                    if(!rd_inspect_begin(&session.inspection,&session.scope,call,&session.monitor,
+                                        session.width,session.height,session.ticket)){
+                        status(L"ИИ-агент ожидает результат для разрешённого окна.");
+                        SecureZeroMemory(call,sizeof(*call));return 0;
+                    }
+                }else if(call->tool==RD_SELECT_MONITOR){
+                    int next=call->x-1;
+                    if(next==session.monitor.index)reply[4]=1;
+                    else if(next>=0&&next<monitor_count){
+                        session.agent_switch=1;
+                        sent=!swap_monitor(next);
+                        session.agent_switch=0;reply[4]=(uint8_t)sent;
+                    }
+                }else if(call->tool>=RD_MOVE&&call->tool<=RD_OPEN){
+                    reply[4]=!rd_call_execute(call,session.input,session.width,session.height,apply_input);
+                }
+                release_input();session.prev_len=0;
             }
+            unsigned tool=sent?RD_SELECT_MONITOR:call->tool;
             wchar_t action[140];
-            swprintf(action,140,L"ИИ-агент · %hs · %ls",rd_tool_name(session.approved.tool),
-                     reply[4] ? L"выполнено" : L"отменено");
+            swprintf(action,140,L"ИИ-агент · %hs · %ls",rd_tool_name(tool),
+                     reply[4]?L"выполнено":L"отменено");
+            record_event(reply[4]?RD_EVENT_AGENT_OK:RD_EVENT_AGENT_DENY,tool+1);
             status(action);
-            SecureZeroMemory(&session.approved,sizeof(session.approved));
+            SecureZeroMemory(call,sizeof(*call));
+            if(sent)return 0;
         }
         return rd_connection_send(c,RD_MSG_AI_RESPONSE,reply,5);
     }
@@ -824,6 +904,13 @@ static int swap_monitor(int index) {
         rd_screen_destroy(capture);return -1;
     }
     release_input();
+    if(session.agent_switch){
+        unsigned char reply[5]={0};
+        memcpy(reply,&session.ticket,4);reply[4]=1;
+        rd_connection_send(session.peer,RD_MSG_AI_RESPONSE,reply,sizeof(reply));
+    }
+    rd_inspect_cancel(&session.inspection);
+    rd_scope_clear(&session.scope);
     CheckDlgButton(panel,1107,BST_UNCHECKED);
     rd_screen_destroy(session.capture);
     session.capture=capture;
@@ -847,6 +934,7 @@ static void host_on_tick(void) {
     if (session.stopped) return;
     ULONGLONG now=GetTickCount64();
     if (session.approved_until && session.approved_until<now) {
+        record_event(RD_EVENT_AGENT_EXPIRE,session.approved.tool+1);
         session.approved_until=0;
         SecureZeroMemory(&session.approved,sizeof(session.approved));
     }
@@ -861,6 +949,18 @@ static void host_on_tick(void) {
     if (now-session.last_seen>120000) {
         stop_session(L"Нет ответа от участника.");
         return;
+    }
+    if((session.access&RD_ACCESS_AI)&&!rd_scope_valid(&session.scope)){
+        CheckDlgButton(panel,1107,BST_UNCHECKED);grant_access();
+        status(L"Выбранное окно закрыто. Доступ ИИ отключён.");
+    }
+    if(session.inspection){
+        unsigned tool=0;
+        int result=rd_inspect_result(&session.inspection,session.peer,&tool);
+        if(result){
+            record_event(result>0?RD_EVENT_AGENT_OK:RD_EVENT_AGENT_DENY,tool+1);
+            status(result>0?L"Результат передан ИИ.":L"Не удалось выполнить запрос ИИ.");
+        }
     }
     if(session.access&RD_ACCESS_EXCHANGE)rd_file_tick(&session.file,session.peer,status);
     if(session.files_only) return;
@@ -992,10 +1092,14 @@ static int prepare_view(void) {
 }
 
 static void destroy_server(void) {
+    rd_inspect_cancel(&session.inspection);
+    rd_scope_clear(&session.scope);
     rd_record_finish(&incoming_video);
     int used=session.peer!=NULL || session.access;
     if(used)rd_chat_close();
     UnregisterHotKey(panel,1);
+    if(session.agent_hotkey)UnregisterHotKey(panel,2);
+    if(session.announced&&!session.redial)record_event(session.access?RD_EVENT_END:RD_EVENT_DENIED,0);
     rd_sound_close(&session.audio);
     rd_file_close(&session.file);
     release_input();
@@ -1253,7 +1357,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(session.server)destroy_server();
         if(instance)CloseHandle(instance);
         SecureZeroMemory(&registration,sizeof(registration));
-        UnregisterHotKey(hwnd,1);panel=NULL;
+        UnregisterHotKey(hwnd,1);UnregisterHotKey(hwnd,2);panel=NULL;
         return FALSE;
     }
     if (msg==WM_PAINT) { paint_share();return TRUE; }
@@ -1261,6 +1365,13 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_ERASEBKGND) return TRUE;
     INT_PTR color=rd_colors(msg,w,l,embedded?PAPER:SIDE);
     if (color) return color;
+    if(msg==WM_HOTKEY&&w==2&&session.server){
+        if(session.access&RD_ACCESS_AI){
+            CheckDlgButton(hwnd,1107,BST_UNCHECKED);grant_access();
+            status(L"Доступ ИИ отключён. Сеанс продолжается.");
+        }
+        return TRUE;
+    }
     if (msg==WM_HOTKEY && session.server) { stop_session(L"Сеанс остановлен."); return TRUE; }
     if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {
         if (embedded) {
@@ -1272,6 +1383,17 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     }
     if (msg==WM_COMMAND) {
         int id=LOWORD(w);
+        if(id==1137&&session.peer&&session.peer->authenticated&&rd_agent_peer(session.peer)&&
+           !session.files_only&&!ticking){
+            ticking=1;release_input();
+            if(session.access&RD_ACCESS_AI){
+                CheckDlgButton(panel,1107,BST_UNCHECKED);grant_access();
+            }
+            if(rd_scope_pick(root(),&session.scope,&session.monitor))
+                status(session.scope.window?L"Для ИИ выбрано одно окно. Включите ИИ и откройте это окно.":
+                    L"Выбран весь экран. Для доступа снова включите ИИ.");
+            ticking=0;controls();return TRUE;
+        }
         if(id==1136&&session.identified&&session.peer&&session.peer->authenticated&&!ticking){
             rd_device copy=session.viewer;
             ticking=1;
@@ -1280,6 +1402,10 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             if(changed&&session.peer&&session.peer->authenticated&&!session.stopped&&
                !memcmp(copy.key,session.viewer.key,sizeof(copy.key))){
                 session.viewer=copy;
+                if(!copy.mask){
+                    record_event(RD_EVENT_DEVICE_BLOCK,0);
+                    stop_session(L"Владелец заблокировал устройство.");return TRUE;
+                }
                 controls();grant_access();
             }
             return TRUE;
@@ -1381,7 +1507,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             SendDlgItemMessageW(panel,1123,CB_SETCURSEL,3,0);
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
-            if (id==1107 && IsDlgButtonChecked(hwnd,1107))
+            if (id==1107 && IsDlgButtonChecked(hwnd,1107)&&!session.scope.window)
                 status(L"ИИ-агенты смогут получать снимки экрана. Действия требуют подтверждения.");
             controls();
             return TRUE;

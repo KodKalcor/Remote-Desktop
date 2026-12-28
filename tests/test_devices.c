@@ -31,6 +31,10 @@ int main(void){
     CHECK(rd_check_device(channel,frame,sizeof(frame),&viewer)==1&&viewer.mask==1&&!wcscmp(viewer.name,L"Ноутбук"));
     s.devices[0].mask=5;
     CHECK(rd_trust_write(&s)!=0);
+    s.devices[0].mask=0;CHECK(rd_trust_write(&s)!=0);
+    s.listed_only=0;
+    CHECK(!rd_trust_write(&s)&&rd_check_device(channel,frame,sizeof(frame),&viewer)==-2);
+    s.listed_only=1;
     s.count=0;CHECK(rd_trust_write(&s)!=0);
     s.listed_only=0;
     CHECK(!rd_trust_write(&s)&&!rd_check_device(channel,frame,sizeof(frame),&viewer));

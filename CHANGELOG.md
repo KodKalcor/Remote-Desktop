@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-28
+
+- Add a connection test for each relay and an optional local event history on all clients. Show session and permission changes in Windows.
+- Add a block option for device keys, retry cooldown after five failed handshakes or second factors, and notices for background sessions.
+- Expand the Windows MCP and JSON interfaces to 20 tools. Support monitor selection, foreground-window inspection, visible labels, OCR, timeouts and stopping the agent. Require owner approval and recheck the selected window before delivering results.
+- Allow owners to limit agents to one active window and revoke access with Ctrl+Alt+F11. A monitor change or closed target revokes access.
+- Publish a separate signed catalog for release packages, server tools and the five individual Windows executables.
+
 ## [0.8.0] - 2026-12-28
 
 - Add personal HTTPS WebDAV sync with conditional writes and conflict retries across the five clients.

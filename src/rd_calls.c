@@ -22,7 +22,15 @@ static const struct { const char *name,*schema; } tools[RD_TOOL_COUNT]={
     {"type_text", OBJ "\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1024}},\"required\":[\"text\"]}"},
     {"press_key", CHOICE("key",KEY_SET)},
     {"shortcut", CHOICE("keys",COMBOS)},
-    {"open_app", CHOICE("app","\"notepad\",\"calculator\"")}
+    {"open_app", CHOICE("app","\"notepad\",\"calculator\"")},
+    {"list_monitors",ZERO},
+    {"select_monitor", OBJ "\"monitor\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16}},\"required\":[\"monitor\"]}"},
+    {"get_active_window",ZERO},
+    {"get_ui_tree",ZERO},
+    {"find_text", OBJ "\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256}},\"required\":[\"text\"]}"},
+    {"read_text",ZERO},
+    {"wait_for_window", OBJ "\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":100,\"maximum\":10000}},\"required\":[\"title\"]}"},
+    {"stop_agent",ZERO}
 };
 
 const char *rd_tool_name(int i) { return tools[i].name; }
@@ -46,7 +54,21 @@ static int match(yyjson_val *obj,rd_call *c,int w,int h) {
     if (i==RD_TOOL_COUNT) return -1;
     c->tool=(enum rd_tool)i;
     size_t count=yyjson_obj_size(args);
-    if (i==RD_STATUS || i==RD_SCREENSHOT) return count ? -1 : 0;
+    if(i==RD_STATUS||i==RD_SCREENSHOT||i==RD_MONITORS||i==RD_ACTIVE_WINDOW||i==RD_UI_TREE||
+       i==RD_READ_TEXT||i==RD_STOP_AGENT)return count?-1:0;
+    if(i==RD_SELECT_MONITOR)return count==1&&!field(args,"monitor",1,RD_DISPLAY_LIMIT,&c->x)?0:-1;
+    if(i==RD_FIND_TEXT||i==RD_WAIT_WINDOW){
+        const char *key=i==RD_FIND_TEXT?"text":"title";
+        yyjson_val *arg=yyjson_obj_get(args,key);
+        const char *s=yyjson_get_str(arg);
+        if(!s||!*s||strlen(s)>256||strlen(s)!=yyjson_get_len(arg))return -1;
+        for(const unsigned char *p=(const unsigned char *)s;*p;p++)if(*p<32||*p==127)return -1;
+        c->steps=5000;
+        if(count==2&&i==RD_WAIT_WINDOW){
+            if(field(args,"timeout_ms",100,10000,&c->steps))return -1;
+        }else if(count!=1)return -1;
+        strcpy(c->argument,s);return 0;
+    }
     if (i>=RD_MOVE && i<=RD_DRAG) {
         if (field(args,"x",0,w-1,&c->x) || field(args,"y",0,h-1,&c->y)) return -1;
         if (i==RD_SCROLL)

@@ -62,6 +62,10 @@ add_library(rd_core
     src/rd_release.c
     src/rd_catalog.c
     src/rd_health.c
+    src/rd_audit.c
+    src/rd_accessible.c
+    src/rd_scope.c
+    src/rd_ocr.c
     src/rd_local.c
     src/rd_dav_win.c
     src/rd_devices.c
@@ -154,7 +158,7 @@ if (FFmpeg_FOUND)
 endif()
 
 if (WIN32)
-    target_link_libraries(rd_core PRIVATE wtsapi32 uuid ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
+    target_link_libraries(rd_core PRIVATE runtimeobject uiautomationcore wtsapi32 uuid ws2_32 user32 crypt32 dxgi d3d11 gdi32 comctl32 uxtheme dwmapi shell32 advapi32 ole32 oleaut32 psapi)
 endif()
 
 # Every target linking the approval dialog needs the Common Controls v6 manifest.
@@ -206,6 +210,11 @@ if (BUILD_TESTING)
     add_test(NAME trusted_devices COMMAND rd_device_tests)
     rd_desktop_app(rd_health_tests tests/test_health.c)
     add_test(NAME relay_health COMMAND rd_health_tests)
+    rd_desktop_app(rd_ocr_tests tests/test_ocr.c)
+    add_test(NAME windows_ocr COMMAND rd_ocr_tests)
+    set_tests_properties(windows_ocr PROPERTIES SKIP_RETURN_CODE 77)
+    rd_desktop_app(rd_label_tests tests/test_labels.c)
+    add_test(NAME accessible_labels COMMAND rd_label_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
     rd_desktop_app(rd_video_tests tests/test_video.c)
     add_test(NAME video_roundtrip COMMAND rd_video_tests)

@@ -200,6 +200,21 @@ int main(void) {
     CHECK(CALL("{\"name\":\"open_app\",\"arguments\":{\"app\":\"other.exe\"}}"));
     CHECK(CALL("{\"name\":\"read_file\",\"arguments\":{}}"));
     CHECK(CALL("{\"name\":\"type_text\",\"arguments\":{\"text\":\"a\\nb\"}}"));
-    puts("Pairing, coordinates, input and frame tests passed");
+    CHECK(!CALL("{\"name\":\"list_monitors\",\"arguments\":{}}")&&c.tool==RD_MONITORS);
+    CHECK(!CALL("{\"name\":\"select_monitor\",\"arguments\":{\"monitor\":2}}")&&c.x==2);
+    CHECK(CALL("{\"name\":\"select_monitor\",\"arguments\":{\"monitor\":0}}"));
+    CHECK(CALL("{\"name\":\"select_monitor\",\"arguments\":{\"monitor\":17}}"));
+    CHECK(!CALL("{\"name\":\"get_active_window\",\"arguments\":{}}")&&c.tool==RD_ACTIVE_WINDOW);
+    CHECK(!CALL("{\"name\":\"get_ui_tree\",\"arguments\":{}}")&&c.tool==RD_UI_TREE);
+    CHECK(!CALL("{\"name\":\"find_text\",\"arguments\":{\"text\":\"Сохранить\"}}")&&c.tool==RD_FIND_TEXT);
+    CHECK(CALL("{\"name\":\"find_text\",\"arguments\":{\"text\":\"\"}}"));
+    CHECK(CALL("{\"name\":\"find_text\",\"arguments\":{\"text\":\"z\\u0000x\"}}"));
+    CHECK(!CALL("{\"name\":\"read_text\",\"arguments\":{}}")&&c.tool==RD_READ_TEXT);
+    CHECK(CALL("{\"name\":\"read_text\",\"arguments\":{\"path\":\"file\"}}"));
+    CHECK(!CALL("{\"name\":\"wait_for_window\",\"arguments\":{\"title\":\"Hello\"}}")&&c.steps==5000);
+    CHECK(!CALL("{\"name\":\"wait_for_window\",\"arguments\":{\"title\":\"Hello\",\"timeout_ms\":400}}")&&c.steps==400);
+    CHECK(CALL("{\"name\":\"wait_for_window\",\"arguments\":{\"title\":\"Hello\",\"timeout_ms\":10001}}"));
+    CHECK(!CALL("{\"name\":\"stop_agent\",\"arguments\":{}}")&&c.tool==RD_STOP_AGENT);
+    puts("Pairing, coordinates, input, agent arguments and frame tests passed");
     return 0;
 }

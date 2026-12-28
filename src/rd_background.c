@@ -64,6 +64,13 @@ static void refresh(void) {
         if(background)tray(1);
     }
 }
+void rd_background_notice(const wchar_t *message){
+    if(!in_tray||!message||!main_window)return;
+    NOTIFYICONDATAW icon={.cbSize=sizeof(icon),.hWnd=main_window,.uID=1,.uFlags=NIF_INFO,.dwInfoFlags=NIIF_INFO};
+    wcscpy(icon.szInfoTitle,L"Remote Desktop");
+    swprintf(icon.szInfo,ARRAYSIZE(icon.szInfo),L"%.240ls",message);
+    Shell_NotifyIconW(NIM_MODIFY,&icon);
+}
 int rd_background_receiving(void){return enabled&&background&&in_tray&&!blocked;}
 int rd_background_blocked(void){return enabled&&blocked;}
 static void set_background(HWND parent,int add) {

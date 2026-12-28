@@ -175,7 +175,8 @@ static int agent_request(enum agent_mode mode,const char *tool,const char *expec
     CloseHandle(in);
     CloseHandle(out);
     char rpc[1024];
-    const char *args=deny?"{\"x\":10,\"y\":10}":"{}";
+    const char *args=!strcmp(tool,"wait_for_window")?"{\"title\":\"RD-test-absent-window-5577\",\"timeout_ms\":180}":
+                     !strcmp(tool,"select_monitor")?"{\"monitor\":2}":deny?"{\"x\":10,\"y\":10}":"{}";
     int n;
     if(mode==JSON_CLI)n=snprintf(rpc,sizeof(rpc),"{\"name\":\"%s\",\"arguments\":%s}\n",tool,args);
     else if(mode==MODERN_MCP)n=snprintf(rpc,sizeof(rpc),
@@ -198,7 +199,7 @@ static int agent_request(enum agent_mode mode,const char *tool,const char *expec
             if (deny==2) {
                 SendMessageW(window,WM_COMMAND,RD_UI_BTN_AI,0);
                 PostMessageW(dialog,TDM_CLICK_BUTTON,IDYES,0);
-            } else PostMessageW(dialog,TDM_CLICK_BUTTON,IDNO,0);
+            } else PostMessageW(dialog,TDM_CLICK_BUTTON,deny==3?IDYES:IDNO,0);
         }
     }
     char prefix[768]={0},block[16384];
@@ -247,6 +248,17 @@ static int agent_settings(void) {
     if(GetWindowTextLengthW(GetDlgItem(profile,2103))||!IsWindowEnabled(GetDlgItem(profile,2106)))return 0;
     SendMessageW(profile,WM_COMMAND,IDCANCEL,0);
     SendMessageW(settings,WM_COMMAND,2051,0);
+    PostMessageW(settings,WM_COMMAND,2092,0);
+    HWND events=prompt_for(client.dwProcessId,settings);
+    if(!events||!GetDlgItem(events,2223)||!IsDlgButtonChecked(events,2225))return 0;
+    for(unsigned pass=0;pass<2;pass++){
+        SendDlgItemMessageW(events,2225,BM_CLICK,0,0);
+        SendMessageW(events,WM_COMMAND,IDOK,0);
+        PostMessageW(settings,WM_COMMAND,2092,0);
+        events=prompt_for(client.dwProcessId,settings);
+        if(!events||IsDlgButtonChecked(events,2225)!=pass)return 0;
+    }
+    SendMessageW(events,WM_COMMAND,IDCANCEL,0);
     PostMessageW(settings,WM_COMMAND,2091,0);
     HWND devices=prompt_for(client.dwProcessId,settings);
     if(!devices||!GetDlgItem(devices,2201)||IsWindowEnabled(GetDlgItem(devices,2203)))return 0;
@@ -321,8 +333,7 @@ static int frame(int expected) {
     }
     return 0;
 }
-static int select_screen(int index,int width) {
-    PostMessageW(window,WM_COMMAND,RD_UI_DISPLAY_BASE+index,0);
+static int wait_screen(int index,int width) {
     for(int i=0;i<180;i++) {
         wchar_t label[8]={0};
         SendDlgItemMessageW(window,RD_UI_BTN_DISPLAY,WM_GETTEXT,8,(LPARAM)label);
@@ -331,6 +342,35 @@ static int select_screen(int index,int width) {
         Sleep(40);
     }
     return 0;
+}
+static int select_screen(int index,int width) {
+    PostMessageW(window,WM_COMMAND,RD_UI_DISPLAY_BASE+index,0);
+    return wait_screen(index,width);
+}
+static int enable_agents(void) {
+    if(!IsDlgButtonChecked(panel,1107))SendDlgItemMessageW(panel,1107,BM_CLICK,0,0);
+    Sleep(250);
+    PostMessageW(window,WM_COMMAND,RD_UI_BTN_AI,0);
+    HWND allow=prompt_for(client.dwProcessId,NULL);
+    if(!allow)return 0;
+    PostMessageW(allow,WM_COMMAND,IDYES,0);
+    Sleep(400);
+    return mcp("session_status","Connected.",0);
+}
+static int choose_agent_window(HWND test) {
+    PostMessageW(panel,WM_COMMAND,1137,0);
+    HWND picker=prompt_for(server.dwProcessId,panel);
+    if(!picker||!GetDlgItem(picker,2231))return 0;
+    int count=(int)SendDlgItemMessageW(picker,2231,CB_GETCOUNT,0,0);
+    int index=0;
+    for(int i=1;i<count;i++){
+        if((HWND)SendDlgItemMessageW(picker,2231,CB_GETITEMDATA,i,0)==test)index=i;
+    }
+    if(!index&&test){PostMessageW(picker,WM_COMMAND,IDCANCEL,0);return 0;}
+    SendDlgItemMessageW(picker,2231,CB_SETCURSEL,index,0);
+    PostMessageW(picker,WM_COMMAND,IDOK,0);
+    for(int i=0;i<60&&IsWindow(picker);i++)Sleep(40);
+    return !IsWindow(picker)&&!IsDlgButtonChecked(panel,1107);
 }
 static int chat_round_trip(void) {
     PostMessageW(window,WM_COMMAND,RD_UI_BTN_CHAT,0);
@@ -399,7 +439,7 @@ static int use_package(const wchar_t *path,unsigned port,int previous) {
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
-    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"catalog.json",L"webdav.dat",L"viewer.key",L"devices.dat",L"otp.key",L"access.dat",L"connection.ini"};
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"catalog.json",L"webdav.dat",L"events.dat",L"viewer.key",L"devices.dat",L"otp.key",L"access.dat",L"connection.ini"};
     wchar_t name[MAX_PATH];
     for(size_t i=0;i<ARRAYSIZE(files);i++) {
         swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
@@ -707,6 +747,9 @@ int main(int argc,char **argv) {
                 CHECK(agent_request(MODERN_MCP,"screenshot","image/jpeg",0));
                 CHECK(agent_request(JSON_CLI,"session_status","Connected.",0));
                 CHECK(agent_request(JSON_CLI,"screenshot","image/jpeg",0));
+                CHECK(agent_request(JSON_CLI,"list_monitors","monitors",0));
+                CHECK(agent_request(MODERN_MCP,"select_monitor","Declined",1));
+                CHECK(agent_request(JSON_CLI,"wait_for_window","within the requested timeout",3));
                 CHECK(agent_request(JSON_CLI,"click","Declined",1));
                 CHECK(agent_request(MODERN_MCP,"click","Declined",1));
                 CHECK(mcp("click","Declined",1));
@@ -718,12 +761,39 @@ int main(int argc,char **argv) {
                 PostMessageW(allow,WM_COMMAND,IDYES,0);
                 Sleep(300);
                 CHECK(mcp("session_status","Connected.",0));
-                SendDlgItemMessageW(panel,1107,BM_CLICK,0,0);
+                CHECK(mcp("stop_agent","AI access stopped",0));
+                Sleep(700);CHECK(mcp("session_status","No active",0));
+                PostMessageW(window,WM_COMMAND,RD_UI_BTN_AI,0);
+                allow=prompt_for(client.dwProcessId,NULL);CHECK(allow);
+                PostMessageW(allow,WM_COMMAND,IDYES,0);Sleep(400);
+                CHECK(mcp("session_status","Connected.",0));
+                SendMessageW(panel,WM_HOTKEY,2,0);
                 Sleep(300);
                 CHECK(mcp("session_status","No active",0));
                 CHECK(agent_request(MODERN_MCP,"session_status","No active",0));
                 CHECK(agent_request(JSON_CLI,"session_status","No active",0));
                 puts("Legacy MCP, modern MCP and JSON CLI: screenshots, denied actions and revocation passed");
+                CHECK(enable_agents());
+                CHECK(agent_request(MODERN_MCP,"select_monitor","Action completed",3));
+                CHECK(wait_screen(1,640)&&!IsDlgButtonChecked(panel,1107));
+                CHECK(mcp("session_status","No active",0));
+                CHECK(select_screen(0,800));
+                puts("Agent monitor switch required renewed consent");
+                HWND test=CreateWindowExW(0,L"STATIC",L"RD synthetic scoped application",
+                    WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,20,240,180,NULL,NULL,GetModuleHandleW(NULL),NULL);
+                CHECK(test&&choose_agent_window(test));
+                CHECK(enable_agents());
+                CHECK(mcp("session_status","One window only",0));
+                CHECK(mcp("screenshot","Unavailable in single-window",0));
+                CHECK(mcp("list_monitors","Restricted",0));
+                CHECK(mcp("select_monitor","Unavailable in single-window",0));
+                CHECK(DestroyWindow(test));
+                for(int i=0;i<60&&IsDlgButtonChecked(panel,1107);i++)Sleep(50);
+                CHECK(!IsDlgButtonChecked(panel,1107));
+                Sleep(200);
+                CHECK(mcp("session_status","No active",0));
+                CHECK(choose_agent_window(NULL));
+                puts("One-window mode rejected screenshot and monitor access and ended on window close");
             }
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));

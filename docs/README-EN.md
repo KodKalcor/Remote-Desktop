@@ -8,7 +8,7 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-android-arm64.apk) · [All 0.8.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.8.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-android-arm64.apk) · [All 0.9.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.9.0).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
@@ -23,6 +23,10 @@ Open up to five independent sessions in Windows tabs. Drag a file or a folder in
 **Personal WebDAV** is optional. Open **Settings → Interface → Profile and history** on Windows or **WebDAV profile** in the sidebar. Point both clients at the same existing HTTPS folder. Its readable JSON file holds IDs, labels, groups, favorites and the latest 256 sessions. Use a private folder and an app password. Clear operations propagate on the next sync. Remote-access passwords, trusted keys and thumbnails stay local.
 
 **Trusted Windows devices** are opt-in. Enable viewer key sharing under Security, connect, then compare the fingerprint on both ends before saving a permission ceiling on the host. Login and configured two-factor checks still apply. Trusted-only admission excludes older and non-Windows clients.
+
+**Network and events** shows connection times to both relays on request. The session toolbar shows the end-to-end delay. Up to 128 events stay on the device. Windows logs session permissions and agent tool names and outcomes without storing the contents of actions. You can block an individual device key. Enable trusted-only mode to reject unknown or anonymous clients.
+
+For a manual check, download `RemoteDesktop.files` with the release. From a trusted source tree use PowerShell 7.2 or newer to run `./windows/Verify-Release.ps1 -Version 0.9.0 -Catalog ./RemoteDesktop.files -Path ./bin/rd-client.exe`. The catalog also covers release archives and installers.
 
 **Settings → Updates** checks the signed GitHub channel on startup and every six hours. Automatic mode installs between sessions and reports the new version after restart. Approval mode asks before downloading. Manual mode only checks when requested. Use the per-user MSI or a writable folder for unattended Windows updates. System installations may require UAC. Android may request installation permission. On iOS, check for releases and sign the app with your Apple identity.
 
@@ -144,9 +148,16 @@ For other clients, use the full path to `rd-mcp.exe` without arguments. The sett
 | Control the mouse | `move_mouse`, `click`, `double_click`, `right_click`, `scroll`, `drag` |
 | Type text or press keys | `type_text`, `press_key`, `shortcut` |
 | Open Notepad or Calculator | `open_app` |
+| List and select monitors | `list_monitors`, `select_monitor` |
+| Inspect or wait for the foreground window | `get_active_window`, `wait_for_window` |
+| Find visible controls and labels | `get_ui_tree`, `find_text` |
+| Read text with Windows OCR | `read_text` |
+| Disconnect the agent locally | `stop_agent` |
+
+The Windows owner can use **Окно ИИ** to limit the agent to one foreground window. Enable agent access again and focus the selected window. This disables full screenshots, display selection, dragging and app launches for the agent. The human viewer can still see the shared desktop. Window reads and monitor switches require owner approval. **Ctrl+Alt+F11** revokes agent access and leaves the human session open. **Ctrl+Alt+F12** ends sharing.
 
 > [!IMPORTANT]
-> Selecting an agent sets the configuration format. While access is enabled, any local program able to run this copy of `rd-mcp.exe` as your user can request screenshots without further approval. The contents of the shared screen may enter the model's context. Mouse actions, keyboard input and app launches each require confirmation on the host. Requests expire after 30 seconds. To revoke access, click **ИИ-агенты** again in the client or clear the checkbox on the host.
+> Selecting an agent sets the configuration format. While access is enabled, any local program able to run this copy of `rd-mcp.exe` as your user can request screenshots without further approval in full desktop mode. The contents of the shared screen may enter the model's context. Mouse actions, keyboard input and app launches each require confirmation on the host. Requests expire after 30 seconds. To revoke access, click **ИИ-агенты** again in the client or clear the checkbox on the host.
 
 ## Build for Windows
 

@@ -2,9 +2,9 @@ param([Parameter(Mandatory=$true)][string]$Server)
 $ErrorActionPreference='Stop'
 $serverPath=(Resolve-Path -LiteralPath $Server).Path
 $expected=$serverPath.Replace('\','/')
-$names='session_status','screenshot','move_mouse','click','double_click','right_click','scroll','drag','type_text','press_key','shortcut','open_app'
+$names='session_status','screenshot','move_mouse','click','double_click','right_click','scroll','drag','type_text','press_key','shortcut','open_app','list_monitors','select_monitor','get_active_window','get_ui_tree','find_text','read_text','wait_for_window','stop_agent'
 function Assert-Tools($Catalog) {
-    if($Catalog.tools.Count -ne 12 -or (Compare-Object $names $Catalog.tools.name)){throw 'Invalid tool catalog'}
+    if($Catalog.tools.Count -ne 20 -or (Compare-Object $names $Catalog.tools.name)){throw 'Invalid tool catalog'}
     foreach($tool in $Catalog.tools) {
         if($tool.inputSchema.type -ne 'object' -or $tool.inputSchema.additionalProperties -ne $false){throw $tool.name}
     }
@@ -58,4 +58,4 @@ foreach($bad in 'not json','{"name":"open_app","arguments":{"app":"other.exe"}}'
     $result=($bad | & $serverPath --call) | ConvertFrom-Json
     if($LASTEXITCODE -ne 2 -or !$result.isError){throw 'Invalid CLI request accepted'}
 }
-'Four handshake versions, discovery, stateless calls, 12 schemas, nine config formats and CLI validation passed'
+'Four handshake versions, discovery, stateless calls, 20 schemas, nine config formats and CLI validation passed'
