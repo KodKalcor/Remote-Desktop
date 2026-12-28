@@ -8,7 +8,17 @@ sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 image='system-images;android-35;google_apis;x86_64'
 "$sdk/sdkmanager" --install emulator platform-tools 'build-tools;35.0.0' "$image"
+export ANDROID_USER_HOME="$RUNNER_TEMP/rd-android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 printf 'no\n' | "$sdk/avdmanager" create avd --name RDTest --package "$image" --device pixel_6
+if [[ ! -f "$ANDROID_AVD_HOME/RDTest.ini" ]]; then
+    avd=$(find "$HOME" "$RUNNER_TEMP" -name RDTest.ini -type f -print -quit)
+    [[ -n "$avd" ]]
+    export ANDROID_AVD_HOME="$(dirname "$avd")"
+fi
+emulator -list-avds | grep -Fx RDTest
 if [[ ! -w /dev/kvm ]]; then sudo chgrp "$(id -gn)" /dev/kvm; sudo chmod g+rw /dev/kvm; fi
 export ANDROID_SERIAL=emulator-5554
 emulator @RDTest -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
