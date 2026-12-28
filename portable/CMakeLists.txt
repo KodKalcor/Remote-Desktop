@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RemoteDesktop VERSION 0.6.0 LANGUAGES C)
+project(RemoteDesktop VERSION 0.7.0 LANGUAGES C)
 if(APPLE)
     enable_language(OBJC)
 endif()
@@ -61,7 +61,7 @@ if(APPLE)
     set_source_files_properties(apple_update.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(${APP} PRIVATE "-framework Foundation")
     set_target_properties(${APP} PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER dev.kodkalcor.remote
-        MACOSX_BUNDLE_BUNDLE_VERSION 6 MACOSX_BUNDLE_SHORT_VERSION_STRING 0.6.0
+        MACOSX_BUNDLE_BUNDLE_VERSION 7 MACOSX_BUNDLE_SHORT_VERSION_STRING 0.7.0
         XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
     if(IOS)
         file(GLOB icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/apple/*.png")

@@ -15,6 +15,16 @@ static App app;
 static int running=1,click,mx,my;
 static int allowed_control;
 static int broadcasting;
+typedef struct { Uint32 start,frames,latency,fps,kbps; Uint64 bytes; } Playback;
+static Playback video_stats;
+static void measure(Uint32 now){
+    Uint32 elapsed=now-video_stats.start;
+    if(elapsed<1000)return;
+    video_stats.fps=(Uint32)((Uint64)video_stats.frames*1000/elapsed);
+    video_stats.kbps=(Uint32)(video_stats.bytes*8/elapsed);
+    video_stats.start=now;
+    video_stats.frames=0;video_stats.bytes=0;
+}
 static void color(unsigned rgb);
 #include "widgets.h"
 #include "library.h"
@@ -34,6 +44,7 @@ static void stop(const char *text) {
     SDL_DestroyTexture(app.image);app.image=NULL;
     app.access=app.hosting=app.focus=app.mouse_down=0;
     app.state=OFF;pane=0;app.comparison[0]=0;app.personal=0;
+    video_stats=(Playback){0};
     app.seq=app.ack=0;app.fast=0;app.pace=(rd_pacing){0};
     app.menu=app.switch_seq=0;
     app.displays=(rd_displays){0};
@@ -139,6 +150,7 @@ static void screen(int w,int h) {
     int blue=0x2566cd,navy=0x142a43,red=0xc23444;
     color(BG);SDL_RenderClear(app.render);
     if(app.state==ACTIVE && !app.hosting) {
+        measure(SDL_GetTicks());
 #ifdef RD_PHONE
         phone_draw(w,h);
 #else
@@ -154,6 +166,11 @@ static void screen(int w,int h) {
             snprintf(title,sizeof(title),"Экран %u / %u",app.displays.active,app.displays.count);
             if(button(7,4,126,title,navy))app.menu=!app.menu;
         } else text((SDL_Rect){6,3,130,42},app.access&2?"Управление":"Просмотр",0xffffff,1.5);
+        if(w>=645){
+            char details[96];
+            snprintf(details,sizeof(details),"%u мс  ·  %u FPS  ·  %.1f Мбит/с",video_stats.latency,video_stats.fps,video_stats.kbps/1000.);
+            label((SDL_Rect){137,4,w-408,42},details,0xd1e4ff,17,0);
+        }
         if(button(w-260,4,106,"Клавиатура",blue)) {
             if(SDL_IsTextInputActive())SDL_StopTextInput();else SDL_StartTextInput();
         }
@@ -178,6 +195,13 @@ static void screen(int w,int h) {
         return;
     }
     int width=400,x=(w-width)/2,y=SDL_max(0,(h-834)/2);h=SDL_min(h,834);
+    if(app.state==OFF&&slide_from){
+        Uint32 elapsed=SDL_GetTicks()-page_change;
+        if(elapsed<150){
+            float remaining=(150-elapsed)/150.f;
+            x+=(int)(slide_from*22*remaining*remaining*remaining);
+        }else slide_from=0;
+    }
     SDL_Rect area={x,y,width,h};
     SDL_RenderSetViewport(app.render,&area);
     mx-=x;my-=y;
@@ -245,6 +269,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(!a->hosting && type==RD_MSG_ACCESS && n==1 && (p[0]&1) && p[0]<=31) {
         if(a->state==WAIT) {
             a->state=ACTIVE;
+            video_stats=(Playback){.start=SDL_GetTicks()};
             int idx=remember();
             int preset=idx>=0&&book.per_device?book.people[idx].quality:book.quality;
 #ifdef RD_PHONE
@@ -311,6 +336,11 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         if(p[0]){a->displays.active=p[0];a->frame=(SDL_Rect){0};SDL_DestroyTexture(a->image);a->image=NULL;}
         return 0;
     }
+    if(type==RD_MSG_PONG&&n==8){
+        uint64_t stamp;memcpy(&stamp,p,8);
+        Uint32 rtt=SDL_GetTicks()-(Uint32)stamp;
+        if(rtt<30000)video_stats.latency=rtt;
+    }
     if(type==RD_MSG_SCREEN_FRAME) {
         rd_frame_wire_info f;
         int w,h,c;
@@ -326,6 +356,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
             a->w=w;a->h=h;
         }
         int err=!a->image || SDL_UpdateTexture(a->image,NULL,pixels,w*4);
+        if(!err){video_stats.frames++;video_stats.bytes+=n;}
         stbi_image_free(pixels);
 #ifdef RD_PHONE
         if(!err){
@@ -457,7 +488,7 @@ int main(int argc,char **argv) {
     if(!app.render)app.render=SDL_CreateRenderer(app.window,-1,SDL_RENDERER_SOFTWARE);
     if(!app.render||rd_identity(&app))return 1;
     if(!prepare_fonts())return 1;
-    library(0);
+    library(0);appearance(0);
     if(argc==2 && !strcmp(argv[1],"--self-test")) {
         int w=0,h=0;
         unsigned char *rgb=NULL;

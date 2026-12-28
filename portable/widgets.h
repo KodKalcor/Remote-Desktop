@@ -5,8 +5,17 @@
 #include "rd_pair.h"
 extern const unsigned char rd_typeface[],rd_icon[];
 extern const int rd_icon_size;
-enum { PAPER=0xffffff, BG=0xf5f7fb, INK=0x172b47, MUTED=0x536780, BLUE=0x1762df,
-       TINT=0xe7efff, LINE=0xd9e1ef, RED=0xda424c, GREEN=0x008767 };
+static int night;
+#define PAPER (night?0x1d2a3a:0xffffff)
+#define BG    (night?0x101924:0xf5f7fb)
+#define INK   (night?0xf3f7ff:0x172b47)
+#define MUTED (night?0xacbdd2:0x536780)
+#define BLUE  (night?0x84b6ff:0x1762df)
+#define TINT  (night?0x253e60:0xe7efff)
+#define LINE  (night?0x52667e:0xd9e1ef)
+#define GREEN (night?0x65d9ad:0x008767)
+#define RED   (night?0xff818b:0xda424c)
+#define ACCENT_TEXT (night?0x0b1b2e:0xffffff)
 static SDL_Texture *atlas,*logo;
 static stbtt_packedchar glyph[256];
 static float baseline;
@@ -100,7 +109,7 @@ static int hit(SDL_Rect r) {
 static int button(int x,int y,int w,const char *s,int bg) {
     SDL_Rect r={x,y,w,42};
     rounded(r,9,bg);
-    label((SDL_Rect){x+5,y,w-10,42},s,bg==TINT?BLUE:bg==PAPER?INK:PAPER,20,0);
+    label((SDL_Rect){x+5,y,w-10,42},s,bg==TINT?BLUE:bg==PAPER?INK:(bg==BLUE||bg==RED)?ACCENT_TEXT:0xffffff,20,0);
     return hit(r);
 }
 static void star(int x,int y,int on) {

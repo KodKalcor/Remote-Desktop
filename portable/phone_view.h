@@ -187,7 +187,7 @@ static void keybar(void) {
         const char *s=ph.line;
         if(strlen(s)>58){s+=strlen(s)-58;while((*s&192)==128)s++;}
         label((SDL_Rect){22,y+3,w-91,38},*s?s:ph.keyboard==CHAT_KEYS?"Сообщение":"Ввести текст на ПК",*s?INK:MUTED,19,1);
-        rounded((SDL_Rect){w-54,y+2,42,40},16,BLUE);icon(w-33,y+21,11,PAPER);
+        rounded((SDL_Rect){w-54,y+2,42,40},16,BLUE);icon(w-33,y+21,11,ACCENT_TEXT);
         if(hit((SDL_Rect){w-59,y,59,46}))send_line();
         y+=46;
     }
@@ -233,7 +233,7 @@ static void chat_draw(void) {
             for(int j=0;j<lines;j++){
                 if(y+23*j>ph.bottom||y+23*j<20)continue;
                 char next=s[offsets[j+1]];s[offsets[j+1]]=0;
-                label((SDL_Rect){x+12,y+7+23*j,ph.width-114,23},s+offsets[j],ph.mine[i]?PAPER:INK,19,1);
+                label((SDL_Rect){x+12,y+7+23*j,ph.width-114,23},s+offsets[j],ph.mine[i]?ACCENT_TEXT:INK,19,1);
                 s[offsets[j+1]]=next;
             }
         }
@@ -250,7 +250,7 @@ static int option(int x,int y,const char *name,int on) {
     rounded(r,9,PAPER);
     label((SDL_Rect){x+13,y,295,42},name,INK,19,1);
     rounded((SDL_Rect){x+308,y+9,43,24},12,on?BLUE:LINE);
-    rounded((SDL_Rect){x+(on?329:310),y+11,20,20},10,PAPER);
+    rounded((SDL_Rect){x+(on?329:310),y+11,20,20},10,0xffffff);
     return hit(r);
 }
 static void sheet(void) {
@@ -299,9 +299,10 @@ static void sheet(void) {
         label((SDL_Rect){x,y,364,48},id,BLUE,30,0);
         snprintf(str,sizeof(str),"Экран %d / %d    %d x %d",SDL_max(app.displays.active,1),SDL_max(app.displays.count,1),app.w,app.h);
         label((SDL_Rect){x,y+57,364,45},str,INK,22,0);
-        snprintf(str,sizeof(str),"Задержка %d мс     %d кадр/с",ph.latency,ph.framerate);
+        snprintf(str,sizeof(str),"Задержка %u мс     %u кадр/с",video_stats.latency,video_stats.fps);
         label((SDL_Rect){x,y+104,364,45},str,INK,21,0);
-        label((SDL_Rect){x,y+155,364,45},app.phone_protocol?"Windows   /   TLS":"Защищённое соединение TLS",GREEN,19,0);
+        snprintf(str,sizeof(str),"%.2f Мбит/с   ·   JPEG   ·   TLS",video_stats.kbps/1000.);
+        label((SDL_Rect){x,y+155,364,45},str,GREEN,19,0);
         if(button(x,y+223,364,"Вернуться к рабочему столу",BLUE))panel(BASE);
     } else if(ph.panel==FILES) {
         if(!(app.access&8)){label((SDL_Rect){x,y,364,50},"Нужно разрешение «Файлы и текст»",MUTED,20,0);return;}
@@ -366,7 +367,7 @@ static void learn(void) {
 static void phone_draw(int w,int h) {
     phone_size(w,h);
     Uint32 now=SDL_GetTicks();
-    if(now-ph.last_stats>=1000){ph.framerate=ph.frame_count*1000/(now-ph.last_stats);ph.frame_count=0;ph.last_stats=now;}
+    measure(now);
     if(ph.pending&&now-ph.requested>6000){ph.pending=0;tip("Экран пока недоступен");}
     if(ph.opened&&!ph.gesture&&now-ph.last_menu>9000)ph.opened=ph.branch=0;
     click=ph.overlay;ph.overlay=0;
@@ -384,10 +385,10 @@ static void phone_draw(int w,int h) {
             }
         }
         SDL_RenderSetClipRect(app.render,NULL);
-    }else label((SDL_Rect){0,h/3,w,40},"Ожидание изображения",PAPER,22,0);
+    }else label((SDL_Rect){0,h/3,w,40},"Ожидание изображения",0xffffff,22,0);
     if(clip.movie){
         rounded((SDL_Rect){12,11,101,32},14,RED);
-        label((SDL_Rect){12,11,101,32},"Запись",PAPER,19,0);
+        label((SDL_Rect){12,11,101,32},"Запись",0xffffff,19,0);
     }
     if(ph.panel==WALK)learn();
     else if(ph.panel)sheet();

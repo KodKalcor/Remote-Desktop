@@ -16,6 +16,15 @@ public final class ScreenShare extends Service {
     private VirtualDisplay display;
     private ImageReader reader;
     private HandlerThread capture;
+    private Handler frames;
+    private int density;
+    private boolean closed;
+    private final MediaProjection.Callback changes = new MediaProjection.Callback() {
+        @Override public void onStop() { stopSelf(); }
+        @Override public void onCapturedContentResize(int width, int height) {
+            if (display != null) resize(width, height);
+        }
+    };
     private int token;
     private long last;
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -44,20 +53,12 @@ public final class ScreenShare extends Service {
             Intent grant = intent.getParcelableExtra("grant");
             projection = getSystemService(MediaProjectionManager.class)
                 .getMediaProjection(Activity.RESULT_OK,grant);
-            projection.registerCallback(new MediaProjection.Callback(){
-                @Override public void onStop(){stopSelf();}
-            }, new Handler(Looper.getMainLooper()));
-            DisplayMetrics m = new DisplayMetrics();
-            getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(m);
-            DesktopActivity.width=m.widthPixels;DesktopActivity.height=m.heightPixels;
-            float ratio = Math.min(1f, 1920f/Math.max(m.widthPixels,m.heightPixels));
-            int w = (int)(m.widthPixels*ratio), h = (int)(m.heightPixels*ratio);
+            projection.registerCallback(changes, new Handler(Looper.getMainLooper()));
+            DisplayMetrics m = metrics();
             capture = new HandlerThread("Approved screen sharing");
             capture.start();
-            reader = ImageReader.newInstance(w,h,PixelFormat.RGBA_8888,2);
-            reader.setOnImageAvailableListener(this::read, new Handler(capture.getLooper()));
-            display = projection.createVirtualDisplay("Remote Desktop", w,h,m.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(),null,null);
+            frames = new Handler(capture.getLooper());
+            resize(m.widthPixels, m.heightPixels);
             if (display == null) stopSelf();
             else if (DesktopActivity.selected!=null) {
                 Intent launch = getPackageManager().getLaunchIntentForPackage(DesktopActivity.selected);
@@ -66,10 +67,61 @@ public final class ScreenShare extends Service {
         } catch (RuntimeException error) { stopSelf(); }
         return START_NOT_STICKY;
     }
-    private void read(ImageReader source) {
+    private DisplayMetrics metrics() {
+        DisplayMetrics m = new DisplayMetrics();
+        getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(m);
+        return m;
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (display != null && Build.VERSION.SDK_INT < 34) {
+            DisplayMetrics m = metrics();
+            resize(m.widthPixels, m.heightPixels);
+        }
+    }
+    // A projection token creates exactly one display, including across rotations.
+    // Suspend gesture delivery until the new surface has produced its first frame.
+    private synchronized void resize(int width, int height) {
+        if (closed || token != DesktopActivity.pending || DesktopActivity.stopped ||
+            width <= 0 || height <= 0 || projection == null) return;
+        int dpi = metrics().densityDpi;
+        if (reader != null && width == DesktopActivity.width &&
+            height == DesktopActivity.height && density == dpi) return;
+        DesktopActivity.ready = false;
+        DesktopActivity.frame.set(null);
+        float ratio = Math.min(1f, 1920f / Math.max(width, height));
+        int w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+        ImageReader next = null;
+        try {
+            next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
+            next.setOnImageAvailableListener(this::read, frames);
+            if (display == null) {
+                display = projection.createVirtualDisplay("Remote Desktop", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.getSurface(), null, null);
+                if (display == null) throw new IllegalStateException("Display unavailable");
+            } else {
+                display.resize(w, h, dpi);
+                display.setSurface(next.getSurface());
+            }
+            if (reader != null) {
+                reader.setOnImageAvailableListener(null, null);
+                reader.close();
+            }
+            reader = next;
+            DesktopActivity.width = width;
+            DesktopActivity.height = height;
+            density = dpi;
+            last = 0;
+        } catch (RuntimeException error) {
+            if (next != null) next.close();
+            stopSelf();
+        }
+    }
+    private synchronized void read(ImageReader source) {
+        if (closed || source != reader) return;
         try (Image im = source.acquireLatestImage()) {
             if (im == null || DesktopActivity.frame.get()!=null || DesktopActivity.stopped ||
-                token != DesktopActivity.pending || SystemClock.elapsedRealtime()-last < 55) return;
+                token != DesktopActivity.pending || SystemClock.elapsedRealtime()-last < 32) return;
             last = SystemClock.elapsedRealtime();
             Image.Plane p = im.getPlanes()[0];
             ByteBuffer b = p.getBuffer();
@@ -85,9 +137,11 @@ public final class ScreenShare extends Service {
                 DesktopActivity.frame.compareAndSet(null,out);
                 DesktopActivity.ready=true;
             }
-        } catch (IllegalStateException closed) { stopSelf(); }
+        } catch (IllegalStateException | IndexOutOfBoundsException error) { stopSelf(); }
     }
-    @Override public void onDestroy() {
+    @Override public synchronized void onDestroy() {
+        closed = true;
+        if (projection != null) projection.unregisterCallback(changes);
         if (token == DesktopActivity.pending) {
             DesktopActivity.stopped=true;DesktopActivity.ready=false;
             DesktopActivity.selected=null;DesktopActivity.allowed=java.util.Collections.emptySet();DesktopActivity.frame.set(null);

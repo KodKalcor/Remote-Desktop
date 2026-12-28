@@ -8,10 +8,10 @@ typedef struct { SDL_FingerID id; float x,y; int down; } ContactPoint;
 typedef struct {
     int width,height,bottom,panel,keyboard,mode,paused,follow,visible,quality,adaptive,sharp;
     int left,opened,branch,hover,hot,moving,step,unread,mods,pending,monitor_page,overlay;
-    int scroll,chat_n,chat_offset,auto_keyboard,sound,frame_count,framerate,latency;
+    int scroll,chat_n,chat_offset,auto_keyboard,sound;
     unsigned rate;
     SDL_AudioDeviceID speaker;
-    Uint32 stamp,notice_until,press_at,tap_at,hub_at,last_move,last_menu,last_stats,last_adapt,requested;
+    Uint32 stamp,notice_until,press_at,tap_at,hub_at,last_move,last_menu,last_adapt,requested;
     float zoom,ox,oy,pointer_x,pointer_y,anchor,cx,cy,inner,outer,hub,fit;
     float start_x,start_y,prev_x,prev_y,tap_x,tap_y,initial_span,span,scroll_delta;
     int cursor,dragging,moved,second,gesture,stack,mouse,prev_w,prev_h;
@@ -130,7 +130,7 @@ static void follow_pointer(void) {
 }
 static void phone_begin(int preset) {
     ph=(Phone){.pointer_x=.5f,.pointer_y=.5f,.anchor=.48f,.zoom=1,.quality=preset,
-        .visible=1,.follow=1,.last_menu=SDL_GetTicks(),.last_stats=SDL_GetTicks()};
+        .visible=1,.follow=1,.last_menu=SDL_GetTicks()};
     ph.mode=(book.touch_prefs&1);
     ph.auto_keyboard=!!(book.touch_prefs&2);
     ph.left=!!(book.touch_prefs&4);
@@ -180,7 +180,6 @@ static int phone_packet(int type,const unsigned char *p,unsigned n) {
             uint64_t stamp;memcpy(&stamp,p,8);
             Uint32 ping=SDL_GetTicks()-(Uint32)stamp;
             if(ping<30000){
-                ph.latency=ping;
                 if(ph.adaptive&&SDL_GetTicks()-ph.last_adapt>5000){
                     push_quality(ping>300?0:ping>130?SDL_min(1,ph.quality):ph.quality);
                     ph.last_adapt=SDL_GetTicks();

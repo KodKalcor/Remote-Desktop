@@ -205,7 +205,6 @@ static void media_frame(const unsigned char *p,unsigned n) {
     unsigned char *jpeg=realloc(clip.jpg,n);
     if(!jpeg){free(clip.jpg);clip.jpg=NULL;clip.size=0;return;}
     memcpy(jpeg,p,n);clip.jpg=jpeg;clip.size=n;
-    ph.frame_count++;
 }
 static void media_stop(void) {
     media_revoke();finish_movie();free(clip.jpg);

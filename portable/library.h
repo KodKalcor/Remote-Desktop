@@ -14,6 +14,15 @@ static int profile_path(char out[2048],const char *name) {
     SDL_free(dir);
     return n<0||n>=2048?-1:0;
 }
+static void appearance(int save){
+    char path[2048];
+    if(profile_path(path,"theme"))return;
+    FILE *f=fopen(path,save?"wb":"rb");
+    if(!f)return;
+    if(save)fputc(night?'1':'0',f);
+    else night=fgetc(f)=='1';
+    fclose(f);
+}
 static void library(int save) {
     char path[2048];
     if(profile_path(path,"contacts.v1"))return;

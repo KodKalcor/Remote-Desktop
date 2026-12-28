@@ -42,7 +42,15 @@ int main(void){
     SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,1080,2250,32,SDL_PIXELFORMAT_RGBA32);
     CHECK(s&&(app.render=SDL_CreateSoftwareRenderer(s))&&prepare_fonts());
     SDL_RenderSetLogicalSize(app.render,432,900);
-    app.window=NULL;app.image=logo;app.w=1920;app.h=1080;app.phone_protocol=1;
+    video_stats=(Playback){.start=1000,.frames=48,.bytes=250000};
+    measure(3000);CHECK(video_stats.fps==24&&video_stats.kbps==1000);
+    measure(3999);CHECK(video_stats.fps==24);
+    measure(4000);CHECK(!video_stats.fps&&!video_stats.kbps);
+    app.state=OFF;pane=2;click=1;mx=216;my=458;screen(432,900);
+    CHECK(night&&PAPER!=0xffffff&&INK==0xf3f7ff);
+    click=1;mx=216;my=458;screen(432,900);
+    CHECK(!night&&PAPER==0xffffff);
+    pane=0;click=0;app.window=NULL;app.image=logo;app.w=1920;app.h=1080;app.phone_protocol=1;
     app.state=ACTIVE;app.access=27;app.displays.count=3;app.displays.active=2;
     book.touch_prefs=8;phone_begin(1);screen(432,900);
     CHECK(app.frame.x==0&&app.frame.y==0&&app.frame.w==432&&app.frame.h==243);
@@ -90,7 +98,8 @@ int main(void){
     CHECK(messages[RD_MSG_TYPE_TEXT]==1&&messages[RD_MSG_INPUT]==before);
     CHECK(!safe_name("../note")&&safe_name("note.txt"));
     CHECK(!rd_receive(&app,RD_MSG_CHAT,(const unsigned char*)"hello",5)&&ph.unread==1);
-    for(int i=SETTINGS;i<=LEAVE;i++){panel(i);screen(432,900);}
+    for(night=0;night<2;night++)for(int i=SETTINGS;i<=LEAVE;i++){panel(i);screen(432,900);}
+    night=0;
     panel(BASE);screen(900,432);CHECK(ph.outer*2<=ph.bottom);
     app.image=NULL;phone_stop();SDL_DestroyRenderer(app.render);SDL_FreeSurface(s);SDL_Quit();
     puts("Mobile wheel, keyboard, monitors, gestures, zoom, chat and revocation passed");

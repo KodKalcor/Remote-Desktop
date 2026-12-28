@@ -1,4 +1,7 @@
+static Uint32 page_change;
+static int slide_from;
 static void navigate(int p) {
+    if(pane!=p){page_change=SDL_GetTicks();slide_from=(p==0?-1:1);}
     select_field(0);pane=p;guide=ask=0;app.personal=0;
     memset(app.pass,0,sizeof(app.pass));memset(newpass,0,sizeof(newpass));memset(repeat,0,sizeof(repeat));
     app.status[0]=0;
@@ -37,7 +40,7 @@ static void header(int inner,const char *s) {
     label((SDL_Rect){inner?55:132,0,inner?320:202,62},s,INK,25,1);
     if(!inner) {
         rounded((SDL_Rect){354,20,22,22},11,app.hosting?GREEN:BLUE);
-        label((SDL_Rect){354,18,22,24},"i",PAPER,20,0);
+        label((SDL_Rect){354,18,22,24},"i",ACCENT_TEXT,20,0);
         if(hit((SDL_Rect){340,0,60,62}))navigate(3);
     }
 }
@@ -52,7 +55,7 @@ static int toggle(int y,const char *s,int *value) {
     rounded(r,9,PAPER);
     label((SDL_Rect){31,y,278,46},s,INK,19,1);
     rounded((SDL_Rect){319,y+10,47,26},13,*value?BLUE:LINE);
-    rounded((SDL_Rect){*value?343:322,y+13,20,20},10,PAPER);
+    rounded((SDL_Rect){*value?343:322,y+13,20,20},10,0xffffff);
     if(hit(r)){*value=!*value;library(1);return 1;}return 0;
 }
 static void contacts(int h) {
@@ -149,20 +152,23 @@ static void home(int h) {
         header(1,"Настройки");
         label((SDL_Rect){21,74,354,33},"Изображение и скорость",MUTED,19,1);
         profile(-1,115);
-        toggle(172,"Качество для каждого устройства",&book.per_device);
-        toggle(225,"Сохранять историю сеансов",&book.history);
-        toggle(278,"Показывать значки устройств",&book.preview);
-        if(button(18,333,175,"Пароль и доступ",TINT))navigate(6);
+        toggle(163,"Качество для каждого устройства",&book.per_device);
+        toggle(211,"Сохранять историю сеансов",&book.history);
+        toggle(259,"Показывать значки устройств",&book.preview);
+        if(button(18,309,175,"Пароль и доступ",TINT))navigate(6);
 #ifndef RD_PHONE_TEST
-        if(button(200,333,182,"Обновления",BLUE))navigate(8);
+        if(button(200,309,182,"Обновления",BLUE))navigate(8);
 #endif
 #ifdef __ANDROID__
-        if(button(18,385,364,touch_available()?"Управление включено в Android":"Настроить управление с ПК",TINT))touch_settings();
+        if(button(18,359,364,touch_available()?"Управление включено в Android":"Настроить управление с ПК",TINT))touch_settings();
 #endif
-        int clear_y=385;
+        int clear_y=359;
 #ifdef __ANDROID__
-        clear_y=439;
+        clear_y=409;
 #endif
+        int former=night;
+        toggle(clear_y+49,"Тёмная тема",&night);
+        if(night!=former)appearance(1);
         if(button(18,clear_y,364,ask?"Подтвердить очистку":"Очистить историю сеансов",ask?RED:TINT)){
             if(ask){
                 for(int i=0;i<24;i++)if(!book.people[i].star)book.people[i]=(Contact){0};
