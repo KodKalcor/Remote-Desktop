@@ -10,6 +10,10 @@ on:
         type: choice
         options: [both, android, ios, ios-intel]
         default: both
+      previous_android:
+        description: Optional previous signed APK version for a live update on the disposable Android emulator
+        type: string
+        default: ''
 permissions:
   actions: read
   contents: read
@@ -43,12 +47,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: inputs.previous_android == ''
         with:
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
           name: android-arm64
           path: pkg
       - name: Run APK on a clean emulator
+        env:
+          RD_PREVIOUS_ANDROID: ${{ inputs.previous_android }}
         run: bash tests/launch-android.sh
       - uses: actions/upload-artifact@v4
         if: always()

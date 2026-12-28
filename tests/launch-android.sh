@@ -34,6 +34,10 @@ done
 abi=$(adb shell getprop ro.product.cpu.abilist)
 echo "Device ABIs $abi"
 [[ "$abi" = *arm64-v8a* ]]
+if [[ -n "${RD_PREVIOUS_ANDROID:-}" ]]; then
+    bash tests/upgrade-android.sh
+    exit 0
+fi
 keytool -genkeypair -keystore "$RUNNER_TEMP/test-keystore" -storepass changeme -keypass changeme \
   -keyalg RSA -keysize 2048 -alias emulator -dname 'CN=Emulator Test' -validity 1
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/test-keystore" --ks-pass pass:changeme \
