@@ -1,0 +1,79 @@
+name: Check mobile packages
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Run number (ID) of a Portable builds run on main
+        type: string
+        required: true
+      target:
+        type: choice
+        options: [both, android, ios]
+        default: both
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require this repository's manual build on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build_run }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and
+              .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/portable.yml"'
+
+  android:
+    needs: package
+    if: inputs.target != 'ios'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          name: android-arm64
+          path: pkg
+      - name: Run APK on a clean emulator
+        run: bash tests/launch-android.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screen
+          path: screens/*.png
+          retention-days: 3
+          if-no-files-found: warn
+
+  ios:
+    needs: package
+    if: inputs.target != 'android'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          name: ios-simulator-arm64
+          path: pkg
+      - name: Install and launch the simulator bundle
+        run: bash tests/launch-ios.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-screen
+          path: screens/*.png
+          retention-days: 3
+          if-no-files-found: warn

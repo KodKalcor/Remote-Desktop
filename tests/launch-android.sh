@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The emulator is created inside a fresh GitHub-hosted runner. Its disposable
+# signing key is never used to publish packages.
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" = true && "$RUNNER_ENVIRONMENT" = github-hosted && "$(uname -s)" = Linux && -e /dev/kvm ]]
+mkdir screens
+sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+image='system-images;android-35;google_apis;x86_64'
+"$sdk/sdkmanager" --install emulator platform-tools 'build-tools;35.0.0' "$image"
+printf 'no\n' | "$sdk/avdmanager" create avd --name RDTest --package "$image" --device pixel_6
+if [[ ! -w /dev/kvm ]]; then sudo chgrp "$(id -gn)" /dev/kvm; sudo chmod g+rw /dev/kvm; fi
+export ANDROID_SERIAL=emulator-5554
+emulator @RDTest -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+emulator_pid=$!
+trap 'adb emu kill || true' EXIT
+for n in {1..120}; do
+    kill -0 "$emulator_pid" || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+    boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+    [[ "$boot" != 1 ]] || break
+    sleep 3
+done
+[[ "$boot" = 1 ]]
+abi=$(adb shell getprop ro.product.cpu.abilist)
+echo "Device ABIs $abi"
+[[ "$abi" = *arm64-v8a* ]]
+keytool -genkeypair -keystore "$RUNNER_TEMP/test-keystore" -storepass changeme -keypass changeme \
+  -keyalg RSA -keysize 2048 -alias emulator -dname 'CN=Emulator Test' -validity 1
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/test-keystore" --ks-pass pass:changeme \
+    --out "$RUNNER_TEMP/emulator.apk" pkg/*-unsigned.apk
+adb install "$RUNNER_TEMP/emulator.apk"
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+app=dev.kodkalcor.remote
+adb shell am start -W -n "$app/.DesktopActivity"
+sleep 9
+check_app(){
+    adb shell pidof "$app" || { adb logcat -d -b crash | tail -40; exit 1; }
+    adb shell dumpsys activity activities | grep -F "$app/.DesktopActivity" | sed -n '1,2p'
+}
+check_app
+adb exec-out screencap -p > screens/android-home.png
+width=$(adb shell wm size | tail -1 | awk '{print $NF}' | cut -dx -f1)
+tap(){
+    adb shell input tap "$(($1*width/400))" "$(($2*width/400+width/18))"
+    sleep 1
+}
+tap 29 31
+adb exec-out screencap -p > screens/android-menu.png
+tap 122 372
+adb exec-out screencap -p > screens/android-settings.png
+tap 280 333
+adb exec-out screencap -p > screens/android-updates.png
+check_app
+adb shell am force-stop "$app"
+adb shell am start -W -n "$app/.DesktopActivity"
+sleep 4
+check_app
+adb shell am force-stop "$app"
