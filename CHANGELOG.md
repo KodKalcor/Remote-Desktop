@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-28
+
+- Stop pending Windows updates when the update mode changes, clean up interrupted downloads and explain the selected mode in settings.
+- Show the installed version once in the app on Android, Linux and macOS. A Windows client running in the tray can report the update without interrupting background reception.
+- Verify staged desktop packages again before installing. Retry temporary network failures and show the result of a manual check on mobile.
+- Correct screen updates along monitor edges, after size changes and when many regions change at once. Stop capturing a disconnected display.
+- Improve small icons, punctuation and Android system bar contrast. Keep iPhone controls and remote gestures inside the visible area in both orientations.
+- Add upgrade checks for both Windows installers, Windows ZIP, Linux and macOS. Cover mobile launch and older Windows peers.
+- Verify public downloads and package signatures before updating the signed channel. Include the release checklist and the verification command in the repository.
+
 ## [0.9.0] - 2026-12-28
 
 - Add a connection test for each relay and an optional local event history on all clients. Show session and permission changes in Windows.

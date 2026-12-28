@@ -890,6 +890,14 @@ static LRESULT CALLBACK slider_skin(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR i
     return DefSubclassProc(w,msg,a,b);
 }
 
+static void update_help(HWND hwnd) {
+    const wchar_t *help=IsDlgButtonChecked(hwnd,2072)?
+        L"Фоновые проверки отключены. Нажмите «Проверить сейчас», чтобы узнать о новой версии и решить, устанавливать ли её.":
+        IsDlgButtonChecked(hwnd,2071)?
+        L"Проверяем GitHub при запуске и каждые 6 часов. После завершения сеанса установим обновление, перезапустим программу и сообщим номер версии.":
+        L"Проверяем GitHub при запуске и каждые 6 часов. Перед загрузкой покажем номер версии и размер пакета. Для установки нужно ваше согласие.";
+    SetDlgItemTextW(hwnd,1502,help);
+}
 static void settings_page(HWND hwnd,unsigned page) {
     static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
         {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039,2090}},
@@ -900,13 +908,14 @@ static void settings_page(HWND hwnd,unsigned page) {
         {0xe7c8,L"Автоматические записи сохраняются без звука в папке «Видео» текущего пользователя.",{2031,2032,2033}},
         {0xe943,L"Выберите, какие действия сможет запрашивать ИИ-агент. Доступ включается отдельно для каждого сеанса.",{2024}},
         {0xe774,L"По умолчанию соединение идёт через сервер. Настройки прямой передачи и повторного запроса действуют со следующего сеанса.",{2061,2080,2081,2082,2083}},
-        {0xe895,L"Проверка при запуске и каждые 6 часов. Установка после сеанса с перезапуском. В автоматическом режиме сообщим, когда новая версия уже установлена.",{2070,2071,2072,2073,2074}}
+        {0xe895,NULL,{2070,2071,2072,2073,2074}}
     };
     if(page>=ARRAYSIZE(sections))return;
     wchar_t heading[64];
     GetDlgItemTextW(hwnd,2050+page,heading,ARRAYSIZE(heading));
     SetDlgItemTextW(hwnd,1500,heading);
-    SetDlgItemTextW(hwnd,1502,sections[page].help);
+    if(page==8)update_help(hwnd);
+    else SetDlgItemTextW(hwnd,1502,sections[page].help);
     for(unsigned i=0;i<ARRAYSIZE(sections);i++){
         rd_style(GetDlgItem(hwnd,2050+i),i==page?RD_TINT:RD_QUIET,sections[i].icon,PAPER);
         for(unsigned j=0;j<ARRAYSIZE(sections[i].controls)&&sections[i].controls[j];j++)
@@ -954,6 +963,8 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,60));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
         for(int i=2001;i<=2002;i++)SetWindowSubclass(GetDlgItem(hwnd,i),slider_skin,1,0);
+        for(int i=2070;i<=2072;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
+        rd_textfont(GetDlgItem(hwnd,2073),14,500);
         rd_style(GetDlgItem(hwnd,2074),RD_SECONDARY,0xe72c,PAPER);
         rd_updates_controls(hwnd);
         settings_page(hwnd,0);
@@ -965,8 +976,12 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,LOWORD(w)==2060?1131:1132,(LPARAM)hwnd);
         return TRUE;
     }
+    if(msg==WM_COMMAND&&LOWORD(w)>=2070&&LOWORD(w)<=2072&&HIWORD(w)==BN_CLICKED){
+        update_help(hwnd);return TRUE;
+    }
     if(msg==WM_COMMAND&&LOWORD(w)==2074){
-        rd_updates_save(hwnd,1);EndDialog(hwnd,IDCANCEL);return TRUE;
+        if(rd_updates_save(hwnd,1))EndDialog(hwnd,IDCANCEL);
+        return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2092){
         rd_audit_dialog(hwnd);return TRUE;
@@ -1029,7 +1044,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_COMMAND && (LOWORD(w)==IDOK || LOWORD(w)==IDCANCEL)) {
         rd_ui_config *c=(rd_ui_config *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
         if (LOWORD(w)==IDOK) {
-            rd_updates_save(hwnd,0);
+            if(!rd_updates_save(hwnd,0))return TRUE;
             rd_network_options(hwnd,1);
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);

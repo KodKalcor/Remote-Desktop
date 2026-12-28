@@ -8,6 +8,10 @@
 /portable/android/local.properties
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.dpapi
+*.mobileprovision
 *.exe
 *.dll
 *.pdb

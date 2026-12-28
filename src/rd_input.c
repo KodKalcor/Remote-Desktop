@@ -42,8 +42,12 @@ static int touch_ensure_init(rd_input_injector *inj) {
     inj->touch_initialized = 1;
     HMODULE user32 = GetModuleHandleA("user32.dll");
     if (user32) {
-        inj->touch_init = (InitializeTouchInjectionFn)GetProcAddress(user32, "InitializeTouchInjection");
-        inj->touch_inject = (InjectTouchInputFn)GetProcAddress(user32, "InjectTouchInput");
+        FARPROC init = GetProcAddress(user32, "InitializeTouchInjection");
+        FARPROC inject = GetProcAddress(user32, "InjectTouchInput");
+        _Static_assert(sizeof(init) == sizeof(inj->touch_init), "Unexpected function pointer size");
+        _Static_assert(sizeof(inject) == sizeof(inj->touch_inject), "Unexpected function pointer size");
+        memcpy(&inj->touch_init, &init, sizeof(init));
+        memcpy(&inj->touch_inject, &inject, sizeof(inject));
     }
     if (inj->touch_init && inj->touch_inject) {
         if (inj->touch_init(10, 3 /* TOUCH_FEEDBACK_DEFAULT */)) {

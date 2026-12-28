@@ -58,6 +58,15 @@ try {
         $bytes=[Text.Encoding]::ASCII.GetBytes($catalog)
         $signature=$signer.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
         $catalog+='sig '+[Convert]::ToHexString($signature).ToLowerInvariant()+"`n"
-        [IO.File]::WriteAllText((Join-Path $dir 'RemoteDesktop.files'),$catalog,[Text.Encoding]::ASCII)
+        $catalogPath=Join-Path $dir 'RemoteDesktop.files'
+        [IO.File]::WriteAllText($catalogPath,$catalog,[Text.Encoding]::ASCII)
+        # Restrict the release list to named packages. Never include a key,
+        # a local profile or other files that happen to be in this folder.
+        $published=($paths + @($catalogPath)) | Where-Object { [IO.Path]::GetExtension($_) -ne '.exe' }
+        $sums=foreach($path in $published | Sort-Object { [IO.Path]::GetFileName($_) }){
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($path)
+        }
+        if($sums.Count -ne 12){throw 'Unexpected file count'}
+        [IO.File]::WriteAllLines((Join-Path $dir 'SHA256SUMS.txt'),[string[]]$sums,[Text.Encoding]::ASCII)
     }
 } finally {$signer.Dispose();$key.Dispose()}

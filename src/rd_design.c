@@ -305,6 +305,16 @@ static void paint_button(HWND w,face *f) {
             }
         }
         rd_label(&p,14,p.h-37,p.w-26,28,text,15,600,RGB(255,255,255),0);
+    } else if (f->check==2) {
+        /* Retain native auto-radio grouping, keyboard navigation and accessibility. */
+        int on=SendMessageW(w,BM_GETCHECK,0,0)==BST_CHECKED, y=(p.h-18)/2;
+        COLORREF ring=enabled&&(on||hot)?BRAND:MUTED;
+        bg=on&&enabled?SOFT:enabled?blend(base,SOFT,f->fade):base;
+        rd_box(&p,0,0,p.w,p.h,7,bg,bg);
+        rd_box(&p,12,y,18,18,9,ring,ring);
+        rd_box(&p,14,y+2,14,14,7,bg,bg);
+        if(on)rd_box(&p,17,y+5,8,8,4,ring,ring);
+        rd_label(&p,41,0,p.w-51,p.h,text,15,on?600:400,enabled?(on?BRAND:INK):MUTED,0);
     } else if (f->check) {
         int on=flags&BST_CHECKED, y=(p.h-17)/2;
         COLORREF fill=on ? BRAND:PAPER;
@@ -383,7 +393,8 @@ void rd_style(HWND w,enum rd_variant style,wchar_t icon,COLORREF base) {
     if(!f) {
         f=calloc(1,sizeof(*f));
         if (!f || !SetWindowSubclass(w,face_handler,1,(DWORD_PTR)f)) {free(f);return;}
-        f->check=(GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK)==BS_AUTOCHECKBOX;
+        LONG_PTR kind=GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK;
+        f->check=kind==BS_AUTORADIOBUTTON?2:kind==BS_AUTOCHECKBOX;
     }
     f->style=style;f->icon=icon;f->side=base==SIDE;
     InvalidateRect(w,NULL,FALSE);

@@ -318,7 +318,7 @@ static rd_ai_action action_from_name(const char *name) {
 static int has_word_ci(const char *s, const char *needle) {
     size_t n = strlen(needle);
     for (const char *p = s; *p; p++) {
-        int i = 0;
+        size_t i = 0;
         while (i < n && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
             i++;
         if (i != n) continue;
@@ -395,9 +395,9 @@ int rd_ai_parse(const char *json, rd_ai_command *c) {
     };
     int found = 0;
     for (size_t i = 0; i < sizeof(arg_keys) / sizeof(arg_keys[0]); i++) {
-        char buf[512];
+        char buf[sizeof(c->argument)];
         if (json_key_str(json, arg_keys[i], buf, sizeof(buf)) == 0) {
-            strncpy(c->argument, buf, sizeof(c->argument) - 1);
+            memcpy(c->argument, buf, strlen(buf) + 1);
             found = 1;
             break;
         }

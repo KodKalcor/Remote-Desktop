@@ -479,6 +479,7 @@ int rd_encoder_set_bitrate(rd_encoder *enc, int bitrate_kbps) {
     param.rc.i_vbv_max_bitrate = bitrate_kbps * 2;
     return x264_encoder_reconfig(enc->x264_handle, &param) == 0 ? 0 : -1;
 #else
+    (void)bitrate_kbps;
     return -1;
 #endif
 }

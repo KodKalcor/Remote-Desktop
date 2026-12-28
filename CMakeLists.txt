@@ -104,10 +104,7 @@ add_library(rd_core
     src/rd_preview.c
     src/rd_design.c
     src/rd_share.c
-    src/rd_ai_tools.c
-    src/rd_nl_parser.c
     src/rd_service.c
-    src/rd_screen_analyze.c
 )
 target_include_directories(rd_core PUBLIC include)
 target_include_directories(rd_core PRIVATE ${qr_SOURCE_DIR}/c)
@@ -142,9 +139,14 @@ if(MINGW)
     target_link_options(rd_core INTERFACE -static -static-libgcc)
 endif()
 
+# The historical local SDK is independent of the approved network tools.
+# Keep it available for source users without linking it into any client.
+add_library(rd_legacy_sdk STATIC EXCLUDE_FROM_ALL
+    src/rd_ai_tools.c src/rd_nl_parser.c src/rd_screen_analyze.c)
+target_link_libraries(rd_legacy_sdk PUBLIC rd_core)
 if (Tesseract_FOUND)
-    target_link_libraries(rd_core PRIVATE Tesseract::tesseract)
-    target_compile_definitions(rd_core PRIVATE HAVE_TESSERACT)
+    target_link_libraries(rd_legacy_sdk PRIVATE Tesseract::tesseract)
+    target_compile_definitions(rd_legacy_sdk PRIVATE HAVE_TESSERACT)
 endif()
 
 if (x264_FOUND)
@@ -216,6 +218,8 @@ if (BUILD_TESTING)
     rd_desktop_app(rd_label_tests tests/test_labels.c)
     add_test(NAME accessible_labels COMMAND rd_label_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
+    rd_desktop_app(rd_region_tests tests/test_regions.c)
+    add_test(NAME changed_regions COMMAND rd_region_tests)
     rd_desktop_app(rd_video_tests tests/test_video.c)
     add_test(NAME video_roundtrip COMMAND rd_video_tests)
     rd_desktop_app(rd_direct_tests tests/test_direct.c)
@@ -247,6 +251,14 @@ if (BUILD_TESTING)
         add_test(NAME dpi_rendering COMMAND rd_dpi_tests)
         rd_desktop_app(rd_background_tests tests/test_background.c)
         add_test(NAME background_lifecycle COMMAND rd_background_tests)
+        set_tests_properties(background_lifecycle PROPERTIES TIMEOUT 15)
+        if(Python3_Interpreter_FOUND)
+            rd_desktop_app(rd_update_dialog tests/release_upgrade.c)
+            add_dependencies(rd_update_dialog rd-client)
+            add_test(NAME update_settings COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_upgrade.py"
+                "$<TARGET_FILE:rd_update_dialog>" "$<TARGET_FILE:rd-client>" - settings)
+        endif()
         rd_desktop_app(rd-test-host src/host_main.c)
         target_sources(rd-test-host PRIVATE tests/test_surface.c)
         rd_desktop_app(rd_windows_tests tests/test_windows.c)
@@ -264,7 +276,8 @@ install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
 install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png
-    res/mobile-session.png res/mobile-screens.png res/mobile-keys.png DESTINATION res COMPONENT desktop)
+    res/mobile-session.png res/mobile-screens.png res/mobile-keys.png res/windows-updates.png
+    res/mobile-updates.png DESTINATION res COMPONENT desktop)
 install(FILES "${juice_SOURCE_DIR}/LICENSE" DESTINATION licenses/libjuice COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)

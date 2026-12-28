@@ -2,6 +2,7 @@
   <img src="res/logo-header.svg" alt="Remote Desktop" width="1000"><br><br>
   <a href="#подключение">Подключение</a> •
   <a href="#возможности">Возможности</a> •
+  <a href="#обновления">Обновления</a> •
   <a href="#ретранслятор">Ретранслятор</a> •
   <a href="#ии-агенты">ИИ-агенты</a> •
   <a href="#сборка-для-windows">Сборка</a><br>
@@ -11,11 +12,11 @@
 **Remote Desktop** позволяет показать экран через интернет, передать управление мышью и клавиатурой, обменяться файлами и сообщениями. Введите ID и запросите доступ у владельца или войдите по паролю.
 
 <p align="center">
-  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64-user.msi"><b>Установить для Windows x64 · 0.9.0</b></a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64.msi">MSI со службой</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-win64.zip">Windows ZIP</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.9.0/Remote-Desktop-0.9.0-android-arm64.apk">Android APK</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.9.0">Linux, macOS и iOS</a>
+  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.0.0/Remote-Desktop-1.0.0-win64-user.msi"><b>Установить для Windows x64 · 1.0.0</b></a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.0.0/Remote-Desktop-1.0.0-win64.msi">MSI со службой</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.0.0/Remote-Desktop-1.0.0-win64.zip">Windows ZIP</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.0.0/Remote-Desktop-1.0.0-android-arm64.apk">Android APK</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.0.0">Linux, macOS и iOS</a>
 </p>
 
 <p align="center"><img src="res/windows-home.png" alt="Главное окно Remote Desktop в Windows" width="900"></p>
@@ -28,7 +29,7 @@
 | Android ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ экрана, по отдельному разрешению касания и жесты в выбранных приложениях |
 | iOS ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ через ReplayKit. Для всего экрана нужны подписанное расширение и App Groups. Управление iPhone извне не поддерживается |
 
-Версия 0.9.0 предназначена для тестирования. Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
+Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
 
 ## Вкладки и файлы
 
@@ -74,12 +75,18 @@
 | Спрашивать | Сначала показывает номер версии и размер пакета. Скачивание и установка начинаются после подтверждения. |
 | Никогда | Фоновых проверок нет. Нажмите **Проверить сейчас**, чтобы обновиться вручную. |
 
+<p align="center">
+  <img src="res/windows-updates.png" width="620" alt="Режимы обновления в Windows">
+  &nbsp;
+  <img src="res/mobile-updates.png" width="206" alt="Проверка обновлений на Android">
+</p>
+
 В Windows для установки без прав администратора подойдёт **MSI для текущего пользователя** или ZIP в личной папке. Для системного MSI Windows может запросить права администратора. Установщик проверяет подпись списка пакетов, размер и SHA-256 выбранного файла. Подпись канала обновлений и подпись издателя Windows проверяются отдельно. У этих сборок пока нет сертификата Authenticode.
 
 Для ручной проверки скачайте `RemoteDesktop.files` из того же выпуска. Из доверенной копии исходников выполните в PowerShell 7.2 или новее команду ниже, указав свои пути к файлам. Подойдут и архивы с GitHub, и отдельные EXE.
 
 ```powershell
-.\windows\Verify-Release.ps1 -Version 0.9.0 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
+.\windows\Verify-Release.ps1 -Version 1.0.0 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
 ```
 
 На Linux и macOS приложению нужен доступ на запись в папку установки. Android может запросить разрешение на установку. Для перехода со старого отладочного APK с другим ключом может потребоваться удаление прежней версии вместе с её данными. На iPhone доступна проверка версии с переходом на GitHub. Для установки на устройство нужна подпись Apple.
@@ -273,3 +280,5 @@ cmake --install out/desktop --prefix out/portable --component desktop --strip
 ```powershell
 .\windows\Build-Msi.ps1 -Package out/portable -Wix out/wix -Notices out/THIRD-PARTY-NOTICES.txt
 ```
+
+Для установки в профиль пользователя добавьте `-PerUser`. Как подписать пакеты и включить новую версию в канал обновлений, описано в [инструкции по выпуску](https://github.com/KodKalcor/Remote-Desktop/blob/main/updates/README.md).

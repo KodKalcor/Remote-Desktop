@@ -16,11 +16,38 @@ static int stage_created(void){
     if(list==INVALID_HANDLE_VALUE)return 0;
     FindClose(list);return 1;
 }
+static int settings_test(HWND client,const wchar_t *ini){
+    for(int pass=0;pass<2;pass++){
+        CHECK(PostMessageW(client,WM_COMMAND,1004,0));
+        HWND dialog=NULL;
+        for(int i=0;i<200;i++){
+            dialog=visible(L"#32770");
+            if(dialog&&GetDlgItem(dialog,2074))break;
+            Sleep(25);
+        }
+        CHECK(dialog&&GetDlgItem(dialog,2074));
+        SendMessageW(dialog,WM_COMMAND,2058,0);
+        CHECK(IsDlgButtonChecked(dialog,2072)&&IsWindowVisible(GetDlgItem(dialog,2074))&&
+              IsWindowEnabled(GetDlgItem(dialog,2074)));
+        for(int id=2072;id>=2070;id--){
+            SendDlgItemMessageW(dialog,id,BM_CLICK,0,0);
+            for(int j=2070;j<=2072;j++)CHECK(!!IsDlgButtonChecked(dialog,j)==(id==j));
+            wchar_t help[384]={0};
+            SendDlgItemMessageW(dialog,1502,WM_GETTEXT,384,(LPARAM)help);
+            CHECK(wcsstr(help,id==2072?L"отключены":id==2071?L"перезапустим":L"согласие"));
+        }
+        if(pass)SendDlgItemMessageW(dialog,2072,BM_CLICK,0,0);
+        SendMessageW(dialog,WM_COMMAND,pass?IDOK:IDCANCEL,0);
+        CHECK(GetPrivateProfileIntW(L"updates",L"mode",9,ini)==2&&!stage_created());
+    }
+    return 0;
+}
 int main(int argc,char **argv){
     CHECK(argc==2);
     int accept=!strcmp(argv[1],"ask-yes")||!strcmp(argv[1],"manual-yes");
     int ask=!strcmp(argv[1],"ask")||!strcmp(argv[1],"ask-yes");
-    int manual=!strcmp(argv[1],"manual")||!strcmp(argv[1],"manual-yes");
+    int settings=!strcmp(argv[1],"settings");
+    int manual=settings||!strcmp(argv[1],"manual")||!strcmp(argv[1],"manual-yes");
     CHECK(ask||manual||!strcmp(argv[1],"auto"));
     wchar_t cwd[MAX_PATH],desktop_name[64],exe[MAX_PATH],ini[MAX_PATH],net[MAX_PATH];
     DWORD n=GetCurrentDirectoryW(MAX_PATH,cwd);
@@ -64,6 +91,10 @@ int main(int argc,char **argv){
         if(client)main=client;
         stage|=stage_created();
         int restarted=WaitForSingleObject(pi.hProcess,0)==WAIT_OBJECT_0;
+        if(settings&&client){
+            CHECK(!stage&&!restarted&&!settings_test(client,ini));
+            success=1;break;
+        }
         if(popup){
             wchar_t caption[128]={0};
             GetWindowTextW(popup,caption,128);

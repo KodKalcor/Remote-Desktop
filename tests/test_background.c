@@ -2,13 +2,15 @@
  * register for startup, request elevation, or send an icon to Explorer. */
 #define UNICODE
 #include "rd_identity.h"
+#include "rd_updates.h"
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
-static int icons;
+static int icons,notifications;
 static BOOL fake_notify(DWORD action,NOTIFYICONDATAW *icon) {
     if(action==NIM_ADD&&icon->hIcon)icons++;
     if(action==NIM_DELETE)icons--;
+    if(action==NIM_MODIFY&&(icon->uFlags&NIF_INFO)&&wcsstr(icon->szInfo,RD_VERSION_W))notifications++;
     return TRUE;
 }
 #define Shell_NotifyIconW fake_notify
@@ -28,6 +30,15 @@ int main(void) {
     CHECK(host&&!rd_background_existing(1));
     rd_background_init(host,1,1);
     CHECK(!IsWindowVisible(host)&&icons==1&&rd_background_receiving());
+    CHECK(WritePrivateProfileStringW(L"updates",L"mode",L"2",file));
+    CHECK(WritePrivateProfileStringW(L"updates",L"receipt",RD_VERSION_W,file));
+    rd_updates_init(host);
+    rd_updates_tick(host,0);
+    CHECK(!notifications);
+    rd_updates_tick(host,1);
+    rd_updates_tick(host,1);
+    CHECK(notifications==1&&!IsWindowVisible(host)&&rd_background_receiving());
+    KillTimer(host,RD_UPDATE_TIMER);
     CHECK(rd_background_events(host,RD_SHOW,0,0,0,1)&&IsWindowVisible(host));
     CHECK(rd_background_events(host,WM_CLOSE,0,0,0,1)&&!IsWindowVisible(host)&&IsWindow(host));
     CHECK(rd_background_events(host,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0,0,1));

@@ -46,7 +46,11 @@ static int allowed(const wchar_t *host){
            !_wcsicmp(host,L"release-assets.githubusercontent.com")||!_wcsicmp(host,L"objects.githubusercontent.com");
 }
 /* No shell, credentials, executable names or mirror URLs from the channel. */
-static size_t download(const char *url,FILE *file,char *memory,DWORD limit) {
+static int cancelled(volatile LONG *stop){
+    return stop&&InterlockedCompareExchange(stop,0,0)!=0;
+}
+static size_t download(const char *url,FILE *file,char *memory,DWORD limit,volatile LONG *stop) {
+    if(cancelled(stop))return 0;
     wchar_t address[8192];
     if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,url,-1,address,ARRAYSIZE(address)))return 0;
     HINTERNET session=WinHttpOpen(L"RemoteDesktop/" RD_VERSION_W,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -54,7 +58,7 @@ static size_t download(const char *url,FILE *file,char *memory,DWORD limit) {
     if(!session)return 0;
     WinHttpSetTimeouts(session,6000,8000,10000,30000);
     size_t result=0;
-    for(int redirects=0;redirects<4;redirects++){
+    for(int redirects=0;redirects<4&&!cancelled(stop);redirects++){
         wchar_t host[128];
         URL_COMPONENTS c={.dwStructSize=sizeof(c),.lpszHostName=host,.dwHostNameLength=ARRAYSIZE(host),.dwUrlPathLength=(DWORD)-1};
         if(!WinHttpCrackUrl(address,0,0,&c)||c.nScheme!=INTERNET_SCHEME_HTTPS||c.nPort!=443||!allowed(host)||
@@ -73,7 +77,8 @@ static size_t download(const char *url,FILE *file,char *memory,DWORD limit) {
                 next=WinHttpQueryHeaders(req,WINHTTP_QUERY_LOCATION,NULL,address,&size,NULL);
             }else if(status==200){
                 unsigned char buf[32768];DWORD at=0,n;
-                while(WinHttpReadData(req,buf,sizeof(buf),&n)){
+                while(!cancelled(stop)&&WinHttpReadData(req,buf,sizeof(buf),&n)){
+                    if(cancelled(stop))break;
                     if(!n){result=at;break;}
                     if(n>limit-at)break;
                     if(file){if(fwrite(buf,1,n,file)!=n)break;}
@@ -90,13 +95,13 @@ static size_t download(const char *url,FILE *file,char *memory,DWORD limit) {
 }
 int rd_update_probe(const char *target){
     char content[RD_MANIFEST_MAX];
-    size_t n=download(RD_CHANNEL,NULL,content,sizeof(content));
+    size_t n=download(RD_CHANNEL,NULL,content,sizeof(content),NULL);
     rd_release release;
     int rc=rd_check_release("0.0.0",target,content,n,&release);
     if(rc!=1)return 1;
     FILE *f=tmpfile();
     if(!f)return 2;
-    int ok=download(release.url,f,NULL,release.size)==release.size&&rd_package_matches(&release,f);
+    int ok=download(release.url,f,NULL,release.size,NULL)==release.size&&rd_package_matches(&release,f);
     fclose(f);
     if(ok)printf("Trusted %s %s %u bytes\n",release.version,target,release.size);
     return ok?0:3;
@@ -104,7 +109,8 @@ int rd_update_probe(const char *target){
 typedef struct {
     HWND owner;
     wchar_t ini[MAX_PATH],exe[MAX_PATH],stage[MAX_PATH],status[240];
-    int product,mode,manual,fetching,approved,rc,discard;
+    int product,mode,manual,fetching,approved,rc;
+    volatile LONG discard;
     ULONGLONG next;
     rd_release release;
     char manifest[RD_MANIFEST_MAX];
@@ -117,12 +123,16 @@ static int stage_dir(wchar_t path[MAX_PATH]){
     unsigned long long random=0;
     if(BCryptGenRandom(NULL,(PUCHAR)&random,sizeof(random),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return 0;
     swprintf(tag,ARRAYSIZE(tag),L"pkg-%016llx",random);
-    return !rd_profile_path(path,tag)&&wcslen(path)<MAX_PATH-60&&CreateDirectoryW(path,NULL);
+    wchar_t fresh[MAX_PATH];
+    if(rd_profile_path(fresh,tag)||wcslen(fresh)>=MAX_PATH-60||!CreateDirectoryW(fresh,NULL))return 0;
+    wcscpy(path,fresh);return 1;
 }
 static void clean(const wchar_t *dir) {
     static const wchar_t *names[]={SETUP,ARCHIVE,STAGE_FILE,RUNNER};
     wchar_t path[MAX_PATH];
     if(!*dir)return;
+    DWORD attrs=GetFileAttributesW(dir);
+    if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))return;
     for(unsigned i=0;i<ARRAYSIZE(names);i++)if(join(path,dir,names[i]))DeleteFileW(path);
     RemoveDirectoryW(dir);
 }
@@ -138,20 +148,23 @@ static FILE *new_file(const wchar_t *path){
 static DWORD WINAPI fetch_job(void *unused) {
     (void)unused;
     if(!u.fetching){
-        u.length=download(RD_CHANNEL,NULL,u.manifest,sizeof(u.manifest));
+        u.length=download(RD_CHANNEL,NULL,u.manifest,sizeof(u.manifest),&u.discard);
         u.rc=rd_check_release(RD_VERSION,packages[u.product],u.manifest,u.length,&u.release);
         return 0;
     }
     u.rc=-1;
     wchar_t path[MAX_PATH];
-    if(!stage_dir(u.stage)||!join(path,u.stage,STAGE_FILE))return 0;
+    if(cancelled(&u.discard)||!stage_dir(u.stage)||!join(path,u.stage,STAGE_FILE))return 0;
+    /* Leave a bounded cleanup record even if Windows exits mid-download. */
+    if(!WritePrivateProfileStringW(L"updates",L"old",u.stage+wcslen(u.stage)-16,u.ini))return 0;
     FILE *file=new_file(path);
     if(!file)return 0;
     int saved=fwrite(u.manifest,1,u.length,file)==u.length;
     if(fclose(file)||!saved||!join(path,u.stage,u.product?SETUP:ARCHIVE))return 0;
     file=new_file(path);
     if(!file)return 0;
-    if(download(u.release.url,file,NULL,u.release.size)==u.release.size&&rd_package_matches(&u.release,file))u.rc=1;
+    if(download(u.release.url,file,NULL,u.release.size,&u.discard)==u.release.size&&
+       !cancelled(&u.discard)&&rd_package_matches(&u.release,file))u.rc=1;
     if(fclose(file))u.rc=-1;
     return 0;
 }
@@ -189,7 +202,7 @@ static void start_job(int package) {
     u.next=GetTickCount64()+RECHECK;
     wcscpy(u.status,package?L"Скачиваю и проверяю пакет…":L"Проверяю наличие новой версии…");
     u.thread=CreateThread(NULL,0,fetch_job,NULL,0,NULL);
-    if(!u.thread){u.manual=0;wcscpy(u.status,L"Не удалось начать проверку.");}
+    if(!u.thread){u.manual=u.approved=0;wcscpy(u.status,L"Не удалось начать проверку.");}
 }
 void rd_updates_init(HWND w){
     DWORD n=GetModuleFileNameW(NULL,u.exe,MAX_PATH);
@@ -209,17 +222,21 @@ void rd_updates_controls(HWND dialog){
     SetDlgItemTextW(dialog,2073,text);
     for(int i=2070;i<=2072;i++)EnableWindow(GetDlgItem(dialog,i),!!u.owner);
 }
-void rd_updates_save(HWND dialog,int manual){
-    if(!u.owner)return;
+int rd_updates_save(HWND dialog,int manual){
+    if(!u.owner)return 1;
     for(int i=0;i<=2;i++)if(IsDlgButtonChecked(dialog,2070+i)==BST_CHECKED&&u.mode!=i){
         wchar_t v[]={(wchar_t)(L'0'+i),0};
-        if(WritePrivateProfileStringW(L"updates",L"mode",v,u.ini)){
-            u.mode=i;u.next=0;
-            if(u.thread)u.discard=1;
-            *u.status=0;
+        if(!WritePrivateProfileStringW(L"updates",L"mode",v,u.ini)){
+            MessageBoxW(dialog,L"Не удалось сохранить режим обновлений. Проверьте права на папку профиля.",
+                        L"Обновления",MB_OK|MB_ICONWARNING);
+            return 0;
         }
+        u.mode=i;u.next=0;
+        if(u.thread)InterlockedExchange(&u.discard,1);
+        *u.status=0;
     }
     if(manual&&!u.thread){u.manual=1;u.next=0;}
+    return 1;
 }
 static int other_windows(HWND w){
     HWND other=NULL;
@@ -229,15 +246,17 @@ static int other_windows(HWND w){
 void rd_updates_tick(HWND w,int idle) {
     if(!u.owner||u.owner!=w||!idle||!IsWindowEnabled(w)||rd_background_blocked())return;
     wchar_t installed[40],old[24]=L"pkg-";
-    if(GetPrivateProfileStringW(L"updates",L"old",L"",old+4,20,u.ini)==16&&wcsspn(old+4,L"0123456789abcdef")==16){
+    if(!u.thread&&GetPrivateProfileStringW(L"updates",L"old",L"",old+4,20,u.ini)==16&&wcsspn(old+4,L"0123456789abcdef")==16){
         wchar_t dir[MAX_PATH];
-        if(!rd_profile_path(dir,old)&&!(GetFileAttributesW(dir)&FILE_ATTRIBUTE_REPARSE_POINT))clean(dir);
+        if(!rd_profile_path(dir,old))clean(dir);
         WritePrivateProfileStringW(L"updates",L"old",NULL,u.ini);
     }
     if(GetPrivateProfileStringW(L"updates",L"receipt",L"",installed,ARRAYSIZE(installed),u.ini)&&
        !wcscmp(installed,RD_VERSION_W)){
         WritePrivateProfileStringW(L"updates",L"receipt",NULL,u.ini);
-        MessageBoxW(w,L"Установлена новая версия Remote Desktop " RD_VERSION_W L".",L"Обновление завершено",MB_OK|MB_ICONINFORMATION);
+        const wchar_t *message=L"Установлена новая версия Remote Desktop " RD_VERSION_W L".";
+        if(!IsWindowVisible(w)&&rd_background_receiving())rd_background_notice(message);
+        else MessageBoxW(w,message,L"Обновление завершено",MB_OK|MB_ICONINFORMATION);
         return;
     }
     if(!u.thread){
@@ -250,7 +269,9 @@ void rd_updates_tick(HWND w,int idle) {
         return;
     }
     CloseHandle(u.thread);u.thread=NULL;
-    if(u.discard){u.discard=0;u.manual=0;clean(u.stage);*u.stage=0;return;}
+    if(InterlockedExchange(&u.discard,0)){
+        u.manual=u.approved=u.fetching=0;clean(u.stage);*u.stage=0;return;
+    }
     if(u.rc<=0){
         wcscpy(u.status,!u.rc?L"Установлена актуальная версия.":u.fetching?
             L"Не удалось скачать или проверить пакет.":L"Не удалось проверить обновления. Проверьте соединение и подпись.");

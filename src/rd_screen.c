@@ -23,10 +23,12 @@
 #include <d3d11.h>
 #include <d3d11_1.h>
 
+#ifdef _MSC_VER
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
+#endif
 
 /* DXGI Desktop Duplication context */
 typedef struct rd_dxgi_context {
@@ -76,6 +78,7 @@ struct rd_screen_capture {
     CRITICAL_SECTION frame_lock;
     uint8_t *prev_frame;
     size_t prev_frame_size;
+    uint32_t prev_width, prev_height;
 };
 
 /* Forward declarations */
@@ -96,7 +99,7 @@ static void compute_dirty_regions(const uint8_t *prev, const uint8_t *curr,
                                    uint32_t width, uint32_t height, uint32_t stride,
                                    rd_frame_info *info);
 static uint64_t get_timestamp_us(void);
-static void rgb_to_bgra(const uint8_t *src, uint8_t *dst, int width, int height, int src_stride, int dst_stride);
+static void remember_frame(rd_screen_capture *capture, const uint8_t *pixels, rd_frame_info *info);
 
 /* Get monitor list */
 int rd_screen_get_monitors(rd_monitor_info *monitors, int max_monitors) {
@@ -199,16 +202,15 @@ static int dxgi_init(rd_screen_capture *capture) {
     /* Create DXGI Factory */
     hr = CreateDXGIFactory2(0, &IID_IDXGIFactory2, (void **)&ctx->factory);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] CreateDXGIFactory2 failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] CreateDXGIFactory2 failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
 
     /* Enumerate adapters */
     IDXGIAdapter1 *adapter = NULL;
-    for (UINT i = 0; ctx->factory->lpVtbl->EnumAdapters1(ctx->factory, i, &adapter) != DXGI_ERROR_NOT_FOUND; i++) {
+    for (UINT i = 0; ctx->factory->lpVtbl->EnumAdapters1(ctx->factory, i, &adapter) == S_OK && adapter; i++) {
         DXGI_ADAPTER_DESC1 desc;
-        adapter->lpVtbl->GetDesc1(adapter, &desc);
-        if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+        if (SUCCEEDED(adapter->lpVtbl->GetDesc1(adapter, &desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
             break;
         }
         adapter->lpVtbl->Release(adapter);
@@ -233,7 +235,7 @@ static int dxgi_init(rd_screen_capture *capture) {
                            feature_levels, ARRAYSIZE(feature_levels),
                            D3D11_SDK_VERSION, &ctx->device, &fl, &ctx->context);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] D3D11CreateDevice failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] D3D11CreateDevice failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
 
@@ -241,7 +243,7 @@ static int dxgi_init(rd_screen_capture *capture) {
     IDXGIOutput *output = NULL;
     hr = adapter->lpVtbl->EnumOutputs(adapter, monitor_idx, &output);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] EnumOutputs failed for monitor %d: 0x%08X\n", monitor_idx, hr);
+        fprintf(stderr, "[SCREEN] EnumOutputs failed for monitor %d: 0x%08X\n", monitor_idx, (unsigned)hr);
         return -1;
     }
 
@@ -249,22 +251,24 @@ static int dxgi_init(rd_screen_capture *capture) {
     hr = output->lpVtbl->QueryInterface(output, &IID_IDXGIOutput1, (void **)&ctx->output);
     output->lpVtbl->Release(output);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] QueryInterface IDXGIOutput1 failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] QueryInterface IDXGIOutput1 failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
 
     /* Create Desktop Duplication */
     hr = ctx->output->lpVtbl->DuplicateOutput(ctx->output, (IUnknown *)ctx->device, &ctx->duplication);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] DuplicateOutput failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] DuplicateOutput failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
 
     /* Get output description for dimensions */
     DXGI_OUTPUT_DESC output_desc;
-    ctx->output->lpVtbl->GetDesc(ctx->output, &output_desc);
+    if (FAILED(ctx->output->lpVtbl->GetDesc(ctx->output, &output_desc))) return -1;
     int width = output_desc.DesktopCoordinates.right - output_desc.DesktopCoordinates.left;
     int height = output_desc.DesktopCoordinates.bottom - output_desc.DesktopCoordinates.top;
+
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return -1;
 
     /* Create staging texture for CPU readback */
     D3D11_TEXTURE2D_DESC tex_desc = {0};
@@ -280,13 +284,13 @@ static int dxgi_init(rd_screen_capture *capture) {
 
     hr = ctx->device->lpVtbl->CreateTexture2D(ctx->device, &tex_desc, NULL, &ctx->staging_texture);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] CreateTexture2D (staging) failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] CreateTexture2D (staging) failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
     ctx->tex_desc = tex_desc;
 
     /* Allocate frame buffer */
-    size_t buffer_size = width * height * 4;  /* BGRA32 */
+    size_t buffer_size = (size_t)width * height * 4;  /* BGRA32 */
     ctx->frame_buffer = malloc(buffer_size);
     if (!ctx->frame_buffer) {
         fprintf(stderr, "[SCREEN] Failed to allocate frame buffer\n");
@@ -332,7 +336,8 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
             /* Session lost, need to reinitialize */
             fprintf(stderr, "[SCREEN] DXGI session lost, reinitializing...\n");
             dxgi_cleanup(capture);
-            dxgi_init(capture);
+            rd_screen_request_keyframe(capture);
+            if (dxgi_init(capture)) dxgi_cleanup(capture);
         }
         return -1;
     }
@@ -342,7 +347,7 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
     hr = desktop_resource->lpVtbl->QueryInterface(desktop_resource, &IID_ID3D11Texture2D, (void **)&acquired_texture);
     desktop_resource->lpVtbl->Release(desktop_resource);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] QueryInterface ID3D11Texture2D failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] QueryInterface ID3D11Texture2D failed: 0x%08X\n", (unsigned)hr);
         return -1;
     }
 
@@ -354,7 +359,7 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
     D3D11_MAPPED_SUBRESOURCE mapped;
     hr = ctx->context->lpVtbl->Map(ctx->context, (ID3D11Resource *)ctx->staging_texture, 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr)) {
-        fprintf(stderr, "[SCREEN] Map failed: 0x%08X\n", hr);
+        fprintf(stderr, "[SCREEN] Map failed: 0x%08X\n", (unsigned)hr);
         ctx->duplication->lpVtbl->ReleaseFrame(ctx->duplication);
         return -1;
     }
@@ -395,22 +400,7 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
         info->data_size = required_size;
         info->dirty_rect_count = 0;
 
-        /* Compute dirty regions if enabled */
-        if (capture->config.enable_dirty_detection && capture->prev_frame) {
-            compute_dirty_regions(capture->prev_frame, dst, info->width, info->height, info->stride, info);
-        }
-
-        /* Save current frame for next comparison */
-        EnterCriticalSection(&capture->frame_lock);
-        if (!capture->prev_frame || capture->prev_frame_size < required_size) {
-            free(capture->prev_frame);
-            capture->prev_frame = malloc(required_size);
-            capture->prev_frame_size = required_size;
-        }
-        if (capture->prev_frame) {
-            memcpy(capture->prev_frame, dst, required_size);
-        }
-        LeaveCriticalSection(&capture->frame_lock);
+        remember_frame(capture, dst, info);
     }
 
     return 0;
@@ -445,18 +435,10 @@ static int gdi_init(rd_screen_capture *capture) {
     /* Get monitor info */
     rd_monitor_info monitors[16];
     int count = rd_screen_get_monitors(monitors, 16);
-    int x = 0, y = 0;
-    int width = GetSystemMetrics(SM_CXSCREEN);
-    int height = GetSystemMetrics(SM_CYSCREEN);
-    if (count > 0) {
-        if (monitor_idx >= count) monitor_idx = 0;
-        x = monitors[monitor_idx].x;
-        y = monitors[monitor_idx].y;
-        width = monitors[monitor_idx].width;
-        height = monitors[monitor_idx].height;
-    } else {
-        monitor_idx = 0;
-    }
+    /* A disconnected monitor must not silently switch capture to another one. */
+    if (monitor_idx >= count) return -1;
+    int x = monitors[monitor_idx].x, y = monitors[monitor_idx].y;
+    int width = monitors[monitor_idx].width, height = monitors[monitor_idx].height;
 
     if (width <= 0 || height <= 0) {
         fprintf(stderr, "[SCREEN] Invalid display dimensions %dx%d\n", width, height);
@@ -553,21 +535,7 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
         info->data_size = required_size;
         info->dirty_rect_count = 0;
 
-        if (!capture->config.enable_dirty_detection) return 0;
-        if (capture->prev_frame) {
-            compute_dirty_regions(capture->prev_frame, dst, info->width, info->height, info->stride, info);
-        }
-
-        EnterCriticalSection(&capture->frame_lock);
-        if (!capture->prev_frame || capture->prev_frame_size < required_size) {
-            free(capture->prev_frame);
-            capture->prev_frame = malloc(required_size);
-            capture->prev_frame_size = required_size;
-        }
-        if (capture->prev_frame) {
-            memcpy(capture->prev_frame, dst, required_size);
-        }
-        LeaveCriticalSection(&capture->frame_lock);
+        remember_frame(capture, dst, info);
     }
 
     return 0;
@@ -611,12 +579,12 @@ static DWORD WINAPI capture_thread_proc(LPVOID arg) {
             case RD_SCREEN_GDI:
                 ret = gdi_capture_frame(capture, &info, NULL, 0);
                 break;
+            default: return 1;
         }
 
         if (ret == 0 && capture->config.callback) {
             /* Get the frame data from internal buffer */
             void *frame_data = NULL;
-            size_t frame_size = info.data_size;
             switch (capture->backend) {
                 case RD_SCREEN_DXGI:
                     frame_data = capture->ctx.dxgi.frame_buffer;
@@ -624,6 +592,7 @@ static DWORD WINAPI capture_thread_proc(LPVOID arg) {
                 case RD_SCREEN_GDI:
                     frame_data = capture->ctx.gdi.bits;
                     break;
+                default: return 1;
             }
             if (frame_data) {
                 capture->config.callback(&info, frame_data, capture->config.user_data);
@@ -654,6 +623,7 @@ void rd_screen_stop(rd_screen_capture *capture) {
     switch (capture->backend) {
         case RD_SCREEN_DXGI: dxgi_stop(capture); break;
         case RD_SCREEN_GDI: gdi_stop(capture); break;
+        default: break;
     }
 }
 
@@ -663,6 +633,7 @@ void rd_screen_destroy(rd_screen_capture *capture) {
     switch (capture->backend) {
         case RD_SCREEN_DXGI: dxgi_cleanup(capture); break;
         case RD_SCREEN_GDI: gdi_cleanup(capture); break;
+        default: break;
     }
     free(capture->prev_frame);
     DeleteCriticalSection(&capture->frame_lock);
@@ -690,9 +661,11 @@ rd_screen_backend rd_screen_get_backend(const rd_screen_capture *capture) {
 
 void rd_screen_request_keyframe(rd_screen_capture *capture) {
     if (capture) {
+        EnterCriticalSection(&capture->frame_lock);
         free(capture->prev_frame);
         capture->prev_frame = NULL;
         capture->prev_frame_size = 0;
+        LeaveCriticalSection(&capture->frame_lock);
     }
 }
 
@@ -708,21 +681,14 @@ static void compute_dirty_regions(const uint8_t *prev, const uint8_t *curr,
                                    uint32_t width, uint32_t height, uint32_t stride,
                                    rd_frame_info *info) {
     /* Simple dirty region detection: divide into 16x16 blocks */
-    const int block_size = 16;
-    int blocks_x = (width + block_size - 1) / block_size;
-    int blocks_y = (height + block_size - 1) / block_size;
-
+    const uint32_t block_size = 16;
     info->dirty_rect_count = 0;
-
-    for (int by = 0; by < blocks_y && info->dirty_rect_count < 16; by++) {
-        for (int bx = 0; bx < blocks_x && info->dirty_rect_count < 16; bx++) {
-            int x = bx * block_size;
-            int y = by * block_size;
-            int w = (x + block_size > width) ? width - x : block_size;
-            int h = (y + block_size > height) ? height - y : block_size;
-
+    for (uint32_t y = 0; y < height; y += block_size) {
+        for (uint32_t x = 0; x < width; x += block_size) {
+            uint32_t w = min(width - x, block_size);
+            uint32_t h = min(height - y, block_size);
             int changed = 0;
-            for (int row = 0; row < h && !changed; row++) {
+            for (uint32_t row = 0; row < h && !changed; row++) {
                 const uint8_t *p = prev + (y + row) * stride + x * 4;
                 const uint8_t *c = curr + (y + row) * stride + x * 4;
                 if (memcmp(p, c, w * 4) != 0) {
@@ -731,6 +697,14 @@ static void compute_dirty_regions(const uint8_t *prev, const uint8_t *curr,
             }
 
             if (changed) {
+                if (info->dirty_rect_count == ARRAYSIZE(info->dirty_rects)) {
+                    /* All changed pixels must be covered, even on a full-screen scroll. */
+                    info->dirty_rect_count = 1;
+                    info->dirty_rects[0].x = info->dirty_rects[0].y = 0;
+                    info->dirty_rects[0].width = width;
+                    info->dirty_rects[0].height = height;
+                    return;
+                }
                 info->dirty_rects[info->dirty_rect_count].x = x;
                 info->dirty_rects[info->dirty_rect_count].y = y;
                 info->dirty_rects[info->dirty_rect_count].width = w;
@@ -741,19 +715,25 @@ static void compute_dirty_regions(const uint8_t *prev, const uint8_t *curr,
     }
 }
 
-static void rgb_to_bgra(const uint8_t *src, uint8_t *dst, int width, int height, int src_stride, int dst_stride) {
-    for (int y = 0; y < height; y++) {
-        const uint8_t *s = src + y * src_stride;
-        uint8_t *d = dst + y * dst_stride;
-        for (int x = 0; x < width; x++) {
-            d[0] = s[2];  /* B */
-            d[1] = s[1];  /* G */
-            d[2] = s[0];  /* R */
-            d[3] = 255;   /* A */
-            s += 3;
-            d += 4;
-        }
+static void remember_frame(rd_screen_capture *capture, const uint8_t *pixels, rd_frame_info *info) {
+    if (!capture->config.enable_dirty_detection) return;
+    EnterCriticalSection(&capture->frame_lock);
+    if (capture->prev_frame && capture->prev_frame_size == info->data_size &&
+        capture->prev_width == info->width && capture->prev_height == info->height) {
+        compute_dirty_regions(capture->prev_frame, pixels, info->width, info->height, info->stride, info);
+    } else {
+        info->dirty_rect_count = 1;
+        info->dirty_rects[0].x = info->dirty_rects[0].y = 0;
+        info->dirty_rects[0].width = info->width;
+        info->dirty_rects[0].height = info->height;
+        free(capture->prev_frame);
+        capture->prev_frame = malloc(info->data_size);
+        capture->prev_frame_size = info->data_size;
+        capture->prev_width = info->width;
+        capture->prev_height = info->height;
     }
+    if (capture->prev_frame) memcpy(capture->prev_frame, pixels, info->data_size);
+    LeaveCriticalSection(&capture->frame_lock);
 }
 
 #else  /* Non-Windows stub */

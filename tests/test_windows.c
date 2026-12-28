@@ -372,33 +372,52 @@ static int choose_agent_window(HWND test) {
     for(int i=0;i<60&&IsWindow(picker);i++)Sleep(40);
     return !IsWindow(picker)&&!IsDlgButtonChecked(panel,1107);
 }
+/* File and print prompts can still be closing when chat is requested.
+ * Never confuse a different modal dialog in the same process with chat. */
+static HWND wait_chat(DWORD pid){
+    ULONGLONG until=GetTickCount64()+6000;
+    do{
+        HWND w=NULL;
+        while((w=FindWindowExW(NULL,w,L"#32770",NULL))){
+            DWORD owner=0;
+            GetWindowThreadProcessId(w,&owner);
+            if(owner==pid&&IsWindowVisible(w)&&GetDlgItem(w,1401)&&
+               IsWindowEnabled(GetDlgItem(w,1402)))return w;
+        }
+        Sleep(25);
+    }while(GetTickCount64()<until);
+    return NULL;
+}
 static int chat_round_trip(void) {
-    PostMessageW(window,WM_COMMAND,RD_UI_BTN_CHAT,0);
-    HWND chat=prompt_for(client.dwProcessId,NULL);
-    if(!chat || !GetDlgItem(chat,1402))return 0;
-    SendDlgItemMessageW(chat,1402,WM_SETTEXT,0,(LPARAM)L"client-to-host");
-    PostMessageW(chat,WM_COMMAND,IDOK,0);
+    if(!PostMessageW(window,WM_COMMAND,RD_UI_BTN_CHAT,0))return 0;
+    HWND chat=wait_chat(client.dwProcessId);
+    if(!chat){fprintf(stderr,"Chat did not open on viewer\n");return 0;}
+    if(!SendDlgItemMessageW(chat,1402,WM_SETTEXT,0,(LPARAM)L"client-to-host"))return 0;
+    SendMessageW(chat,WM_COMMAND,IDOK,0);
+    if(GetWindowTextLengthW(GetDlgItem(chat,1402))){fprintf(stderr,"Viewer could not send chat\n");return 0;}
     HWND host_chat=GetDlgItem(panel,1126);
-    if(!host_chat)host_chat=prompt_for(server.dwProcessId,panel);
-    if(!host_chat || !GetDlgItem(host_chat,1401))return 0;
+    if(!host_chat)host_chat=wait_chat(server.dwProcessId);
+    if(!host_chat||!GetDlgItem(host_chat,1401)){fprintf(stderr,"Host chat was absent\n");return 0;}
     wchar_t text[512]={0};
-    for(int i=0;i<100;i++) {
+    for(int i=0;i<150;i++){
         SendDlgItemMessageW(host_chat,1401,WM_GETTEXT,512,(LPARAM)text);
         if(wcsstr(text,L"client-to-host"))break;
         Sleep(40);
     }
-    if (!wcsstr(text,L"client-to-host"))return 0;
-    SendDlgItemMessageW(host_chat,1402,WM_SETTEXT,0,(LPARAM)L"host-to-client");
-    PostMessageW(host_chat,WM_COMMAND,IDOK,0);
-    for(int i=0;i<80;i++) {
-        Sleep(40);
+    if(!wcsstr(text,L"client-to-host")){fprintf(stderr,"Message missing on host\n");return 0;}
+    if(!SendDlgItemMessageW(host_chat,1402,WM_SETTEXT,0,(LPARAM)L"host-to-client"))return 0;
+    SendMessageW(host_chat,WM_COMMAND,IDOK,0);
+    if(GetWindowTextLengthW(GetDlgItem(host_chat,1402))){fprintf(stderr,"Host could not send chat\n");return 0;}
+    for(int i=0;i<150;i++){
         SendDlgItemMessageW(chat,1401,WM_GETTEXT,512,(LPARAM)text);
         if(wcsstr(text,L"host-to-client") && wcsstr(text,L"client-to-host")) {
             PostMessageW(chat,WM_CLOSE,0,0);
             PostMessageW(host_chat,WM_CLOSE,0,0);
             return 1;
         }
+        Sleep(40);
     }
+    fprintf(stderr,"Reply missing on viewer\n");
     return 0;
 }
 static void close_child(PROCESS_INFORMATION *p,HWND h) {
