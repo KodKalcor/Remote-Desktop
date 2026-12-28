@@ -54,6 +54,7 @@ void system_init(void);
 void system_bars(int dark);
 #endif
 #if defined(__IPHONEOS__) && !defined(RD_BROADCAST)
+SDL_Rect ios_safe_area(SDL_Window *window,int width,int height,int dark);
 int broadcast_start(App *app);
 int broadcast_tick(App *app);
 void broadcast_stop(void);

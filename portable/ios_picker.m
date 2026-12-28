@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <ReplayKit/ReplayKit.h>
+#include <math.h>
 #include "portable.h"
 #include "ios_group.h"
 #include <SDL_syswm.h>
@@ -7,6 +8,28 @@
 static NSString *ticket;
 static RPSystemBroadcastPickerView *picker;
 static Uint32 lastCheck;
+
+/* UIKit reports points for the current view, SDL renders into backing pixels.
+ * The view can move to another display or change shape while sharing. */
+SDL_Rect ios_safe_area(SDL_Window *handle,int width,int height,int dark){
+    SDL_Rect all={0,0,width,height};
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if(!SDL_GetWindowWMInfo(handle,&info))return all;
+    UIWindow *window=info.info.uikit.window;
+    UIView *view=window.rootViewController.view;
+    CGSize size=view.bounds.size;
+    if(size.width<=0||size.height<=0)return all;
+    UIUserInterfaceStyle style=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
+    if(window.overrideUserInterfaceStyle!=style)window.overrideUserInterfaceStyle=style;
+    UIEdgeInsets insets=view.safeAreaInsets;
+    int left=(int)ceil(insets.left*width/size.width);
+    int right=(int)ceil(insets.right*width/size.width);
+    int top=(int)ceil(insets.top*height/size.height);
+    int bottom=(int)ceil(insets.bottom*height/size.height);
+    if(left+right>=width||top+bottom>=height)return all;
+    return (SDL_Rect){left,top,width-left-right,height-top-bottom};
+}
 
 void broadcast_stop(void) {
     [picker removeFromSuperview];picker=nil;

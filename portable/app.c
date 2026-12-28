@@ -161,13 +161,28 @@ static void approve(int control) {
 static int vk(SDL_Keycode k);
 #include "phone.h"
 #endif
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+#include "safe_layout.h"
+#endif
 static void screen(int w,int h) {
     int blue=0x2566cd,navy=0x142a43,red=0xc23444;
     color(BG);SDL_RenderClear(app.render);
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+    if(safe_layout.content.w){
+        if(app.state==ACTIVE&&!app.hosting){color(0x040609);SDL_RenderClear(app.render);}
+        else if(app.state==OFF&&h<=834){box((SDL_Rect){0,0,safe_layout.width,safe_layout.content.y+1},PAPER);}
+    }
+#endif
     if(app.state==ACTIVE && !app.hosting) {
         measure(SDL_GetTicks());
 #ifdef RD_PHONE
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+        if(safe_layout.content.w)SDL_RenderSetViewport(app.render,&safe_layout.content);
+#endif
         phone_draw(w,h);
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+        if(safe_layout.content.w)SDL_RenderSetViewport(app.render,NULL);
+#endif
 #else
         box((SDL_Rect){0,0,w,h},0x101924);
         if(app.image && app.w && app.h) {
@@ -218,6 +233,10 @@ static void screen(int w,int h) {
         }else slide_from=0;
     }
     SDL_Rect area={x,y,width,h};
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+    area.x+=safe_layout.content.x;
+    area.y+=safe_layout.content.y;
+#endif
     SDL_RenderSetViewport(app.render,&area);
     mx-=x;my-=y;
     if(app.state==OFF){
@@ -437,6 +456,9 @@ static int vk(SDL_Keycode k) {
     return 0;
 }
 static void events(SDL_Event e) {
+#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
+    if(!content_event(&safe_layout,&e))return;
+#endif
     if(e.type==SDL_QUIT)running=0;
 #ifdef RD_PHONE
     if(app.state==ACTIVE&&!app.hosting){
@@ -531,6 +553,13 @@ int main(int argc,char **argv) {
         SDL_GetRendererOutputSize(app.render,&w,&h);
         int drawable=w>0&&h>0;
         if(!drawable){w=400;h=565;}
+#ifdef __IPHONEOS__
+        int viewer=app.state==ACTIVE&&!app.hosting;
+        SDL_Rect safe=ios_safe_area(app.window,w,h,night||viewer);
+        safe_layout=make_safe_layout(w,h,safe,viewer);
+        if(drawable)SDL_RenderSetLogicalSize(app.render,safe_layout.width,safe_layout.height);
+        w=safe_layout.content.w;h=safe_layout.content.h;
+#else
         float ratio=SDL_min(w/400.f,h/565.f);
 #ifdef RD_PHONE
         if(app.state==ACTIVE&&!app.hosting)ratio=SDL_min(w,h)/420.f;
@@ -540,6 +569,7 @@ int main(int argc,char **argv) {
 #endif
         w=(int)(w/ratio);h=(int)(h/ratio);
         if(drawable)SDL_RenderSetLogicalSize(app.render,w,h);
+#endif
 #ifdef RD_PHONE
         if(app.state==ACTIVE&&!app.hosting) {
             phone_size(w,h);media_poll();movie_tick();

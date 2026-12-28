@@ -47,6 +47,26 @@ int main(void){
         CHECK(id>=192&&id<208&&glyph[id].xadvance>0&&glyph[id].x1>glyph[id].x0);
     }
     CHECK(!*check);
+    SafeLayout portrait=make_safe_layout(1206,2622,(SDL_Rect){0,186,1206,2334},0);
+    CHECK(portrait.content.y>=61&&portrait.content.w==400&&portrait.content.h>770);
+    SDL_Event point={.type=SDL_MOUSEBUTTONDOWN};
+    point.button.x=29;point.button.y=28;
+    CHECK(!content_event(&portrait,&point));
+    point.button.y=portrait.content.y+31;
+    CHECK(content_event(&portrait,&point)&&point.button.x==29&&point.button.y==31);
+    SafeLayout landscape=make_safe_layout(2622,1206,(SDL_Rect){186,0,2250,1143},1);
+    CHECK(landscape.content.h==420&&landscape.content.x>=68&&landscape.content.w>820);
+    point.type=SDL_FINGERDOWN;point.tfinger.x=.01f;point.tfinger.y=.5f;
+    CHECK(!content_event(&landscape,&point));
+    point.tfinger.x=.5f;point.tfinger.y=.5f*landscape.content.h/landscape.height;
+    CHECK(content_event(&landscape,&point)&&fabs(point.tfinger.x-.5f)<.002f&&fabs(point.tfinger.y-.5f)<.002f);
+    point.type=SDL_FINGERUP;point.tfinger.x=1;point.tfinger.y=1;
+    CHECK(content_event(&landscape,&point));
+    safe_layout=portrait;
+    SDL_RenderSetLogicalSize(app.render,portrait.width,portrait.height);
+    app.state=OFF;click=1;mx=29;my=31;screen(portrait.content.w,portrait.content.h);
+    CHECK(pane==1);
+    navigate(0);click=slide_from=0;safe_layout=(SafeLayout){0};
     SDL_RenderSetLogicalSize(app.render,432,900);
     video_stats=(Playback){.start=1000,.frames=48,.bytes=250000};
     measure(3000);CHECK(video_stats.fps==24&&video_stats.kbps==1000);
