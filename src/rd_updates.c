@@ -185,7 +185,7 @@ void rd_updates_init(HWND w){
     DWORD n=GetModuleFileNameW(NULL,u.exe,MAX_PATH);
     if(!n||n>=MAX_PATH||rd_profile_path(u.ini,L"settings.ini"))return;
     u.product=kind(u.exe);u.owner=w;
-    u.mode=GetPrivateProfileIntW(L"updates",L"mode",RD_UPDATE_ASK,u.ini);
+    u.mode=GetPrivateProfileIntW(L"updates",L"mode",RD_UPDATE_AUTO,u.ini);
     if(u.mode<0||u.mode>2)u.mode=RD_UPDATE_ASK;
     u.next=GetTickCount64()+7000;
     SetTimer(w,RD_UPDATE_TIMER,1000,NULL);

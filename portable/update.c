@@ -163,6 +163,9 @@ void update_begin(void){
     snprintf(up.cache,sizeof(up.cache),"%supdate-%ld.tmp",base,(long)getpid());
     snprintf(up.receipt,sizeof(up.receipt),"%supdate-ready",base);
     SDL_free(base);unlink(up.cache);
+#ifndef __IPHONEOS__
+    up.mode=RD_UPDATE_AUTO;
+#endif
     FILE *f=fopen(up.config,"rb");
     if(f){int mode=fgetc(f)-'0';fclose(f);if(mode>=0&&mode<=2)up.mode=mode;}
     f=fopen(up.receipt,"rb");
