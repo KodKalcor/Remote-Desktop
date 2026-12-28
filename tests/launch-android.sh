@@ -43,7 +43,7 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 app=dev.kodkalcor.remote
 adb shell am start -W -n "$app/.DesktopActivity"
-sleep 9
+sleep 10
 check_app(){
     adb shell pidof "$app" || { adb logcat -d -b crash | tail -40; exit 1; }
     adb shell dumpsys activity activities | grep -F "$app/.DesktopActivity" | sed -n '1,2p'
@@ -61,6 +61,11 @@ tap 122 372
 adb exec-out screencap -p > screens/android-settings.png
 tap 280 333
 adb exec-out screencap -p > screens/android-updates.png
+tap 238 404
+sleep 5
+adb exec-out screencap -p > screens/android-checked.png
+adb logcat -d -s RDUpdate:I
+adb logcat -d -s RDUpdate:I | grep -E 'Channel result [01]'
 check_app
 adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.DesktopActivity"

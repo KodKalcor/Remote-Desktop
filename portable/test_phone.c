@@ -41,6 +41,12 @@ int main(void){
     if(SDL_Init(SDL_INIT_TIMER|SDL_INIT_VIDEO))return 1;
     SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,1080,2250,32,SDL_PIXELFORMAT_RGBA32);
     CHECK(s&&(app.render=SDL_CreateSoftwareRenderer(s))&&prepare_fonts());
+    const char *check="«·»×—…←→";
+    for(int i=0;i<8;i++){
+        int id=symbol(&check);
+        CHECK(id>=192&&id<208&&glyph[id].xadvance>0&&glyph[id].x1>glyph[id].x0);
+    }
+    CHECK(!*check);
     SDL_RenderSetLogicalSize(app.render,432,900);
     video_stats=(Playback){.start=1000,.frames=48,.bytes=250000};
     measure(3000);CHECK(video_stats.fps==24&&video_stats.kbps==1000);

@@ -76,23 +76,6 @@ static void draw_disc(void) {
     SDL_FRect dst={ph.cx-(ph.left?w-c:c)*k,ph.cy-c*k,w*k,h*k};
     SDL_RenderCopyExF(app.render,disc,NULL,&dst,0,NULL,ph.left?SDL_FLIP_HORIZONTAL:SDL_FLIP_NONE);
 }
-static void glyph_line(float x,float y,float a,float b) {
-    float dx=a-x,dy=b-y,len=sqrtf(dx*dx+dy*dy);
-    if(len<.01f)return;
-    dx/=len;dy/=len;
-    float scale;SDL_RenderGetScale(app.render,&scale,NULL);
-    float aa=.6f/SDL_max(1.f,scale),half=.85f;
-    SDL_Color ink;SDL_GetRenderDrawColor(app.render,&ink.r,&ink.g,&ink.b,&ink.a);
-    SDL_Vertex v[8];int ix[18];
-    for(int i=0;i<4;i++){
-        float p=(i<2?-1:1)*(half+(i==0||i==3?aa:-aa));
-        SDL_Color color=ink;if(i==0||i==3)color.a=0;
-        v[2*i]=(SDL_Vertex){{x-dy*p-dx*.45f,y+dx*p-dy*.45f},color,{0,0}};
-        v[2*i+1]=(SDL_Vertex){{a-dy*p+dx*.45f,b+dx*p+dy*.45f},color,{0,0}};
-        if(i<3){int j=i*2,t[]={j,j+1,j+2,j+2,j+1,j+3};memcpy(ix+i*6,t,sizeof(t));}
-    }
-    SDL_RenderGeometry(app.render,NULL,v,8,ix,18);
-}
 static void rim(int x,int y,int radius) {
     for(int i=0;i<32;i++) {
         float a=i*.19634954f,b=a+.19634954f;

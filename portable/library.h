@@ -31,6 +31,9 @@ static void appearance(int save){
     if(save)fputc(night?'1':'0',f);
     else night=fgetc(f)=='1';
     fclose(f);
+#ifdef __ANDROID__
+    system_bars(night);
+#endif
 }
 /* Never replace a damaged profile or an unsupported newer format. */
 static int save_private(const char *file,const void *data,size_t size){

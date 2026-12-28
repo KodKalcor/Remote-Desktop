@@ -1,6 +1,16 @@
 #include "portable.h"
 #if defined(__ANDROID__)
 #include <jni.h>
+void system_bars(int dark){
+    JNIEnv *env=SDL_AndroidGetJNIEnv();
+    jobject activity=SDL_AndroidGetActivity();
+    if(!env||!activity)return;
+    jclass cls=(*env)->GetObjectClass(env,activity);
+    jmethodID id=(*env)->GetMethodID(env,cls,"systemBars","(Z)V");
+    if(id)(*env)->CallVoidMethod(env,activity,id,dark?JNI_TRUE:JNI_FALSE);
+    if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env,cls);(*env)->DeleteLocalRef(env,activity);
+}
 int phone_document(int op,const char *path,const char *name,char result[256]) {
     JNIEnv *env=SDL_AndroidGetJNIEnv();
     jobject a=SDL_AndroidGetActivity();

@@ -40,12 +40,17 @@ public final class UpdateReceiver extends BroadcastReceiver {
             HttpsURLConnection c=(HttpsURLConnection)next.openConnection();
             c.setConnectTimeout(10000);c.setReadTimeout(30000);
             c.setUseCaches(false);c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("Accept-Encoding","identity");
+            c.setRequestProperty("User-Agent","RemoteDesktop-Android");
             try{
                 int code=c.getResponseCode();
                 if(code==301||code==302||code==303||code==307||code==308){
                     next=new URL(next,c.getHeaderField("Location"));continue;
                 }
-                if(code!=200||c.getContentLengthLong()>limit)return -1;
+                if(code!=200||c.getContentLengthLong()>limit){
+                    android.util.Log.w("RDUpdate","HTTP response "+code);
+                    return -1;
+                }
                 try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(to)){
                     byte[] b=new byte[32768];int n,used=0;
                     while((n=in.read(b))!=-1){if(n>limit-used)return -1;out.write(b,0,n);used+=n;}
@@ -87,6 +92,10 @@ public final class UpdateReceiver extends BroadcastReceiver {
                 session.commit(receipt.getIntentSender());submitted=true;
                 return 0;
             }finally{if(!submitted)pi.abandonSession(id);}
-        }catch(IOException|RuntimeException ex){return -1;}
+        }catch(IOException|RuntimeException ex){
+            // Report the kind of failure without URLs, user data or server addresses.
+            android.util.Log.w("RDUpdate","Operation "+action+" failed ("+ex.getClass().getSimpleName()+")");
+            return -1;
+        }
     }
 }

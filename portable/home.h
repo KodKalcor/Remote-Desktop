@@ -30,11 +30,9 @@ static void header(int inner,const char *s) {
     box((SDL_Rect){0,0,400,62},PAPER);
     if(inner) {
         color(BLUE);
-        for(int i=0;i<2;i++) {
-            SDL_RenderDrawLine(app.render,19,31+i,38,31+i);
-            SDL_RenderDrawLine(app.render,19,31+i,28,22+i);
-            SDL_RenderDrawLine(app.render,19,31+i,28,40+i);
-        }
+        glyph_line(19,31,38,31);
+        glyph_line(19,31,28,22);
+        glyph_line(19,31,28,40);
         if(hit((SDL_Rect){0,3,56,56}))navigate(0);
     } else {
         for(int i=0;i<3;i++)box((SDL_Rect){19,24+i*7,20,2},INK);

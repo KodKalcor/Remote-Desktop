@@ -18,6 +18,8 @@ static int night;
 #define ACCENT_TEXT (night?0x0b1b2e:0xffffff)
 static SDL_Texture *atlas,*logo;
 static stbtt_packedchar glyph[256];
+static int punctuation[]={0xab,0xbb,0xb7,0xd7,0x2014,0x2026,0x2190,0x2192,
+                          0x2013,0x2022,0x2116,0x201c,0x201d,0x2019,0xa0,0xb0};
 static float baseline;
 enum { FONT_PX=96, ATLAS_SIZE=2048 };
 static int prepare_fonts(void) {
@@ -31,6 +33,9 @@ static int prepare_fonts(void) {
     if(!alpha||!stbtt_PackBegin(&pack,alpha,ATLAS_SIZE,ATLAS_SIZE,0,1,NULL))return 0;
     int ok=stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,32,96,glyph)&&
         stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,0x400,96,glyph+96);
+    stbtt_pack_range extra={.font_size=FONT_PX,.array_of_unicode_codepoints=punctuation,
+                            .num_chars=SDL_arraysize(punctuation),.chardata_for_range=glyph+192};
+    if(ok)ok=stbtt_PackFontRanges(&pack,rd_typeface,0,&extra,1);
     stbtt_PackEnd(&pack);
     if(!ok){free(alpha);return 0;}
     SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,ATLAS_SIZE,ATLAS_SIZE,32,SDL_PIXELFORMAT_RGBA32);
@@ -54,10 +59,16 @@ static int prepare_fonts(void) {
 static int symbol(const char **ptr) {
     const unsigned char *p=(const unsigned char*)*ptr;
     unsigned n=*p++;
-    if(n>=192&&n<224&&(*p&192)==128)n=((n&31)<<6)|(*p++&63);
-    else if(n>=128)while((*p&192)==128)p++;
+    if(n>=194&&n<224&&(*p&192)==128)n=((n&31)<<6)|(*p++&63);
+    else if(n>=224&&n<240&&(p[0]&192)==128&&(p[1]&192)==128){
+        n=((n&15)<<12)|((p[0]&63)<<6)|(p[1]&63);p+=2;
+        if(n<2048)n='?';
+    }else if(n>=128){while((*p&192)==128)p++;n='?';}
     *ptr=(const char*)p;
-    return n>=32&&n<=126?n-32:n>=1024&&n<1120?n-1024+96:'?'-32;
+    if(n>=32&&n<=126)return (int)n-32;
+    if(n>=1024&&n<1120)return (int)n-1024+96;
+    for(unsigned i=0;i<SDL_arraysize(punctuation);i++)if(n==(unsigned)punctuation[i])return 192+(int)i;
+    return '?'-32;
 }
 static void label(SDL_Rect r,const char *s,int fg,float size,int left) {
     if(!s||!*s||r.w<3)return;
@@ -112,15 +123,31 @@ static int button(int x,int y,int w,const char *s,int bg) {
     label((SDL_Rect){x+5,y,w-10,42},s,bg==TINT?BLUE:bg==PAPER?INK:(bg==BLUE||bg==RED)?ACCENT_TEXT:0xffffff,20,0);
     return hit(r);
 }
+static void glyph_line(float x,float y,float a,float b) {
+    float dx=a-x,dy=b-y,len=sqrtf(dx*dx+dy*dy);
+    if(len<.01f)return;
+    dx/=len;dy/=len;
+    float scale;SDL_RenderGetScale(app.render,&scale,NULL);
+    float aa=.6f/SDL_max(1.f,scale),half=.85f;
+    SDL_Color ink;SDL_GetRenderDrawColor(app.render,&ink.r,&ink.g,&ink.b,&ink.a);
+    SDL_Vertex v[8];int ix[18];
+    for(int i=0;i<4;i++){
+        float p=(i<2?-1:1)*(half+(i==0||i==3?aa:-aa));
+        SDL_Color color=ink;if(i==0||i==3)color.a=0;
+        v[2*i]=(SDL_Vertex){{x-dy*p-dx*.45f,y+dx*p-dy*.45f},color,{0,0}};
+        v[2*i+1]=(SDL_Vertex){{a-dy*p+dx*.45f,b+dx*p+dy*.45f},color,{0,0}};
+        if(i<3){int j=i*2,t[]={j,j+1,j+2,j+2,j+1,j+3};memcpy(ix+i*6,t,sizeof(t));}
+    }
+    SDL_SetRenderDrawBlendMode(app.render,SDL_BLENDMODE_BLEND);
+    SDL_RenderGeometry(app.render,NULL,v,8,ix,18);
+}
 static void star(int x,int y,int on) {
-    SDL_Point points[11];
+    SDL_FPoint points[11];
     for(int i=0;i<=10;i++) {
         float a=i*.62831853f;
         int r=(i&1)?6:12;
-        points[i]=(SDL_Point){x+(int)roundf(sinf(a)*r),y-(int)roundf(cosf(a)*r)};
+        points[i]=(SDL_FPoint){x+sinf(a)*r,y-cosf(a)*r};
     }
     color(on?0xffab22:MUTED);
-    SDL_RenderDrawLines(app.render,points,11);
-    for(int i=0;i<=10;i++)points[i].x++;
-    SDL_RenderDrawLines(app.render,points,11);
+    for(int i=0;i<10;i++)glyph_line(points[i].x,points[i].y,points[i+1].x,points[i+1].y);
 }

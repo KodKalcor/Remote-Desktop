@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #if defined(__ANDROID__)
 #include <jni.h>
+#include <android/log.h>
 #define SUFFIX "android-arm64.apk"
 static int android(int op,const char *url,const char *path,int max){
     JNIEnv *e=SDL_AndroidGetJNIEnv();jobject activity=SDL_AndroidGetActivity();
@@ -102,7 +103,7 @@ enum { CHECKING=1, DOWNLOAD, APPROVAL, READY };
 static struct {
     char config[2048],cache[2048],receipt[2048],info[256];
     SDL_Thread *worker;
-    int phase,mode,manual,cancel,notify;
+    int phase,mode,manual,cancel,notify,retry;
     Uint64 next;
     rd_release release;
 } up;
@@ -111,7 +112,7 @@ static int fetch_part(void *unused){
     (void)unused;
     int meta=up.phase==CHECKING;
     int fd=open(up.cache,O_WRONLY|O_CREAT|O_EXCL,0600);
-    if(fd<0)return -1;
+    if(fd<0)return -3;
     close(fd);
 #ifdef RD_TEST_UPDATE
     int rc_fetch=test_fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size);
@@ -119,10 +120,10 @@ static int fetch_part(void *unused){
     int rc_fetch=fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size);
 #endif
     if(rc_fetch){
-        unlink(up.cache);return -1;
+        unlink(up.cache);return -2;
     }
     FILE *f=fopen(up.cache,"rb");
-    if(!f){unlink(up.cache);return -1;}
+    if(!f){unlink(up.cache);return -3;}
     int rc;
     if(meta){
         char b[RD_MANIFEST_MAX+1];size_t n=fread(b,1,sizeof(b),f);
@@ -155,7 +156,7 @@ void update_set(int mode){
     if(fclose(f)||!stored){say("Не удалось сохранить выбор");return;}
     if(up.worker)up.cancel=1;
     else if(up.phase!=READY)up.phase=0;
-    up.mode=mode;up.next=0;up.manual=0;say("Настройка сохранена");
+    up.mode=mode;up.next=0;up.manual=up.retry=0;say("Настройка сохранена");
 }
 int update_pending(void){return up.phase==APPROVAL;}
 void update_now(void){
@@ -213,10 +214,21 @@ void update_poll(int idle){
     int phase=up.phase;
     up.phase=0;
     if(up.cancel){up.cancel=0;unlink(up.cache);return;}
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO,"RDUpdate","%s result %d",phase==CHECKING?"Channel":"Package",rc);
+#endif
     if(rc<=0){
-        say(!rc?"Установлена актуальная версия":"Не удалось проверить обновление");
+        if(!rc)say("Установлена актуальная версия");
+        else if(rc==-2)say("Нет связи с GitHub. Повторите проверку");
+        else if(rc==-3)say("Нет доступа к папке обновлений");
+        else say(phase==CHECKING?"Подпись списка не прошла проверку":"Пакет не прошёл проверку");
+        if(rc==-2&&phase==CHECKING&&!up.manual&&up.mode!=RD_UPDATE_NEVER&&up.retry<2){
+            up.next=SDL_GetTicks64()+(up.retry?300000:60000);
+            up.retry++;
+        }else up.retry=0;
         up.manual=0;return;
     }
+    up.retry=0;
     if(phase==CHECKING){
 #if !defined(__IPHONEOS__)
         if(!up.manual&&up.mode==RD_UPDATE_AUTO){

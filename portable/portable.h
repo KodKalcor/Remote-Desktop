@@ -50,6 +50,9 @@ void system_input(const uint32_t v[5]);
 void system_release(void);
 void system_stop(void);
 void system_init(void);
+#ifdef __ANDROID__
+void system_bars(int dark);
+#endif
 #if defined(__IPHONEOS__) && !defined(RD_BROADCAST)
 int broadcast_start(App *app);
 int broadcast_tick(App *app);

@@ -17,8 +17,35 @@ public final class DesktopActivity extends SDLActivity {
     }
     private final Documents documents=new Documents(this);
     private volatile int keyboardPortion;
+    private boolean darkBars;
+    private void refreshBars(){
+        android.view.Window window=getWindow();
+        if(Build.VERSION.SDK_INT>=30){
+            android.view.WindowInsetsController bars=window.getInsetsController();
+            int flags=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|
+                      android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if(bars!=null)bars.setSystemBarsAppearance(darkBars?0:flags,flags);
+        }else{
+            android.view.View v=window.getDecorView();
+            int flags=android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
+                      android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            v.setSystemUiVisibility((v.getSystemUiVisibility()&~flags)|(darkBars?0:flags));
+        }
+        if(Build.VERSION.SDK_INT<35){
+            int bg=darkBars?0xff101924:0xfff5f7fb;
+            window.setStatusBarColor(bg);window.setNavigationBarColor(bg);
+        }
+    }
+    public void systemBars(boolean dark){
+        runOnUiThread(()->{darkBars=dark;refreshBars();});
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused)refreshBars();
+    }
     @Override protected void onCreate(android.os.Bundle state){
         super.onCreate(state);
+        refreshBars();
         android.view.View v=getWindow().getDecorView();
         v.getViewTreeObserver().addOnGlobalLayoutListener(()->{
             android.graphics.Rect r=new android.graphics.Rect();
