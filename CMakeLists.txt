@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.7.0 LANGUAGES C)
+project(remote_desktop VERSION 0.8.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -60,6 +60,7 @@ find_package(FFmpeg QUIET)
 add_library(rd_core
     src/rd_access.c
     src/rd_release.c
+    src/rd_catalog.c
     src/rd_updates.c
     src/rd_video.c
     src/rd_direct.c
@@ -193,6 +194,8 @@ if (BUILD_TESTING)
     target_include_directories(rd_update_tests BEFORE PRIVATE tests/update-key)
     target_link_libraries(rd_update_tests PRIVATE rd_core)
     add_test(NAME update_policy COMMAND rd_update_tests)
+    rd_desktop_app(rd_catalog_tests tests/test_catalog.c)
+    add_test(NAME sync_catalog COMMAND rd_catalog_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
     rd_desktop_app(rd_video_tests tests/test_video.c)
     add_test(NAME video_roundtrip COMMAND rd_video_tests)

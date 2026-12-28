@@ -11,6 +11,10 @@ import android.media.projection.MediaProjectionManager;
 import org.libsdl.app.SDLActivity;
 
 public final class DesktopActivity extends SDLActivity {
+    public int webDavCredentials(int op,byte[] data){return WebDav.credentials(this,op,data);}
+    public int webDavTransfer(byte[] url,byte[] auth,byte[] upload,byte[] tag,byte[] dest,int[] size){
+        return WebDav.transfer(url,auth,upload,tag,dest,size);
+    }
     private final Documents documents=new Documents(this);
     private volatile int keyboardPortion;
     @Override protected void onCreate(android.os.Bundle state){

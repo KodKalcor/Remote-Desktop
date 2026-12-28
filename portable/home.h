@@ -2,6 +2,10 @@ static Uint32 page_change;
 static int slide_from;
 static void navigate(int p) {
     if(pane!=p){page_change=SDL_GetTicks();slide_from=(p==0?-1:1);}
+    if(pane==9&&p!=9){
+        mbedtls_platform_zeroize(&draft_dav,sizeof(draft_dav));
+        if(!*current_dav.user)remember_dav=0;
+    }
     select_field(0);pane=p;guide=ask=0;app.personal=0;
     memset(app.pass,0,sizeof(app.pass));memset(newpass,0,sizeof(newpass));memset(repeat,0,sizeof(repeat));
     app.status[0]=0;
@@ -65,14 +69,20 @@ static void contacts(int h) {
         SDL_Rect r={x,302,widths[i],44};
         label(r,titles[i],tab==i?BLUE:MUTED,19,0);
         if(i==tab)box((SDL_Rect){x+7,344,widths[i]-14,3},BLUE);
-        if(hit(r)){tab=i;page=0;}x+=widths[i];
+        if(hit(r)){tab=*filter_group?0:i;filter_group[0]=0;page=0;}x+=widths[i];
     }
     for(int i=0;i<(book.layout?3:4);i++)
         rounded((SDL_Rect){347+(book.layout?0:(i%2)*11),315+(book.layout?i*6:(i/2)*11),book.layout?20:8,book.layout?3:8},1,MUTED);
     if(hit((SDL_Rect){326,302,60,44})){book.layout=!book.layout;page=0;library(1);}
-    int ids[24],n=0;
-    for(int i=0;i<24;i++)if(*book.people[i].id&&
-        (tab!=1||book.people[i].star)&&(tab!=2||book.history))ids[n++]=i;
+    int ids[RD_CONTACT_LIMIT],n=0;
+    if(*filter_group){
+        rounded((SDL_Rect){15,302,295,44},10,BLUE);
+        label((SDL_Rect){27,302,272,44},filter_group,ACCENT_TEXT,18,1);
+        label((SDL_Rect){265,302,42,44},"×",ACCENT_TEXT,24,0);
+    }
+    for(int i=0;i<RD_CONTACT_LIMIT;i++)if(*book.people[i].id&&
+        (!*filter_group||!strcmp(filter_group,book.people[i].group))&&
+        (tab!=1||book.people[i].star)&&(tab!=2||(book.history&&book.people[i].visit)))ids[n++]=i;
     int rows=SDL_max(1,(h-452)/(book.layout?64:112)),cols=book.layout?1:2,cap=rows*cols;
     page=SDL_min(page,n?(n-1)/cap:0);
     if(!n) {
@@ -91,16 +101,19 @@ static void contacts(int h) {
         }
         char id[16];format_id(id,c->id);
         int dx=book.layout?(book.preview?57:13):12;
-        label((SDL_Rect){x+dx,y+(book.layout?6:51),r.w-dx-(book.layout?50:9),book.layout?43:38},*c->alias?c->alias:id,INK,21,1);
+        int grouped=*c->group!=0;
+        label((SDL_Rect){x+dx,y+(book.layout?4:48),r.w-dx-(book.layout?50:9),grouped?24:42},*c->alias?c->alias:id,INK,21,1);
+        if(grouped)label((SDL_Rect){x+dx,y+(book.layout?27:72),r.w-dx-(book.layout?50:9),22},c->group,MUTED,16,1);
         star(x+r.w-25,y+25,c->star);
-        if(hit((SDL_Rect){x+r.w-47,y,47,49})){c->star=!c->star;library(1);}
-        if(hit(r)){chosen=idx;strcpy(app.target,c->id);strcpy(alias,c->alias);navigate(5);}
+        if(hit((SDL_Rect){x+r.w-47,y,47,49}))edit_contact(c,c->alias,c->group,!c->star,0);
+        if(hit(r)){chosen=idx;strcpy(app.target,c->id);strcpy(alias,c->alias);strcpy(group,c->group);navigate(5);}
     }
     if(n>cap) {
         if(page&&button(18,h-92,115,"Назад",TINT))page--;
         if((page+1)*cap<n&&button(265,h-92,117,"Далее",TINT))page++;
     }
 }
+#include "account_page.h"
 static void home(int h) {
     char id[16];format_id(id,app.id);
     if(pane==0||pane==1) {
@@ -135,15 +148,16 @@ static void home(int h) {
             box((SDL_Rect){0,0,294,h},PAPER);
             SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){21,31,42,42});
             label((SDL_Rect){75,28,208,46},"Remote Desktop",INK,25,1);
-            const char *items[]={"Мои устройства","Избранные","Недавние сеансы","Настройки","Пароль и доступ","Как подключиться","О программе","Выход"};
-            for(int i=0;i<8;i++){
-                SDL_Rect r={12,100+52*i,270,48};
+            const char *items[]={"Мои устройства","Избранные","История сеансов","Группы устройств","Профиль WebDAV","Настройки","Пароль и доступ","Как подключиться","О программе","Выход"};
+            for(int i=0;i<10;i++){
+                int step=SDL_min(52,(h-92)/10);
+                SDL_Rect r={12,86+step*i,270,step-1};
                 if(i==0)rounded(r,10,TINT);
-                label((SDL_Rect){27,r.y,240,48},items[i],i==0?BLUE:i==7?RED:INK,21,1);
+                label((SDL_Rect){27,r.y,240,r.h},items[i],i==0?BLUE:i==9?RED:INK,21,1);
                 if(hit(r)) {
-                    if(i<3){tab=i;page=0;navigate(0);}
-                    else if(i==7)running=0;
-                    else navigate(i==3?2:i==4?6:i==5?3:7);
+                    if(i<2){tab=i;page=0;filter_group[0]=0;navigate(0);}
+                    else if(i==9)running=0;
+                    else {history_page=0;navigate(i==2?10:i==3?11:i==4?9:i==5?2:i==6?6:i==7?3:7);}
                 }
             }
             if(click)navigate(0);
@@ -171,8 +185,7 @@ static void home(int h) {
         if(night!=former)appearance(1);
         if(button(18,clear_y,364,ask?"Подтвердить очистку":"Очистить историю сеансов",ask?RED:TINT)){
             if(ask){
-                for(int i=0;i<24;i++)if(!book.people[i].star)book.people[i]=(Contact){0};
-                library(1);ask=0;strcpy(app.status,"История очищена");
+                clear_visits();ask=0;
             }else ask=1;
         }
     } else if(pane==3) {
@@ -201,14 +214,21 @@ static void home(int h) {
     } else if(pane==5) {
         Contact *c=book.people+chosen;
         format_id(id,c->id);header(1,id);
-        edit(4,91,"Название устройства");
-        if(button(20,148,360,c->star?"Убрать из избранного":"В избранное",TINT)){
-            c->star=!c->star;library(1);
+        edit(4,77,"Название устройства");
+        edit(7,128,"Группа, например «Офис»");
+        if(button(20,181,360,c->star?"Убрать из избранного":"В избранное",TINT))
+            edit_contact(c,c->alias,c->group,!c->star,0);
+        if(book.per_device)profile(chosen,235);
+        if(button(20,299,360,"Сохранить",BLUE)&&!edit_contact(c,alias,group,c->star,0))navigate(0);
+        if(button(20,353,360,"Подключиться",TINT)&&!edit_contact(c,alias,group,c->star,0))navigate(4);
+        if(button(20,419,360,ask?"Подтвердить удаление":"Удалить устройство",RED)){
+            if(!ask)ask=1;
+            else if(!edit_contact(c,"","",0,1))navigate(0);
         }
-        if(book.per_device)profile(chosen,209);
-        if(button(20,277,360,"Сохранить",BLUE)){strcpy(c->alias,alias);library(1);navigate(0);}
-        if(button(20,333,360,"Подключиться",TINT)){strcpy(c->alias,alias);library(1);navigate(4);}
-        if(button(20,417,360,"Удалить устройство",RED)){*c=(Contact){0};library(1);navigate(0);}
+    } else if(pane==9){
+        account_page();
+    } else if(pane==10||pane==11){
+        records_page(h,pane==11);
     } else if(pane==6) {
         header(1,"Пароль и доступ");
         label((SDL_Rect){20,83,360,36},"Постоянный пароль",INK,24,1);

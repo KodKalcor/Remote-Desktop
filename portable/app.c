@@ -28,6 +28,7 @@ static void measure(Uint32 now){
 static void color(unsigned rgb);
 #include "widgets.h"
 #include "library.h"
+#include "sync.h"
 #include "update.h"
 #ifdef RD_PHONE
 static void phone_stop(void);
@@ -40,6 +41,7 @@ static void stop(const char *text) {
     if(broadcasting){broadcast_stop();broadcasting=0;}
 #endif
     if(app.hosting)system_stop();
+    finish_visit();
     rd_end(&app);
     SDL_DestroyTexture(app.image);app.image=NULL;
     app.access=app.hosting=app.focus=app.mouse_down=0;
@@ -65,7 +67,8 @@ static void select_field(int f) {
     if(f)SDL_StartTextInput();else SDL_StopTextInput();
 }
 static char *value_of(int i) {
-    return i==1?app.target:i==2?app.pass:i==3?app.otp:i==4?alias:i==5?newpass:repeat;
+    return i==1?app.target:i==2?app.pass:i==3?app.otp:i==4?alias:i==5?newpass:i==6?repeat:
+           i==7?group:i==8?draft_dav.folder:i==9?draft_dav.user:i==10?draft_dav.secret:filter_group;
 }
 static char *field(void){return value_of(app.focus);}
 static void typed(const char *s) {
@@ -76,7 +79,9 @@ static void typed(const char *s) {
         if(app.focus>=4||(app.focus==2&&app.personal)) {
             int width=c<128?1:c<224?2:c<240?3:4;
             if(c<32||c==127)continue;
-            if(n+width>(app.focus==4?64:192)||strlen(s)<(size_t)width-1)return;
+            int cap=app.focus==4?127:app.focus==7||app.focus==11?63:app.focus==8?1023:
+                    app.focus==9?191:app.focus==10?255:192;
+            if(n+width>cap||strlen(s)<(size_t)width-1)return;
             memcpy(buf+n,s-1,width);buf[n+width]=0;s+=width-1;
         } else if(app.focus==1&&n==9&&(c=='/'||c=='\n')){app.focus=2;app.personal=0;}
         else {
@@ -94,7 +99,13 @@ static void edit(int i,int y,const char *hint) {
     char *value=value_of(i);
     char mask[30]={0};
     memset(mask,'*',SDL_min(strlen(value),sizeof(mask)-1));
-    label((SDL_Rect){34,y,331,42},*value?(i==1||i==4?value:mask):hint,*value?INK:MUTED,20,1);
+    int visible=i==1||i==4||i==7||i==8||i==9||i==11;
+    const char *part=value;
+    if(visible&&strlen(value)>40){
+        part=value+strlen(value)-40;
+        while((*part&192)==128)part++;
+    }
+    label((SDL_Rect){34,y,331,42},*value?(visible?part:mask):hint,*value?INK:MUTED,20,1);
 }
 static void input(unsigned type,int x,int y,int key) {
     if(app.state!=ACTIVE||app.hosting||!(app.access&2))return;
@@ -270,7 +281,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         if(a->state==WAIT) {
             a->state=ACTIVE;
             video_stats=(Playback){.start=SDL_GetTicks()};
-            int idx=remember();
+            int idx=remember(p[0]);
             int preset=idx>=0&&book.per_device?book.people[idx].quality:book.quality;
 #ifdef RD_PHONE
             phone_begin(preset);
@@ -450,6 +461,8 @@ static void events(SDL_Event e) {
             int v=vk(k);if(v)input(down?4:5,v,0,0);
         } else if(down) {
             if(k==SDLK_BACKSPACE&&app.focus) {char *f=field();size_t n=strlen(f);if(n){do {n--;}while(n&&(f[n]&192)==128);f[n]=0;}}
+            if(k==SDLK_TAB&&pane==9&&!*current_dav.user&&!sync_thread)select_field(app.focus>=8&&app.focus<10?app.focus+1:8);
+            if(k==SDLK_TAB&&pane==5)select_field(app.focus==4?7:4);
             if(k==SDLK_TAB&&pane==6)select_field(app.focus==5?6:5);
             if((k==SDLK_ESCAPE||k==SDLK_AC_BACK)&&app.state==OFF){if(pane||app.focus)navigate(0);else running=0;}
             if(k==SDLK_RETURN&&app.state==OFF&&(pane==0||pane==4))connect_now();
@@ -506,6 +519,7 @@ int main(int argc,char **argv) {
 #endif
     strcpy(app.status,"Для входящего подключения нажмите «Принять сеанс»");
 #ifndef RD_PHONE_TEST
+    sync_init();
     update_begin();
 #endif
     while(running) {
@@ -544,6 +558,8 @@ int main(int argc,char **argv) {
 #ifndef RD_PHONE_TEST
         int idle=app.state==OFF&&!broadcasting&&!app.link&&!app.focus&&drawable&&(pane==0||pane==8)
             &&(SDL_GetWindowFlags(app.window)&SDL_WINDOW_INPUT_FOCUS);
+        sync_poll(idle&&pane==0);
+        idle=idle&&!sync_thread;
         update_poll(idle);
         if(idle&&update_pending()&&pane==0){navigate(8);click=0;}
         if(idle&&update_restart()<0)break;
@@ -553,5 +569,8 @@ int main(int argc,char **argv) {
         }
         SDL_Delay(app.state==ACTIVE?3:12);
     }
+#ifndef RD_PHONE_TEST
+    sync_shutdown();
+#endif
     stop("");SDL_DestroyRenderer(app.render);SDL_DestroyWindow(app.window);SDL_Quit();return 0;
 }
