@@ -1,5 +1,5 @@
-/* Optional post-release test. Run only inside a fresh, disposable ZIP copy
- * created by check_upgrade.py. It never requests an MSI, UAC, driver or service. */
+/* Use a fresh ZIP copy by default. The separate MSI variant only runs on a
+ * disposable GitHub runner and only tests its own per-user installation. */
 #define UNICODE
 #include <windows.h>
 #include <stdio.h>
@@ -24,16 +24,25 @@ int main(int argc,char **argv){
     CHECK(ask||manual||!strcmp(argv[1],"auto"));
     wchar_t cwd[MAX_PATH],desktop_name[64],exe[MAX_PATH],ini[MAX_PATH],net[MAX_PATH];
     DWORD n=GetCurrentDirectoryW(MAX_PATH,cwd);
-    CHECK(n>0&&n<MAX_PATH-85&&wcsstr(cwd,L"rd-upgrade-")&&
+    CHECK(n>0&&n<MAX_PATH-85);
+#ifdef RD_TEST_USER_MSI
+    wchar_t local[MAX_PATH],hosted[32];
+    CHECK(!strcmp(argv[1],"auto"));
+    CHECK(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13&&!wcscmp(hosted,L"github-hosted"));
+    CHECK(GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH)==n&&!_wcsicmp(local,cwd));
+    swprintf(exe,MAX_PATH,L"%ls\\Programs\\KodKalcor\\Remote Desktop\\rd-client.exe",cwd);
+#else
+    CHECK(wcsstr(cwd,L"rd-upgrade-")&&
           GetFileAttributesW(L"isolated-test")!=INVALID_FILE_ATTRIBUTES);
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",cwd)&&SetEnvironmentVariableW(L"APPDATA",cwd));
+    swprintf(exe,MAX_PATH,L"%ls\\bin\\rd-client.exe",cwd);
+#endif
     swprintf(desktop_name,64,L"UpdateTest%lu%llu",GetCurrentProcessId(),GetTickCount64());
     HDESK desktop=CreateDesktopW(desktop_name,NULL,NULL,0,GENERIC_ALL,NULL);
     CHECK(desktop&&SetThreadDesktop(desktop));
-    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",cwd)&&SetEnvironmentVariableW(L"APPDATA",cwd));
     CHECK(CreateDirectoryW(L"RemoteDesktop",NULL));
     swprintf(ini,MAX_PATH,L"%ls\\RemoteDesktop\\settings.ini",cwd);
     swprintf(net,MAX_PATH,L"%ls\\RemoteDesktop\\network.ini",cwd);
-    swprintf(exe,MAX_PATH,L"%ls\\bin\\rd-client.exe",cwd);
     /* Invalid personal endpoint keeps the ID service offline throughout. */
     CHECK(WritePrivateProfileStringW(L"connection",L"relay",L"@offline-test",net));
     CHECK(WritePrivateProfileStringW(L"desktop",L"trayAsked",L"1",ini));

@@ -5,8 +5,9 @@ $ProgressPreference='SilentlyContinue'
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows){
     throw 'This check requires a fresh GitHub-hosted Windows image'
 }
-if($env:RD_SCOPE -notin 'user','machine'){throw 'Unknown installer scope'}
-$user=$env:RD_SCOPE -eq 'user'
+if($env:RD_SCOPE -notin 'user','machine','updater'){throw 'Unknown installer scope'}
+$live=$env:RD_SCOPE -eq 'updater'
+$user=$env:RD_SCOPE -ne 'machine'
 $before=$env:RD_BEFORE
 $after=$env:RD_AFTER
 foreach($version in $before,$after){
@@ -26,11 +27,24 @@ function Invoke-VerifiedMsi([string]$version,[string]$action){
     $file=Join-Path $dir $installer
     $manifest=Join-Path $dir "$version.updates"
     $url="https://github.com/KodKalcor/Remote-Desktop/releases/download/v$version"
-    if($action -eq 'i'){
+    if($action -in 'i','live'){
         Invoke-WebRequest "$url/RemoteDesktop.updates" -OutFile $manifest -MaximumRetryCount 2
         Invoke-WebRequest "$url/$installer" -OutFile $file -MaximumRetryCount 2
     }
     & $validator -Version $version -Catalog $manifest -Path $file
+    if($action -eq 'live'){
+        $channel=Join-Path $PSScriptRoot '../updates/v1.txt'
+        if((Get-FileHash $channel).Hash -ne (Get-FileHash $manifest).Hash){throw 'Wrong live channel'}
+        $driver=Join-Path $dir 'check-app-upgrade.exe'
+        & gcc -std=gnu11 -O2 -Wall -Wextra -DRD_TEST_USER_MSI (Join-Path $PSScriptRoot 'release_upgrade.c') -o $driver -luser32
+        if($LASTEXITCODE){throw 'Test driver build failed'}
+        Push-Location $env:LOCALAPPDATA
+        try {
+            & $driver auto
+            if($LASTEXITCODE){throw 'Update through the installed client failed'}
+        } finally {Pop-Location}
+        return
+    }
     $log=Join-Path $dir "$action-$version.log"
     $arguments='/'+$action+' "'+$file+'" /quiet /norestart /l*v "'+$log+'"'
     $result=Start-Process "$env:WINDIR\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
@@ -40,7 +54,8 @@ function Invoke-VerifiedMsi([string]$version,[string]$action){
     }
 }
 foreach($version in $before,$after){
-    Invoke-VerifiedMsi $version 'i'
+    $action=if($live -and $version -eq $after){'live'}else{'i'}
+    Invoke-VerifiedMsi $version $action
     $exes=@(Get-ChildItem -LiteralPath $app -Filter '*.exe' -File)
     if($exes.Count -ne (3-[int]$user)){throw 'Unexpected application file count'}
     if($exes.Name -notcontains 'rd-client.exe' -or $exes.Name -notcontains 'rd-mcp.exe' -or

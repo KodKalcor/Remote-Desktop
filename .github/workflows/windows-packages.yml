@@ -10,6 +10,10 @@ on:
         description: New release with a signed file catalog
         type: string
         required: true
+      live_channel:
+        description: Test the actual per-user update through the current public channel
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -19,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [user, machine]
+        scope: ${{ fromJSON(inputs.live_channel && '["user","machine","updater"]' || '["user","machine"]') }}
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
