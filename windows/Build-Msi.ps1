@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Package,
     [Parameter(Mandatory=$true)][string]$Notices,
     [string]$Wix="out/wix",
-    [string]$Version="0.9.0",
+    [string]$Version="1.0.0",
     [switch]$PerUser
 )
 $ErrorActionPreference='Stop'

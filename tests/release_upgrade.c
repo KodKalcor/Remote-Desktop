@@ -18,7 +18,9 @@ static int stage_created(void){
 }
 int main(int argc,char **argv){
     CHECK(argc==2);
-    int ask=!strcmp(argv[1],"ask"),manual=!strcmp(argv[1],"manual");
+    int accept=!strcmp(argv[1],"ask-yes")||!strcmp(argv[1],"manual-yes");
+    int ask=!strcmp(argv[1],"ask")||!strcmp(argv[1],"ask-yes");
+    int manual=!strcmp(argv[1],"manual")||!strcmp(argv[1],"manual-yes");
     CHECK(ask||manual||!strcmp(argv[1],"auto"));
     wchar_t cwd[MAX_PATH],desktop_name[64],exe[MAX_PATH],ini[MAX_PATH],net[MAX_PATH];
     DWORD n=GetCurrentDirectoryW(MAX_PATH,cwd);
@@ -46,7 +48,7 @@ int main(int argc,char **argv){
     CloseHandle(pi.hThread);
     ULONGLONG start=GetTickCount64();
     HWND main=NULL;
-    int success=0,stage=0;
+    int success=0,stage=0,clicked=0,approved=0;
     for(int i=0;i<1800;i++){
         Sleep(80);
         HWND client=visible(L"RemoteDesktopUI"),popup=visible(L"#32770");
@@ -56,20 +58,41 @@ int main(int argc,char **argv){
         if(popup){
             wchar_t caption[128]={0};
             GetWindowTextW(popup,caption,128);
-            if(ask&&!wcscmp(caption,L"Обновление Remote Desktop")){
+            if(manual&&clicked==1&&GetDlgItem(popup,2074)){
+                SendMessageW(popup,WM_COMMAND,2058,0);
+                CHECK(IsDlgButtonChecked(popup,2072)&&IsWindowVisible(GetDlgItem(popup,2074))&&
+                      IsWindowEnabled(GetDlgItem(popup,2074)));
+                CHECK(!stage&&!restarted);
+                clicked=2;
+                SendDlgItemMessageW(popup,2074,BM_CLICK,0,0);
+                continue;
+            }
+            if((ask||clicked==2)&&!wcscmp(caption,L"Обновление Remote Desktop")){
+                if(approved)continue;
+                if(accept){
+                    CHECK(!stage&&!restarted);
+                    approved=1;
+                    PostMessageW(popup,WM_COMMAND,IDYES,0);
+                    continue;
+                }
                 CHECK(!stage&&!restarted);
                 PostMessageW(popup,WM_COMMAND,IDNO,0);
                 Sleep(700);CHECK(!stage_created());success=1;break;
             }
-            if(!ask&&!manual&&!wcscmp(caption,L"Обновление завершено")){
+            if((approved||(!ask&&!manual))&&!wcscmp(caption,L"Обновление завершено")){
                 CHECK(restarted&&stage);
                 PostMessageW(popup,WM_COMMAND,IDOK,0);
                 Sleep(500);success=1;break;
             }
             fprintf(stderr,"Unexpected dialog during upgrade\n");break;
         }
-        if(manual&&client&&GetTickCount64()-start>=14000){
+        if(manual&&!clicked&&client&&GetTickCount64()-start>=14000){
             CHECK(!stage&&!restarted);
+            if(accept){
+                clicked=1;
+                PostMessageW(client,WM_COMMAND,1004,0);
+                continue;
+            }
             success=1;break;
         }
         if(!restarted&&GetTickCount64()-start>45000&&!stage){
@@ -80,6 +103,7 @@ int main(int argc,char **argv){
     for(int i=0;i<30&&main&&IsWindow(main);i++)Sleep(100);
     CloseHandle(pi.hProcess);
     CHECK(success);
+    if(ask||manual)CHECK(GetPrivateProfileIntW(L"updates",L"mode",9,ini)==(ask?0:2));
     printf("Isolated release test passed for %s mode.\n",argv[1]);
     return 0;
 }

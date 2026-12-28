@@ -113,7 +113,12 @@ static int fetch_part(void *unused){
     int fd=open(up.cache,O_WRONLY|O_CREAT|O_EXCL,0600);
     if(fd<0)return -1;
     close(fd);
-    if(fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size)){
+#ifdef RD_TEST_UPDATE
+    int rc_fetch=test_fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size);
+#else
+    int rc_fetch=fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size);
+#endif
+    if(rc_fetch){
         unlink(up.cache);return -1;
     }
     FILE *f=fopen(up.cache,"rb");
@@ -146,7 +151,8 @@ void update_set(int mode){
     if(mode<0||mode>2||up.mode==mode||!*up.config)return;
     FILE *f=fopen(up.config,"wb");
     if(!f){say("Не удалось сохранить выбор");return;}
-    fputc('0'+mode,f);fclose(f);
+    int stored=fputc('0'+mode,f)!=EOF;
+    if(fclose(f)||!stored){say("Не удалось сохранить выбор");return;}
     if(up.worker)up.cancel=1;
     else if(up.phase!=READY)up.phase=0;
     up.mode=mode;up.next=0;up.manual=0;say("Настройка сохранена");
@@ -156,13 +162,12 @@ void update_now(void){
     if(!*up.config||up.phase)return;
     up.manual=1;start(CHECKING);
 }
-void update_begin(void){
-    char *base=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
-    if(!base||strlen(base)>1940){SDL_free(base);return;}
+static void load_update(const char *base){
+    if(!base||strlen(base)>1940)return;
     snprintf(up.config,sizeof(up.config),"%supdate-mode",base);
     snprintf(up.cache,sizeof(up.cache),"%supdate-%ld.tmp",base,(long)getpid());
     snprintf(up.receipt,sizeof(up.receipt),"%supdate-ready",base);
-    SDL_free(base);unlink(up.cache);
+    unlink(up.cache);
 #ifndef __IPHONEOS__
     up.mode=RD_UPDATE_AUTO;
 #endif
@@ -176,6 +181,11 @@ void update_begin(void){
     }
     up.next=SDL_GetTicks64()+7000;
     say("Источник обновлений — GitHub");
+}
+void update_begin(void){
+    char *base=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
+    load_update(base);
+    SDL_free(base);
 }
 void update_decide(int accept){
     if(up.phase!=APPROVAL)return;
@@ -209,11 +219,36 @@ void update_poll(int idle){
     }
     if(phase==CHECKING){
 #if !defined(__IPHONEOS__)
-        if(!up.manual&&up.mode==RD_UPDATE_AUTO){start(DOWNLOAD);return;}
+        if(!up.manual&&up.mode==RD_UPDATE_AUTO){
+#ifdef __ANDROID__
+            /* An automatic attempt must not open Android settings or keep
+             * downloading a package that the OS will refuse to install. */
+            if(android(3,"","",0)){
+                say("Для установки дайте разрешение Android");
+                return;
+            }
+#endif
+            start(DOWNLOAD);return;
+        }
 #endif
         up.phase=APPROVAL;
+#ifdef __IPHONEOS__
         snprintf(up.info,sizeof(up.info),"Доступна версия %s",up.release.version);
+#else
+        snprintf(up.info,sizeof(up.info),"Версия %s   ·   %.1f МБ",up.release.version,up.release.size/1048576.);
+#endif
         return;
+    }
+    /* A session may have kept a completed download waiting for hours. Verify
+     * the bytes again, just before handing the package to the installer. */
+    int fd=open(up.cache,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    struct stat attr;
+    FILE *verified=fd>=0&&!fstat(fd,&attr)&&S_ISREG(attr.st_mode)&&attr.st_uid==getuid()&&
+        attr.st_nlink==1&&attr.st_size==(off_t)up.release.size?fdopen(fd,"rb"):NULL;
+    int intact=verified&&rd_package_matches(&up.release,verified);
+    if(verified)fclose(verified);else if(fd>=0)close(fd);
+    if(!intact){
+        unlink(up.cache);up.manual=0;say("Пакет изменился. Повторите проверку");return;
     }
     FILE *f=fopen(up.receipt,"wb");
     if(f){fputs(up.release.version,f);fclose(f);}
@@ -235,7 +270,12 @@ void update_poll(int idle){
 }
 int update_restart(void){
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
-    if(up.phase==READY){execl(restart_path,restart_path,(char*)NULL);return -1;}
+    if(up.phase==READY){
+        execl(restart_path,restart_path,(char*)NULL);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING,"Remote Desktop",
+            "Версия установлена. Запустите приложение ещё раз.",NULL);
+        return -1;
+    }
 #endif
     return 0;
 }

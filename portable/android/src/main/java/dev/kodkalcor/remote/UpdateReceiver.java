@@ -35,7 +35,8 @@ public final class UpdateReceiver extends BroadcastReceiver {
     private static int fetch(String url,File to,int limit) throws IOException {
         URL next=new URL(url);
         for(int hops=0;hops<4;hops++){
-            if(!"https".equals(next.getProtocol())||!allowed(next.getHost()))return -1;
+            if(!"https".equals(next.getProtocol())||!allowed(next.getHost())||
+               next.getUserInfo()!=null||(next.getPort()!=-1&&next.getPort()!=443))return -1;
             HttpsURLConnection c=(HttpsURLConnection)next.openConnection();
             c.setConnectTimeout(10000);c.setReadTimeout(30000);
             c.setUseCaches(false);c.setInstanceFollowRedirects(false);
@@ -56,6 +57,7 @@ public final class UpdateReceiver extends BroadcastReceiver {
     }
     static int process(DesktopActivity context,int action,String url,String path,int limit){
         try {
+            if(action==3)return context.getPackageManager().canRequestPackageInstalls()?0:-2;
             File file=new File(path);
             if(action==0)return fetch(url,file,limit);
             if(!context.getPackageManager().canRequestPackageInstalls()){

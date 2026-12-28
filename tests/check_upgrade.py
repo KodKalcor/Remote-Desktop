@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 
 driver, old, new, mode = sys.argv[1:]
-assert mode in ("auto", "ask", "manual")
+assert mode in ("auto", "ask", "ask-yes", "manual", "manual-yes")
 with tempfile.TemporaryDirectory(prefix="rd-upgrade-") as tmp:
     root = Path(tmp)
     (root / "bin").mkdir()
@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="rd-upgrade-") as tmp:
                 expected[name] = hashlib.sha256(data).digest()
                 if package == old:
                     (root / "bin" / (name + ".exe")).write_bytes(data)
-        if mode != "auto":
+        if mode in ("ask", "manual"):
             break
     subprocess.run([str(Path(driver).resolve()), mode], cwd=root, check=True, timeout=165)
     assert (root / "isolated-test").read_text() == "only test data"
