@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 static wchar_t desktop_name[80];
+static int previous_host,previous_viewer;
 static PROCESS_INFORMATION server,client,relay,partner;
 static int live;
 static HWND panel,window;
@@ -234,6 +235,24 @@ static int agent_settings(void) {
         SendMessageW(settings,WM_COMMAND,2050+page,0);
         for(int i=0;i<9;i++)if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
     }
+    SendMessageW(settings,WM_COMMAND,2050,0);
+    PostMessageW(settings,WM_COMMAND,2090,0);
+    HWND profile=prompt_for(client.dwProcessId,settings);
+    if(!profile||!GetDlgItem(profile,2101)||!GetDlgItem(profile,2111))return 0;
+    if(!(GetWindowLongPtrW(GetDlgItem(profile,2103),GWL_STYLE)&ES_PASSWORD))return 0;
+    SendDlgItemMessageW(profile,2101,WM_SETTEXT,0,(LPARAM)L"http://example.invalid/");
+    SendDlgItemMessageW(profile,2102,WM_SETTEXT,0,(LPARAM)L"test");
+    SendDlgItemMessageW(profile,2103,WM_SETTEXT,0,(LPARAM)L"not-accepted");
+    SendMessageW(profile,WM_COMMAND,2106,0);
+    if(GetWindowTextLengthW(GetDlgItem(profile,2103))||!IsWindowEnabled(GetDlgItem(profile,2106)))return 0;
+    SendMessageW(profile,WM_COMMAND,IDCANCEL,0);
+    SendMessageW(settings,WM_COMMAND,2051,0);
+    PostMessageW(settings,WM_COMMAND,2091,0);
+    HWND devices=prompt_for(client.dwProcessId,settings);
+    if(!devices||!GetDlgItem(devices,2201)||IsWindowEnabled(GetDlgItem(devices,2203)))return 0;
+    SendDlgItemMessageW(devices,2201,BM_CLICK,0,0);
+    if(!IsDlgButtonChecked(devices,2201)||GetWindowTextLengthW(GetDlgItem(devices,2202))<39)return 0;
+    SendMessageW(devices,WM_COMMAND,IDOK,0);
     SendMessageW(settings,WM_COMMAND,2056,0);
     PostMessageW(settings,WM_COMMAND,2024,0);
     HWND options=prompt_for(client.dwProcessId,settings);
@@ -369,18 +388,18 @@ static int use_profile(const wchar_t *path,int relay_port) {
 }
 /* Install the same portable client settings on both test endpoints. The
  * current directory stays unchanged so only EXE-relative lookup works. */
-static int use_package(const wchar_t *path,unsigned port) {
+static int use_package(const wchar_t *path,unsigned port,int previous) {
     wchar_t file[MAX_PATH],address[64];
     if(!use_profile(path,0)||rd_network_save(NULL))return 0;
     swprintf(file,MAX_PATH,L"%ls\\rd-client.exe",path);
-    if(!CopyFileW(L".\\rd-client.exe",file,TRUE))return 0;
+    if(!CopyFileW(previous?L".\\previous\\rd-client.exe":L".\\rd-client.exe",file,TRUE))return 0;
     swprintf(file,MAX_PATH,L"%ls\\rd-server.ini",path);
     swprintf(address,64,L"127.0.0.1:%u",port);
     return WritePrivateProfileStringW(L"connection",L"relay",address,file);
 }
 static void remove_profile(const wchar_t *path) {
     if(!*path)return;
-    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"otp.key",L"access.dat",L"connection.ini"};
+    const wchar_t *files[]={L"device.id",L"settings.ini",L"network.ini",L"connections.dat",L"catalog.json",L"webdav.dat",L"viewer.key",L"devices.dat",L"otp.key",L"access.dat",L"connection.ini"};
     wchar_t name[MAX_PATH];
     for(size_t i=0;i<ARRAYSIZE(files);i++) {
         swprintf(name,MAX_PATH,L"%ls\\RemoteDesktop\\%ls",path,files[i]);
@@ -424,7 +443,9 @@ int main(int argc,char **argv) {
     /* Explicit opt-in runs synthetic video and file-only sessions.
        CTest always uses loopback. No input or agent requests in live mode. */
     live=argc==2 && !strcmp(argv[1],"--internet");
-    if(argc>1 && !live)return 2;
+    previous_host=argc==2&&!strcmp(argv[1],"--previous-host");
+    previous_viewer=argc==2&&!strcmp(argv[1],"--previous-viewer");
+    if(argc>1&&!live&&!previous_host&&!previous_viewer)return 2;
     if(live) {
         rd_network defaults;
         if(rd_network_default(&defaults) || !*defaults.relay)return 2;
@@ -456,7 +477,7 @@ int main(int argc,char **argv) {
             Sleep(350);
         }
         {
-            CHECK(run==3&&!live?use_package(host_path,port):use_profile(host_path,run==2?port:0));
+            CHECK(run==3&&!live?use_package(host_path,port,previous_host):use_profile(host_path,run==2?port:0));
             if(run==3) {
                 CHECK(!BCryptGenRandom(NULL,seed,sizeof(seed),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
                 CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30-1,totp) && !rd_otp_enroll(seed,totp));
@@ -540,7 +561,7 @@ int main(int argc,char **argv) {
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1110)));
             puts("LAN ID resolution and expired password rejection passed");
         }
-        CHECK(run==3&&!live?use_package(client_path,port):use_profile(client_path,run==2?port+1:0));
+        CHECK(run==3&&!live?use_package(client_path,port,previous_viewer):use_profile(client_path,run==2?port+1:0));
         if(live)swprintf(cmd,128,L".\\rd-client.exe --outgoing");
         else if(run==3)swprintf(cmd,ARRAYSIZE(cmd),L"\"%ls\\rd-client.exe\" --outgoing --loopback",client_path);
         else swprintf(cmd,128,L".\\rd-client.exe --outgoing --loopback");
@@ -594,6 +615,21 @@ int main(int argc,char **argv) {
             CHECK(wait_flag(panel,1113,1));
             CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
             CHECK(frame(0)&&IsWindowVisible(GetDlgItem(window,RD_UI_BTN_OFFER)));
+            if(!live&&!previous_host&&!previous_viewer){
+                CHECK(IsWindowVisible(GetDlgItem(panel,1136)));
+                PostMessageW(panel,WM_COMMAND,1136,0);
+                HWND device=prompt_for(server.dwProcessId,main_host);
+                CHECK(device&&GetDlgItem(device,2208));
+                CHECK(!IsDlgButtonChecked(device,2209)&&!IsDlgButtonChecked(device,2210));
+                SendDlgItemMessageW(device,2208,WM_SETTEXT,0,(LPARAM)L"Первый компьютер");
+                SendDlgItemMessageW(device,2210,BM_CLICK,0,0);
+                CHECK(IsDlgButtonChecked(device,2210)==BST_CHECKED);
+                SendMessageW(device,WM_COMMAND,IDOK,0);
+                for(int i=0;i<100&&IsWindow(device);i++)Sleep(20);
+                CHECK(!IsWindow(device));
+                CHECK(wait_flag(panel,1113,1));
+                puts("Signed viewer identity and owner-confirmed file permission passed");
+            }
             CHECK(file_round_trip(0)&&frame(0));
             CHECK(chat_round_trip() && frame(0));
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);

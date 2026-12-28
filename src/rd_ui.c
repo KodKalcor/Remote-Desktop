@@ -8,6 +8,9 @@
 #include <shlobj.h>
 #include "rd_background.h"
 #include "rd_updates.h"
+#include "rd_book.h"
+#include "rd_devices.h"
+#include "rd_local.h"
 #include "rd_direct.h"
 #include <shellapi.h>
 #include <commdlg.h>
@@ -635,7 +638,11 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     case WM_TIMER:
         if(m==WM_TIMER&&a==211){KillTimer(w,211);PostMessageW(w,RD_TAB_BOOK,0,0);return 0;}
         if(m==WM_TIMER&&a==RD_UPDATE_TIMER&&!u->busy&&!rd_tabs_busy(w)){
-            u->busy=1;rd_updates_tick(w,idle(u)&&!u->sharing&&!rd_share_has_peer());u->busy=0;
+            u->busy=1;
+            int available=idle(u)&&!u->sharing&&!rd_share_has_peer();
+            int syncing=rd_account_tick(u,available);
+            rd_updates_tick(w,available&&!syncing);
+            u->busy=0;
             return 0;
         }
         if((m==RD_SOCKET_EVENT||a==1) && !u->busy && u->callbacks.on_tick) {
@@ -884,8 +891,8 @@ static LRESULT CALLBACK slider_skin(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR i
 
 static void settings_page(HWND hwnd,unsigned page) {
     static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
-        {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039}},
-        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026}},
+        {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039,2090}},
+        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026,2091}},
         {0xe7f4,L"Вы задаёте верхний предел. При задержках программа временно снижает качество и частоту кадров.",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
         {0xe767,L"Звук передаётся, если владелец второго компьютера разрешил его в сеансе.",{1004}},
         {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
@@ -913,6 +920,10 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_INITDIALOG) {
         rd_brand_window(hwnd);
         for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
+        rd_style(GetDlgItem(hwnd,2091),RD_SECONDARY,0xe72e,PAPER);
+        EnableWindow(GetDlgItem(hwnd,2091),!rd_tabs_parent()&&!rd_share_has_peer());
+        rd_style(GetDlgItem(hwnd,2090),RD_SECONDARY,0xe77b,PAPER);
+        EnableWindow(GetDlgItem(hwnd,2090),!rd_tabs_parent());
         rd_style(GetDlgItem(hwnd,2060),RD_SECONDARY,0,PAPER);
         rd_style(GetDlgItem(hwnd,2061),RD_SECONDARY,0,PAPER);
         HWND host=GetDlgItem(GetParent(hwnd),H_HOST);
@@ -954,6 +965,14 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2074){
         rd_updates_save(hwnd,1);EndDialog(hwnd,IDCANCEL);return TRUE;
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)==2091){
+        if(!rd_tabs_parent()&&!rd_share_has_peer())rd_devices_dialog(hwnd,NULL);
+        return TRUE;
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)==2090){
+        rd_account_show(hwnd,(rd_ui *)GetWindowLongPtrW(GetParent(hwnd),GWLP_USERDATA));
+        return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2039) {
         MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Для входа с паролем выберите «По паролю». Владелец задаёт права в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
@@ -1140,7 +1159,7 @@ static int ui_connections_path(wchar_t *path, size_t path_cch) {
 }
 
 /* Load saved connections from storage */
-static int ui_load_connections(rd_ui *ui) {
+static int ui_load_legacy(rd_ui *ui) {
     wchar_t path[MAX_PATH];
     if(!ui||ui_connections_path(path,MAX_PATH)!=0)return -1;
     FILE *f=_wfopen(path,L"rb");
@@ -1223,47 +1242,120 @@ static int write_book(rd_ui *ui){
     DeleteFileW(temp);
     return -1;
 }
-int rd_contact_change(rd_ui *ui,const rd_connection_info *info,enum rd_edit_contact change){
-    if(!ui||!info||!*info->id||strpbrk(info->id,"\r\n\t")||strpbrk(info->name,"\r\n\t")||
-       strpbrk(info->host,"\r\n\t"))return -1;
-    rd_connection_info item=*info;
-    SecureZeroMemory(item.code,sizeof(item.code));
+/* catalog.json is authoritative. The old TSV file is kept as a projection for
+ * older Windows clients. It has no WebDAV profile, group or session details. */
+int rd_book_read(rd_catalog *data){
+    if(!data)return -1;
+    size_t n=0;
+    char *bytes=malloc(RD_DAV_LIMIT);
+    if(!bytes)return -1;
+    int rc=rd_local_read(L"catalog.json",bytes,RD_DAV_LIMIT,&n);
+    if(!rc)rc=rd_catalog_parse(data,bytes,n);
+    free(bytes);
+    if(rc!=1)return rc;
+    memset(data,0,sizeof(*data));
+    rd_ui old={0};
+    rc=ui_load_legacy(&old);
+    uint64_t now=rd_catalog_time();
+    for(int i=old.connection_count-1;!rc&&i>=0;i--){
+        rd_connection_info *c=old.connections+i;
+        if(c->port||strlen(c->id)!=9||strspn(c->id,"0123456789")!=9)continue;
+        if(rd_catalog_edit(data,c->id,!strcmp(c->name,c->id)?"":c->name,"",c->favorite,0)<0){rc=-1;break;}
+        rd_person *p=rd_catalog_find(data,c->id);
+        p->visit=c->last_connected<=now/1000?c->last_connected*1000:0;
+        p->changed=p->visit?p->visit:1;
+    }
+    free(old.connections);
+    return rc;
+}
+static int book_order(const void *pa,const void *pb){
+    const rd_person *a=*(const rd_person *const *)pa,*b=*(const rd_person *const *)pb;
+    if(a->visit!=b->visit)return a->visit>b->visit?-1:1;
+    if(a->changed!=b->changed)return a->changed>b->changed?-1:1;
+    return strcmp(a->id,b->id);
+}
+static int project_book(rd_ui *ui,const rd_catalog *book){
+    const rd_person *order[RD_CONTACT_LIMIT];
+    int count=0;
+    for(unsigned i=0;i<book->count;i++)if(!book->contacts[i].deleted)order[count++]=book->contacts+i;
+    qsort(order,count,sizeof(*order),book_order);
+    rd_connection_info *v=count?calloc(count,sizeof(*v)):NULL;
+    if(count&&!v)return -1;
+    for(int i=0;i<count;i++){
+        const rd_person *p=order[i];
+        strcpy(v[i].id,p->id);strcpy(v[i].host,p->id);strcpy(v[i].name,*p->name?p->name:p->id);
+        strcpy(v[i].group,p->group);
+        v[i].last_connected=p->visit/1000;v[i].favorite=p->favorite;v[i].remember=1;
+    }
+    free(ui->connections);ui->connections=v;
+    ui->connection_capacity=ui->connection_count=count;
+    return 0;
+}
+static int ui_load_connections(rd_ui *ui){
+    rd_catalog *snapshot=malloc(sizeof(*snapshot));
+    if(!snapshot)return -1;
+    int rc=rd_book_read(snapshot);
+    if(!rc)rc=project_book(ui,snapshot);
+    free(snapshot);return rc;
+}
+static int change_record(rd_catalog *book,const rd_connection_info *item,enum rd_edit_contact change){
+    rd_person *old=rd_catalog_find(book,item->id);
+    const char *name=strcmp(item->name,item->id)?item->name:"";
+    if(change==RD_CONTACT_ADD){
+        if(!old||old->deleted){
+            if(rd_catalog_edit(book,item->id,name,item->group,item->favorite,0)<0)return -1;
+            old=rd_catalog_find(book,item->id);
+        }else if(!item->last_connected)return -1;
+        if(item->last_connected&&item->last_connected<=rd_catalog_time()/1000){
+            uint64_t last=item->last_connected*1000;
+            if(old->visit<last)old->visit=last;
+        }
+        return 0;
+    }
+    if(!old||old->deleted)return -1;
+    return rd_catalog_edit(book,item->id,change==RD_CONTACT_NAME?name:old->name,
+        change==RD_CONTACT_GROUP?item->group:old->group,
+        change==RD_CONTACT_FAVORITE?item->favorite:old->favorite,change==RD_CONTACT_REMOVE)<0?-1:0;
+}
+static int book_update(rd_ui *ui,const rd_connection_info *item,enum rd_edit_contact change,
+                       const rd_catalog *merged,int clear,const rd_visit *visit){
     HANDLE mutex=CreateMutexW(NULL,FALSE,L"Local\\KodKalcor.RemoteDesktop.Book");
     if(!mutex)return -1;
     DWORD lock=WaitForSingleObject(mutex,2500);
     if(lock!=WAIT_OBJECT_0&&lock!=WAIT_ABANDONED){CloseHandle(mutex);return -1;}
-    rd_ui disk={0};
+    rd_catalog *book=malloc(sizeof(*book));
+    char *json=NULL;
+    rd_ui display={0};
     int ok=0;
-    if(ui_load_connections(&disk))goto end;
-    int n=disk.connection_count,i=0;
-    while(i<n&&strcmp(item.id,disk.connections[i].id))i++;
-    if(change==RD_CONTACT_ADD){
-        if(i<n){
-            if(!item.last_connected)goto end;
-            rd_connection_info existing=disk.connections[i];
-            existing.last_connected=max(existing.last_connected,item.last_connected);
-            item=existing;
-        }else{
-            rd_connection_info *array=realloc(disk.connections,(n+1)*sizeof(item));
-            if(!array)goto end;
-            disk.connections=array;disk.connection_capacity=disk.connection_count=n+1;
-        }
-        memmove(disk.connections+1,disk.connections,i*sizeof(item));disk.connections[0]=item;
-    }else if(i==n)goto end;
-    else if(change==RD_CONTACT_NAME)strcpy(disk.connections[i].name,item.name);
-    else if(change==RD_CONTACT_FAVORITE)disk.connections[i].favorite=item.favorite;
-    else if(change==RD_CONTACT_REMOVE){
-        memmove(disk.connections+i,disk.connections+i+1,(n-i-1)*sizeof(item));
-        disk.connection_count--;
-    }else goto end;
-    if(write_book(&disk))goto end;
-    free(ui->connections);ui->connections=disk.connections;disk.connections=NULL;
-    ui->connection_count=disk.connection_count;ui->connection_capacity=disk.connection_capacity;
+    if(!book||rd_book_read(book))goto end;
+    if(item&&change_record(book,item,change))goto end;
+    if(merged&&rd_catalog_merge(book,merged))goto end;
+    if(clear)rd_catalog_clear(book);
+    if(visit&&rd_catalog_visit(book,visit)<0)goto end;
+    size_t n=0;
+    json=rd_catalog_write(book,&n);
+    if(!json||project_book(&display,book)||rd_local_write(L"catalog.json",json,n))goto end;
+    write_book(&display);
+    if(ui){
+        free(ui->connections);ui->connections=display.connections;display.connections=NULL;
+        ui->connection_capacity=ui->connection_count=display.connection_count;
+    }
     ok=1;
 end:
-    free(disk.connections);
+    free(display.connections);free(json);free(book);
     ReleaseMutex(mutex);CloseHandle(mutex);
-    if(ok){rd_home_refresh(ui);rd_tabs_reload(ui->hwnd);}
-    else ui_load_connections(ui);
+    if(ui&&IsWindow(ui->hwnd)){
+        if(!ok)ui_load_connections(ui);
+        if(idle(ui))rd_home_refresh(ui);
+        if(ok)rd_tabs_reload(ui->hwnd);
+    }
     return ok?0:-1;
+}
+int rd_contact_change(rd_ui *ui,const rd_connection_info *item,enum rd_edit_contact change){
+    if(!ui||!item||!*item->id||strpbrk(item->id,"\r\n\t")||strpbrk(item->name,"\r\n\t")||
+       strpbrk(item->group,"\r\n\t")||strpbrk(item->host,"\r\n\t"))return -1;
+    return book_update(ui,item,change,NULL,0,NULL);
+}
+int rd_book_commit(rd_ui *ui,const rd_catalog *merged,int clear,const rd_visit *visit){
+    return book_update(ui,NULL,RD_CONTACT_ADD,merged,clear,visit);
 }

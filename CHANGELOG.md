@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-28
+
+- Add personal HTTPS WebDAV sync with conditional writes and conflict retries across the five clients.
+- Add groups, favorite and history merge, clear markers, native credential vaults and local-only mode.
+- Add optional Windows viewer keys, per-device permission ceilings and trusted-only admission.
+- Exercise real HTTPS WebDAV on Linux, phone UI, Windows channel-bound identities, credentials and multi-process address books.
+
 ## [0.7.0] - 2026-12-28
 
 - Added Windows session tabs, live connection indicators, opt-in protected thumbnails and shared address book updates.

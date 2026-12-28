@@ -82,7 +82,7 @@ typedef struct rd_transport_config {
     int is_server;
     const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
     const unsigned char *personal_key;
-    int allow_requests,login_method;
+    int allow_requests,login_method,device_protocol;
     int single_peer;
     const char *relay_room; /* 8 hex characters, separate from the key */
     const char *alternate_relay;
@@ -104,6 +104,8 @@ int rd_can_switch(const rd_connection *c);
 int rd_phone_peer(const rd_connection *c);
 int rd_fast_peer(const rd_connection *c);
 int rd_windows_peer(const rd_connection *c);
+int rd_device_peer(const rd_connection *c);
+int rd_device_channel(rd_connection *c,unsigned char out[32]);
 int rd_resume_peer(const rd_connection *c);
 void rd_transport_config_default(rd_transport_config *config);
 

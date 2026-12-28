@@ -6,6 +6,8 @@
 #include "rd_pair.h"
 #include "rd_background.h"
 #include "rd_updates.h"
+#include "rd_book.h"
+#include "rd_devices.h"
 #include "rd_otp.h"
 #include "rd_design.h"
 #include "rd_agent.h"
@@ -127,10 +129,14 @@ static void settings(const rd_ui_config *config,void *ctx) {
         send_quality(peer);
 }
 
-static void remember_address(void) {
-    if (!address.remember) return;
+static rd_visit active_visit;
+static void remember_address(unsigned rights) {
+    if(!address.remember||strlen(address.id)!=9)return;
     address.last_connected=(uint64_t)time(NULL);
-    rd_ui_add_connection(ui,&address);
+    if(rd_ui_add_connection(ui,&address))return;
+    active_visit=(rd_visit){.when=rd_catalog_time(),.access=rights};
+    strcpy(active_visit.id,address.id);
+    rd_book_commit(ui,NULL,0,&active_visit);
 }
 
 static void display_label(void) {
@@ -183,7 +189,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
             p[0]!=(RD_ACCESS_FILES_ONLY|RD_ACCESS_EXCHANGE) : (!(p[0]&RD_ACCESS_VIEW)||p[0]>31))) return -1;
         if (!c->authenticated) {
             c->authenticated=1;
-            remember_address();
+            remember_address(p[0]);
             rd_ui_set_state(ui,RD_UI_STATE_CONNECTED,"Подключено");
             retries=0;
             if (!address.files_only && send_quality(c)) return -1;
@@ -334,6 +340,12 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 }
 
 static void finish(const char *text) {
+    if(active_visit.when){
+        uint64_t now=rd_catalog_time();
+        if(now>active_visit.when)active_visit.seconds=(unsigned)min((now-active_visit.when)/1000,31536000ULL);
+        rd_book_commit(ui,NULL,0,&active_visit);
+        active_visit=(rd_visit){0};
+    }
     end_recording(L"Запись завершена");
     rd_chat_close();
     rd_sound_close(&audio);
@@ -368,6 +380,7 @@ static unsigned __stdcall dial(void *unused) {
     if(rc==RD_NETWORK_MISSING)dial_error="Укажите сервер ID в настройках сети";
     if(rc)goto done;
     dial_error="Не удалось подготовить подключение";
+    cfg.device_protocol=1;
     cfg.login_method=address.login_method;
     if(cfg.login_method==RD_PERSONAL) {
         if(rd_personal_key(address.id,password,pairing))goto done;
@@ -580,6 +593,9 @@ static void tick(void *ctx) {
             return;
         }
         otp_requested=0;
+        if(rd_device_send(peer)){
+            finish("Не удалось подтвердить ключ этого компьютера");return;
+        }
         if(!address.files_only && address.login_method!=RD_REQUEST && rd_login_supported(peer) &&
             rd_connection_send(peer,RD_MSG_PASSWORD_LOGIN,NULL,0)) {
             finish("Не удалось запросить вход по паролю");return;
@@ -672,6 +688,7 @@ int main(int argc,char **argv) {
     }
     if(peer&&peer->authenticated)rd_connection_send(peer,RD_MSG_DISCONNECT,NULL,0);
     finish(NULL);
+    if(primary)rd_account_close();
     rd_ui_destroy(ui);
     return rc;
 }

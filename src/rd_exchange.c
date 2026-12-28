@@ -24,6 +24,8 @@ static INT_PTR CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         SetWindowTextW(hwnd,p->title);
         SetDlgItemTextW(hwnd,1500,p->label);
         SendDlgItemMessageW(hwnd,1201,EM_SETLIMITTEXT,p->capacity-1,0);
+        SetDlgItemTextW(hwnd,1201,p->text);
+        SendDlgItemMessageW(hwnd,1201,EM_SETSEL,0,-1);
         SetFocus(GetDlgItem(hwnd,1201));
         return FALSE;
     }

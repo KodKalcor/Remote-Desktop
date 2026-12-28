@@ -61,6 +61,11 @@ add_library(rd_core
     src/rd_access.c
     src/rd_release.c
     src/rd_catalog.c
+    src/rd_local.c
+    src/rd_dav_win.c
+    src/rd_devices.c
+    src/rd_device_dialog.c
+    src/rd_account.c
     src/rd_updates.c
     src/rd_video.c
     src/rd_direct.c
@@ -196,6 +201,8 @@ if (BUILD_TESTING)
     add_test(NAME update_policy COMMAND rd_update_tests)
     rd_desktop_app(rd_catalog_tests tests/test_catalog.c)
     add_test(NAME sync_catalog COMMAND rd_catalog_tests)
+    rd_desktop_app(rd_device_tests tests/test_devices.c)
+    add_test(NAME trusted_devices COMMAND rd_device_tests)
     rd_desktop_app(rd_probe_update tests/probe_update.c)
     rd_desktop_app(rd_video_tests tests/test_video.c)
     add_test(NAME video_roundtrip COMMAND rd_video_tests)

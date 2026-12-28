@@ -56,7 +56,7 @@ void rd_home_init(rd_ui *u) {
     rd_button(w,H_PASSWORD,L"По паролю",RD_SECONDARY,0xe72e);
     rd_button(w,RD_UI_BTN_CONNECT,L"Подключиться",RD_PRIMARY,0xe72a);
     create_tabs(u);
-    input(u,H_FILTER,L"Поиск",80,0);
+    input(u,H_FILTER,L"ID, имя или группа",80,0);
     rd_textfont(part(u,H_FILTER),14,400);
     rd_button(w,H_ADD,L"Добавить",RD_SECONDARY,0xe710);
     rd_button(w,H_BACK,L"",RD_QUIET,0xe76b);
@@ -194,7 +194,9 @@ static int match(rd_ui *u,const rd_connection_info *c,const wchar_t *needle) {
     if(!*needle) return 1;
     wchar_t text[416]={0},name[129]={0};
     MultiByteToWideChar(CP_UTF8,0,c->name,-1,name,129);
-    swprintf(text,416,L"%ls %hs",name,c->id);
+    wchar_t group[65]={0};
+    MultiByteToWideChar(CP_UTF8,0,c->group,-1,group,65);
+    swprintf(text,416,L"%ls %hs %ls",name,c->id,group);
     return FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,FIND_FROMSTART|NORM_IGNORECASE,text,-1,needle,-1,NULL,NULL,NULL,0)>=0;
 }
 static int list_top(int height) { return height<640?340:364; }
@@ -264,6 +266,12 @@ static void position_rows(rd_ui *u,int w,int h) {
         rd_id_label(host,c->id);
         if(!*name || !strcmp(c->name,c->id))wcscpy(label,host);
         else swprintf(label,150,L"%ls · %.20ls",host,name);
+        if(*c->group){
+            wchar_t group[65]={0};
+            MultiByteToWideChar(CP_UTF8,0,c->group,-1,group,65);
+            size_t len=wcslen(label);
+            swprintf(label+len,150-len,L"  /  %.24ls",group);
+        }
         int x=LEFT+(j%cols)*tw,top=y+(j/cols)*row;
         SetDlgItemTextW(win,H_ITEM+j,label);
         rd_style(part(u,H_ITEM+j),u->config.compact_book?RD_SECONDARY:RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
@@ -322,11 +330,24 @@ static void rename_entry(rd_ui *u,rd_connection_info *c) {
         c->name,sizeof(c->name),NULL,NULL)) { notify(u,L"Проверьте имя компьютера.");return; }
     if(rd_contact_change(u,c,RD_CONTACT_NAME))notify(u,L"Не удалось сохранить имя.");
 }
+static void group_entry(rd_ui *u,rd_connection_info *c){
+    wchar_t value[65]={0};
+    MultiByteToWideChar(CP_UTF8,0,c->group,-1,value,65);
+    if(!rd_prompt(u->hwnd,L"Группа устройств",L"Название группы, например «Офис»",value,63))return;
+    if(wcspbrk(value,L"\r\n\t")||!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,-1,
+        c->group,sizeof(c->group),NULL,NULL)){notify(u,L"Проверьте длину названия группы.");return;}
+    if(rd_contact_change(u,c,RD_CONTACT_GROUP))notify(u,L"Не удалось сохранить группу.");
+}
 static void entry_menu(rd_ui *u,int index,int button) {
     rd_connection_info *c=&u->connections[index];
     HMENU menu=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,1,c->favorite?L"Убрать из избранного":L"В избранное");
     AppendMenuW(menu,MF_STRING,2,L"Переименовать");
+    AppendMenuW(menu,MF_STRING,6,*c->group?L"Изменить группу":L"Добавить в группу");
+    if(*c->group){
+        AppendMenuW(menu,MF_STRING,7,L"Показать эту группу");
+        AppendMenuW(menu,MF_STRING,8,L"Убрать из группы");
+    }
     AppendMenuW(menu,MF_STRING,3,L"Скопировать ID");
     if(rd_preview_stamp(c->id))AppendMenuW(menu,MF_STRING,5,L"Удалить миниатюру");
     AppendMenuW(menu,MF_SEPARATOR,0,NULL);
@@ -337,6 +358,16 @@ static void entry_menu(rd_ui *u,int index,int button) {
     DestroyMenu(menu);
     if(id==1){c->favorite=!c->favorite;if(rd_contact_change(u,c,RD_CONTACT_FAVORITE))notify(u,L"Не удалось сохранить избранное.");}
     if(id==2)rename_entry(u,c);
+    if(id==6)group_entry(u,c);
+    if(id==8){
+        c->group[0]=0;
+        if(rd_contact_change(u,c,RD_CONTACT_GROUP))notify(u,L"Не удалось сохранить группу.");
+    }
+    if(id==7){
+        wchar_t value[65]={0};
+        MultiByteToWideChar(CP_UTF8,0,c->group,-1,value,65);
+        u->tab=2;u->page=0;SetDlgItemTextW(u->hwnd,H_FILTER,value);
+    }
     if(id==3) {
         wchar_t text[280];
         rd_id_label(text,c->id);

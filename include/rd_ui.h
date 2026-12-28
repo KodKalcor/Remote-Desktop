@@ -32,6 +32,7 @@
 typedef struct rd_connection_info {
     char id[64];
     char name[128];
+    char group[64];
     char host[256];
     uint16_t port;
     rd_auth_method auth_method;

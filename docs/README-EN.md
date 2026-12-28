@@ -8,7 +8,7 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.7.0/Remote-Desktop-0.7.0-android-arm64.apk) · [All 0.7.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.7.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v0.8.0/Remote-Desktop-0.8.0-android-arm64.apk) · [All 0.8.0 test builds](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v0.8.0).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The experimental Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
@@ -19,6 +19,10 @@ The Windows x64 client includes chat, file transfers, audio and AI agent tools. 
 Install the MSI and open **Remote Desktop** from Start or run `bin/rd-client.exe` from the ZIP. Update both ends together for the latest controls.
 
 Open up to five independent sessions in Windows tabs. Drag a file or a folder into an authorized session. Folders arrive as a ZIP with fewer than 4 GiB of data and up to 4096 entries. To resume an interrupted transfer between Windows clients, send the same file and select the original destination. Both sides check the prefix and final digest. Optional card thumbnails stay in the local Windows profile.
+
+**Personal WebDAV** is optional. Open **Settings → Interface → Profile and history** on Windows or **WebDAV profile** in the sidebar. Point both clients at the same existing HTTPS folder. Its readable JSON file holds IDs, labels, groups, favorites and the latest 256 sessions. Use a private folder and an app password. Clear operations propagate on the next sync. Remote-access passwords, trusted keys and thumbnails stay local.
+
+**Trusted Windows devices** are opt-in. Enable viewer key sharing under Security, connect, then compare the fingerprint on both ends before saving a permission ceiling on the host. Login and configured two-factor checks still apply. Trusted-only admission excludes older and non-Windows clients.
 
 **Settings → Updates** checks the signed GitHub channel on startup and every six hours. Automatic mode installs between sessions and reports the new version after restart. Approval mode asks before downloading. Manual mode only checks when requested. Use the per-user MSI or a writable folder for unattended Windows updates. System installations may require UAC. Android may request installation permission. On iOS, check for releases and sign the app with your Apple identity.
 

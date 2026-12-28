@@ -1,4 +1,5 @@
 #include "rd_session.h"
+#include "rd_devices.h"
 #include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_design.h"
@@ -58,6 +59,8 @@ typedef struct sharing {
     rd_monitor_info monitor;
     unsigned char access;
     int login,owner_confirmed,redial,lock_on_end;
+    int proof_pending,identified;
+    rd_device viewer;
     uint16_t pointer[3];
     ULONGLONG activity;
     wchar_t comparison[64];
@@ -106,6 +109,8 @@ static void arrange_embedded(int w,int h) {
     show_control(1116,!incoming);
     show_control(1121,!incoming);
     show_control(1115,paired);
+    show_control(1136,paired&&session.identified);
+    rd_place(panel,1136,109,45,222,28);
     show_control(1114,paired);
     show_control(1122,paired);
     show_control(1112,paired&&file_tab&&!session.files_only);
@@ -165,6 +170,7 @@ static void arrange(void) {
         return;
     }
     show_control(1121,!session.peer);
+    show_control(1136,0);
     for(int id=1122;id<=1125;id++)show_control(id,0);
     int left=22, span=w-44,half=(span-8)/2;
     int active=session.server!=NULL,paired=session.peer&&session.peer->authenticated;
@@ -219,8 +225,9 @@ static void paint_share(void) {
             rd_glyph(&p,43,44,35,0xe77b,RGB(255,255,255));
             rd_label(&p,112,21,222,24,incoming_video?L"Идёт запись":paired?L"Подключено":L"Запрос доступа",17,600,paired?GREEN:INK,0);
             wchar_t title[72];
-            swprintf(title,72,L"Ваш ID   %ls",label);
-            rd_label(&p,112,47,222,24,title,14,400,MUTED,0);
+            if(*session.viewer.name)swprintf(title,72,L"✓  %.24ls",session.viewer.name);
+            else swprintf(title,72,L"Ваш ID   %ls",label);
+            if(!paired||!session.identified)rd_label(&p,112,47,222,24,title,14,400,*session.viewer.name?GREEN:MUTED,0);
             unsigned elapsed=(unsigned)((GetTickCount64()-session_since)/1000);
             swprintf(title,72,L"%02u:%02u:%02u",elapsed/3600,elapsed/60%60,elapsed%60);
             rd_label(&p,112,74,222,22,title,14,500,INK,0);
@@ -317,6 +324,7 @@ static void style_share(void) {
     rd_style(GetDlgItem(panel,1111),RD_DANGER,0,SIDE);
     rd_style(GetDlgItem(panel,1112),RD_SECONDARY,0xe77f,SIDE);
     rd_style(GetDlgItem(panel,1113),RD_SECONDARY,0xe8a5,SIDE);
+    rd_style(GetDlgItem(panel,1136),RD_QUIET,0xe72e,SIDE);
     rd_style(GetDlgItem(panel,1135),RD_SECONDARY,0xe8b7,SIDE);
     rd_style(GetDlgItem(panel,1114),RD_SECONDARY,0xe8bd,SIDE);
     int ids[]={1105,1106,1107,1117};
@@ -340,11 +348,19 @@ static void controls(void) {
     enable(1116,!session.peer);
     enable(1118,active && !session.peer);
     enable(1119,*device_id!=0);
-    enable(1107,!session.files_only && IsDlgButtonChecked(panel,1105)==BST_CHECKED);
-    enable(1105,!session.files_only);
-    enable(1106,!session.files_only);
-    enable(1117,!session.files_only);
-    enable(1110,(session.otp_pending==0||session.otp_pending==2) && ((!accepting&&*device_id) || (session.peer && !paired)));
+    unsigned mask=session.peer?session.viewer.mask:RD_DEVICE_RIGHTS;
+    if(session.peer&&!session.proof_pending){
+        const unsigned permits[]={RD_ACCESS_CONTROL,RD_ACCESS_EXCHANGE,RD_ACCESS_AI,RD_ACCESS_SOUND};
+        const int ids[]={1105,1106,1107,1117};
+        for(int i=0;i<4;i++)if(!(mask&permits[i]))CheckDlgButton(panel,ids[i],BST_UNCHECKED);
+    }
+    if(session.identified&&paired)
+        SetDlgItemTextW(panel,1136,*session.viewer.name?session.viewer.name:L"Запомнить устройство");
+    enable(1107,!session.files_only&&(mask&RD_ACCESS_AI)&&IsDlgButtonChecked(panel,1105)==BST_CHECKED);
+    enable(1105,!session.files_only&&(mask&RD_ACCESS_CONTROL));
+    enable(1106,!session.files_only&&(mask&RD_ACCESS_EXCHANGE));
+    enable(1117,!session.files_only&&(mask&RD_ACCESS_SOUND));
+    enable(1110,!session.proof_pending&&(session.otp_pending==0||session.otp_pending==2) && ((!accepting&&*device_id) || (session.peer && !paired)));
     enable(1121,!session.peer && *device_id);
     enable(1125,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1111,accepting);
@@ -393,7 +409,7 @@ static int send_displays(void) {
     return n<0?-1:rd_connection_send(session.peer,RD_MSG_DISPLAYS,bytes,n);
 }
 static void grant_access(void) {
-    if (!session.peer || session.stopped || session.otp_pending) return;
+    if (!session.peer || session.stopped || session.otp_pending || session.proof_pending) return;
     int first=!session.peer->authenticated;
     if(!session.peer->authenticated && !session.files_only && prepare_view()) {
         stop_session(L"Не удалось открыть выбранный экран.");return;
@@ -402,11 +418,18 @@ static void grant_access(void) {
     if (IsDlgButtonChecked(panel,1105)==BST_CHECKED && session.input) {
         mode |= RD_ACCESS_CONTROL;
         if (IsDlgButtonChecked(panel,1107)==BST_CHECKED) mode |= RD_ACCESS_AI;
-    } else release_input();
+    }
     if (IsDlgButtonChecked(panel,1106)==BST_CHECKED) mode |= RD_ACCESS_EXCHANGE;
     if (IsDlgButtonChecked(panel,1117)==BST_CHECKED) mode |= RD_ACCESS_SOUND;
-    else rd_sound_close(&session.audio);
-    if (session.files_only) mode=RD_ACCESS_EXCHANGE|RD_ACCESS_FILES_ONLY;
+    mode&=(unsigned char)session.viewer.mask;
+    if(!(mode&RD_ACCESS_CONTROL))release_input();
+    if(!(mode&RD_ACCESS_SOUND))rd_sound_close(&session.audio);
+    if(session.files_only){
+        if(!(session.viewer.mask&RD_ACCESS_EXCHANGE)){
+            stop_session(L"Для этого устройства передача файлов запрещена.");return;
+        }
+        mode=RD_ACCESS_EXCHANGE|RD_ACCESS_FILES_ONLY;
+    }
     session.access = mode;
     if((mode&RD_ACCESS_CONTROL)&&registration.policy.lock_on_end)session.lock_on_end=1;
     if (!(mode & RD_ACCESS_EXCHANGE)) rd_file_close(&session.file);
@@ -446,6 +469,10 @@ static void password_access(void) {
 static void connected(rd_connection *c, void *ctx) {
     (void)ctx;
     session.peer = c;
+    session.proof_pending=rd_device_peer(c);
+    if(!session.proof_pending&&rd_trust_lookup(&session.viewer)<0){
+        stop_session(L"Устройство не входит в список разрешённых.");return;
+    }
     session.direct_allowed=rd_network_option(L"direct");
     if(rd_login_method(c)==RD_REQUEST) {
         char code[10];
@@ -562,6 +589,15 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
     (void)ctx;
     if (session.stopped || session.peer!=c) return -1;
     if (h->type==RD_MSG_DISCONNECT) return -1;
+    if(session.proof_pending){
+        if(h->type!=RD_MSG_DEVICE||rd_device_receive(c,data,h->payload_size,&session.viewer)<0){
+            stop_session(L"Устройство не прошло проверку.");return -1;
+        }
+        session.proof_pending=0;
+        session.identified=h->payload_size==RD_PROOF_BYTES;
+        controls();return 0;
+    }
+    if(h->type==RD_MSG_DEVICE)return -1;
     if(!c->authenticated&&h->type==RD_MSG_SWITCH_LOGIN&&!h->payload_size&&
        !session.owner_confirmed&&rd_login_method(c)==RD_REQUEST&&rd_can_switch(c)){
         session.redial=1;stop_session(L"Ожидается вход по паролю.");return 0;
@@ -574,7 +610,7 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         password_access();return 0;
     }
     if (!c->authenticated && !session.files_only && !session.login && h->type==RD_MSG_FILE_SESSION && !h->payload_size) {
-        if(session.owner_confirmed||rd_login_method(c)==RD_REQUEST)return -1;
+        if(session.owner_confirmed||rd_login_method(c)==RD_REQUEST||!(session.viewer.mask&RD_ACCESS_EXCHANGE))return -1;
         session.files_only=1;
         for(int id=1105;id<=1107;id++) CheckDlgButton(panel,id,BST_UNCHECKED);
         CheckDlgButton(panel,1117,BST_UNCHECKED);
@@ -1005,6 +1041,7 @@ static unsigned __stdcall register_host(void *unused) {
         cfg.register_id=1;
     }
     cfg.pairing_key=registration.key;
+    cfg.device_protocol=1;
     cfg.allow_requests=registration.policy.requests;
     cfg.personal_key=registration.policy.has_key?registration.policy.key:NULL;
     cfg.single_peer=1;
@@ -1235,6 +1272,18 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     }
     if (msg==WM_COMMAND) {
         int id=LOWORD(w);
+        if(id==1136&&session.identified&&session.peer&&session.peer->authenticated&&!ticking){
+            rd_device copy=session.viewer;
+            ticking=1;
+            int changed=rd_devices_dialog(root(),&copy);
+            ticking=0;
+            if(changed&&session.peer&&session.peer->authenticated&&!session.stopped&&
+               !memcmp(copy.key,session.viewer.key,sizeof(copy.key))){
+                session.viewer=copy;
+                controls();grant_access();
+            }
+            return TRUE;
+        }
         if(id==1123 && HIWORD(w)==CBN_SELCHANGE) {
             int profile=(int)SendDlgItemMessageW(panel,1123,CB_GETCURSEL,0,0);
             if(profile>=0&&profile<3) {
