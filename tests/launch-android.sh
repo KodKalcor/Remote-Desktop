@@ -21,7 +21,13 @@ fi
 emulator -list-avds | grep -Fx RDTest
 if [[ ! -w /dev/kvm ]]; then sudo chgrp "$(id -gn)" /dev/kvm; sudo chmod g+rw /dev/kvm; fi
 export ANDROID_SERIAL=emulator-5554
-emulator @RDTest -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+# A loopback systemd-resolved stub on the runner is not the emulator's resolver.
+dns=()
+if [[ -r /run/systemd/resolve/resolv.conf ]]; then
+    upstream=$(awk '$1=="nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127\./ {print $2}' /run/systemd/resolve/resolv.conf | sed -n '1,3p' | paste -sd, -)
+    if [[ -n "$upstream" ]]; then dns=(-dns-server "$upstream"); fi
+fi
+emulator @RDTest "${dns[@]}" -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
 emulator_pid=$!
 trap 'adb emu kill || true' EXIT
 for n in {1..120}; do
@@ -31,6 +37,10 @@ for n in {1..120}; do
     sleep 3
 done
 [[ "$boot" = 1 ]]
+for n in {1..25}; do
+    if adb shell dumpsys connectivity | grep -F VALIDATED >/dev/null; then break; fi
+    sleep 2
+done
 abi=$(adb shell getprop ro.product.cpu.abilist)
 echo "Device ABIs $abi"
 [[ "$abi" = *arm64-v8a* ]]
@@ -53,6 +63,10 @@ check_app(){
     adb shell dumpsys activity activities | grep -F "$app/.DesktopActivity" | sed -n '1,2p'
 }
 check_app
+for n in {1..40}; do
+    if adb logcat -d -s RDUpdate:I | grep -E 'Channel result [01]' >/dev/null; then break; fi
+    sleep 2
+done
 adb exec-out screencap -p > screens/android-home.png
 width=$(adb shell wm size | tail -1 | awk '{print $NF}' | cut -dx -f1)
 tap(){
@@ -69,7 +83,7 @@ tap 238 404
 sleep 5
 adb exec-out screencap -p > screens/android-checked.png
 adb logcat -d -s RDUpdate:I
-adb logcat -d -s RDUpdate:I | grep -E 'Channel result [01]'
+test "$(adb logcat -d -s RDUpdate:I | grep -cE 'Channel result [01]')" -ge 2
 check_app
 adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.DesktopActivity"

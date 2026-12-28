@@ -241,7 +241,14 @@ static void screen(int w,int h) {
     mx-=x;my-=y;
     if(app.state==OFF){
         home(h);
-        if(pane!=1)label((SDL_Rect){14,h-43,372,31},app.status,MUTED,17,0);
+        const char *notice=NULL;
+#ifndef RD_PHONE_TEST
+        if(!pane&&!app.focus)notice=update_notice();
+#endif
+        if(notice){
+            rounded((SDL_Rect){18,h-49,364,41},12,GREEN);
+            label((SDL_Rect){24,h-49,352,41},notice,ACCENT_TEXT,18,0);
+        }else if(pane!=1)label((SDL_Rect){14,h-43,372,31},app.status,MUTED,17,0);
         SDL_RenderSetViewport(app.render,NULL);return;
     }
     char id[16];format_id(id,app.hosting?app.id:app.target);

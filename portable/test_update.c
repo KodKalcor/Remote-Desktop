@@ -61,6 +61,16 @@ int main(int argc,char **argv){
     f=fopen("verified.archive","rb");CHECK(f&&rd_package_matches(&known,f));fclose(f);
     load_update("./");
     CHECK(update_mode()==RD_UPDATE_AUTO);
+    CHECK(!update_notice());
+    f=fopen(up.receipt,"wb");CHECK(f&&fputs("0.0.1",f)>=0&&!fclose(f));
+    load_update("./");update_poll(1);
+    CHECK(!update_notice()&&access(up.receipt,F_OK));
+    f=fopen(up.receipt,"wb");CHECK(f&&fputs(RD_VERSION,f)>=0&&!fclose(f));
+    load_update("./");update_poll(0);
+    CHECK(!update_notice()&&!access(up.receipt,F_OK));
+    update_poll(1);
+    CHECK(update_notice()&&strstr(update_notice(),RD_VERSION)&&access(up.receipt,F_OK));
+    load_update("./");update_poll(1);CHECK(!update_notice());
     update_set(RD_UPDATE_NEVER);up.next=0;
     update_poll(1);CHECK(!up.worker&&!checks&&!packages);
     update_now();CHECK(finished());update_poll(1);

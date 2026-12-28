@@ -104,7 +104,7 @@ static struct {
     char config[2048],cache[2048],receipt[2048],info[256];
     SDL_Thread *worker;
     int phase,mode,manual,cancel,notify,retry;
-    Uint64 next;
+    Uint64 next,notice_until;
     rd_release release;
 } up;
 static SDL_atomic_t completed;
@@ -148,6 +148,9 @@ static void start(int phase){
 }
 int update_mode(void){return up.mode;}
 const char *update_status(void){return up.info;}
+const char *update_notice(void){
+    return up.notice_until&&SDL_GetTicks64()<up.notice_until?"Установлена новая версия " RD_VERSION:NULL;
+}
 void update_set(int mode){
     if(mode<0||mode>2||up.mode==mode||!*up.config)return;
     FILE *f=fopen(up.config,"wb");
@@ -174,11 +177,13 @@ static void load_update(const char *base){
 #endif
     FILE *f=fopen(up.config,"rb");
     if(f){int mode=fgetc(f)-'0';fclose(f);if(mode>=0&&mode<=2)up.mode=mode;}
+    up.notify=0;up.notice_until=0;
     f=fopen(up.receipt,"rb");
     if(f){
         char v[32]={0};
         up.notify=fgets(v,sizeof(v),f)&&!strcmp(v,RD_VERSION);
-        fclose(f);unlink(up.receipt);
+        fclose(f);
+        if(!up.notify)unlink(up.receipt);
     }
     up.next=SDL_GetTicks64()+7000;
     say("Источник обновлений — GitHub");
@@ -202,7 +207,12 @@ void update_poll(int idle){
     if(!idle||!*up.config)return;
     if(up.notify){
         up.notify=0;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Remote Desktop","Установлена новая версия " RD_VERSION,NULL);
+        unlink(up.receipt);
+        up.notice_until=SDL_GetTicks64()+12000;
+        say("Установлена новая версия " RD_VERSION);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO,"RDUpdate","Installed release %s",RD_VERSION);
+#endif
     }
     if(!up.phase){
         if(rd_update_due(up.mode,0,idle,SDL_GetTicks64(),up.next))start(CHECKING);

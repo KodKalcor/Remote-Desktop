@@ -11,6 +11,7 @@ int update_mode(void);
 void update_set(int mode);
 void update_now(void);
 const char *update_status(void);
+const char *update_notice(void);
 void update_decide(int accept);
 int update_pending(void);
 int update_restart(void);

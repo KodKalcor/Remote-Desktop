@@ -71,4 +71,12 @@ adb shell am start -W -n "$app/.DesktopActivity"
 sleep 5
 adb shell pidof "$app"
 adb exec-out screencap -p > screens/android-ready.png
+if [[ "$after" != 0.* ]]; then
+    adb logcat -d -s RDUpdate:I | grep -F "Installed release $after"
+    adb shell am force-stop "$app"
+    adb shell am start -W -n "$app/.DesktopActivity"
+    sleep 5
+    adb shell pidof "$app"
+    test "$(adb logcat -d -s RDUpdate:I | grep -cF "Installed release $after")" -eq 1
+fi
 echo "Verified signed Android app upgrade $before to $after"
