@@ -1266,6 +1266,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 HWND rd_share_create(HWND parent) {
     return CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(105),parent,host_proc,0);
 }
+int rd_share_has_peer(void){return session.peer!=NULL||ticking;}
 int rd_share_stop(void) {
     closing=1;
     if(ticking && session.server) {

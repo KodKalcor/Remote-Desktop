@@ -1,5 +1,6 @@
 #pragma once
 #include "rd_protocol.h"
+#include "rd_pacing.h"
 #ifdef RD_BROADCAST
 #include "ios_worker.h"
 #else
@@ -22,7 +23,8 @@ typedef struct App {
     SDL_Texture *image;
     SDL_Rect frame;
     int hosting, state, access, focus, w, h, mouse_down;
-    int quality, fps;
+    int quality, fps,fast;
+    rd_pacing pace;
     rd_displays displays;
     int menu;
     Uint32 switch_seq;

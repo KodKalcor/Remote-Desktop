@@ -152,7 +152,10 @@ static void home(int h) {
         toggle(172,"Качество для каждого устройства",&book.per_device);
         toggle(225,"Сохранять историю сеансов",&book.history);
         toggle(278,"Показывать значки устройств",&book.preview);
-        if(button(18,333,364,"Пароль и доступ",BLUE))navigate(6);
+        if(button(18,333,175,"Пароль и доступ",TINT))navigate(6);
+#ifndef RD_PHONE_TEST
+        if(button(200,333,182,"Обновления",BLUE))navigate(8);
+#endif
 #ifdef __ANDROID__
         if(button(18,385,364,touch_available()?"Управление включено в Android":"Настроить управление с ПК",TINT))touch_settings();
 #endif
@@ -217,10 +220,39 @@ static void home(int h) {
 #ifdef __IPHONEOS__
         label((SDL_Rect){14,451,372,31},"Для ReplayKit используйте одноразовый пароль.",MUTED,16,0);
 #endif
+#ifndef RD_PHONE_TEST
+    } else if(pane==8){
+        header(1,"Обновления");
+        label((SDL_Rect){20,76,360,32},"Remote Desktop " RD_VERSION,INK,23,1);
+        label((SDL_Rect){20,117,356,32},update_status(),MUTED,18,1);
+#if defined(__IPHONEOS__)
+        label((SDL_Rect){20,170,358,38},"Установка через Apple требует подписи.",INK,17,1);
+        if(button(18,235,364,"Сообщать о новых версиях",update_mode()==0?BLUE:TINT))update_set(0);
+        if(button(18,291,364,"Проверять только вручную",update_mode()==2?BLUE:TINT))update_set(2);
+#else
+        const char *modes[]={"Спросить до загрузки","Установить автоматически","Проверять только вручную"};
+        for(int i=0;i<3;i++)
+            if(button(18,163+55*i,364,modes[i],update_mode()==i?BLUE:TINT))update_set(i);
+#ifdef __ANDROID__
+        label((SDL_Rect){18,329,364,31},"Android может запросить разрешение.",MUTED,18,0);
+#else
+        label((SDL_Rect){18,329,364,31},"Приложение перезапустится после сеанса.",MUTED,17,0);
+#endif
+#endif
+        if(update_pending()){
+#ifdef __IPHONEOS__
+            if(button(18,383,364,"Открыть выпуск на GitHub",BLUE))update_decide(1);
+#else
+            if(button(18,383,364,"Скачать и установить",BLUE))update_decide(1);
+#endif
+            if(button(18,441,364,"Позже",TINT))update_decide(0);
+        }else if(button(18,383,364,"Проверить сейчас",BLUE))update_now();
+        if(pane!=8&&update_pending())update_decide(0);
+#endif
     } else {
         header(1,"О программе");
         SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){160,107,80,80});
-        label((SDL_Rect){20,218,360,38},"Remote Desktop 0.5.0",INK,27,0);
+        label((SDL_Rect){20,218,360,38},"Remote Desktop " RD_VERSION,INK,27,0);
         label((SDL_Rect){20,274,360,40},"Для подключения нужны ID и разрешение.",MUTED,18,0);
         label((SDL_Rect){20,316,360,40},"Содержимое экрана видно участнику сеанса.",MUTED,17,0);
         if(button(18,390,364,"Как подключиться",BLUE))navigate(3);

@@ -86,7 +86,7 @@ jobs:
             strip build/RemoteDesktop
             cp portable/assets/desktop.png build/RemoteDesktop.png
             cp portable/RemoteDesktop.desktop build/
-            tar -C build -czf dist/Remote-Desktop-0.5.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop
+            tar -C build -czf dist/Remote-Desktop-0.6.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop
           else
             if [[ '${{ matrix.system }}' == macos ]]; then
               file build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
@@ -102,7 +102,7 @@ jobs:
               plutil -lint "$extension/Info.plist"
               lipo "$extension/ScreenBroadcast" -verify_arch arm64
             fi
-            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.5.0-${{ matrix.target }}.zip
+            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-0.6.0-${{ matrix.target }}.zip
           fi
       - uses: actions/setup-java@v4
         if: matrix.system == 'android'
@@ -121,10 +121,10 @@ jobs:
           curl -fsSL --retry 3 https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10 -o sdl.tgz
           echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
           tar xf sdl.tgz -C sdl --strip-components=1
-          gradle -p portable/android assembleDebug --no-daemon
-          cp portable/android/build/outputs/apk/debug/*.apk dist/Remote-Desktop-0.5.0-android-arm64-debug.apk
+          gradle -p portable/android assembleRelease --no-daemon
+          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-0.6.0-android-arm64-unsigned.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/*.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 dist/*.apk
           unzip -p dist/*.apk lib/arm64-v8a/libmain.so > main.so
           readelf --dyn-syms -W main.so | grep SDL_main
       - uses: actions/upload-artifact@v4

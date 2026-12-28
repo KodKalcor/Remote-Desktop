@@ -7,6 +7,7 @@
 #include "rd_record.h"
 #include <shlobj.h>
 #include "rd_background.h"
+#include "rd_updates.h"
 #include <shellapi.h>
 #include <commdlg.h>
 #include <stdlib.h>
@@ -592,6 +593,10 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     case RD_UI_FRAME_WIDTH:return u->frame_bitmap?u->frame_width:0;
     case RD_SOCKET_EVENT:
     case WM_TIMER:
+        if(m==WM_TIMER&&a==RD_UPDATE_TIMER&&!u->busy){
+            u->busy=1;rd_updates_tick(w,idle(u)&&!u->sharing&&!rd_share_has_peer());u->busy=0;
+            return 0;
+        }
         if((m==RD_SOCKET_EVENT||a==1) && !u->busy && u->callbacks.on_tick) {
             u->busy=1;u->callbacks.on_tick(u->callbacks.user_data);u->busy=0;
         }
@@ -834,7 +839,8 @@ static void settings_page(HWND hwnd,unsigned page) {
         {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
         {0xe7c8,L"Автоматические записи сохраняются без звука в папке «Видео» текущего пользователя.",{2031,2032,2033}},
         {0xe943,L"Выберите, какие действия сможет запрашивать ИИ-агент. Доступ включается отдельно для каждого сеанса.",{2024}},
-        {0xe774,L"Выберите способ соединения в главном окне вне сеанса. Изменения сети применяются отдельно.",{2061}}
+        {0xe774,L"Выберите способ соединения в главном окне вне сеанса. Изменения сети применяются отдельно.",{2061}},
+        {0xe895,L"Проверка при запуске и каждые 6 часов. Установка после сеанса с перезапуском. В автоматическом режиме сообщим, когда новая версия уже установлена.",{2070,2071,2072,2073,2074}}
     };
     if(page>=ARRAYSIZE(sections))return;
     wchar_t heading[64];
@@ -882,14 +888,19 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,30));
         SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
         for(int i=2001;i<=2002;i++)SetWindowSubclass(GetDlgItem(hwnd,i),slider_skin,1,0);
+        rd_style(GetDlgItem(hwnd,2074),RD_SECONDARY,0xe72c,PAPER);
+        rd_updates_controls(hwnd);
         settings_page(hwnd,0);
     }
-    if(msg==WM_COMMAND&&LOWORD(w)>=2050&&LOWORD(w)<=2057){
+    if(msg==WM_COMMAND&&LOWORD(w)>=2050&&LOWORD(w)<=2058){
         settings_page(hwnd,LOWORD(w)-2050);return TRUE;
     }
     if(msg==WM_COMMAND&&(LOWORD(w)==2060||LOWORD(w)==2061)){
         SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,LOWORD(w)==2060?1131:1132,(LPARAM)hwnd);
         return TRUE;
+    }
+    if(msg==WM_COMMAND&&LOWORD(w)==2074){
+        rd_updates_save(hwnd,1);EndDialog(hwnd,IDCANCEL);return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2039) {
         MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Для входа с паролем выберите «По паролю». Владелец задаёт права в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
@@ -941,6 +952,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
     if (msg==WM_COMMAND && (LOWORD(w)==IDOK || LOWORD(w)==IDCANCEL)) {
         rd_ui_config *c=(rd_ui_config *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
         if (LOWORD(w)==IDOK) {
+            rd_updates_save(hwnd,0);
             c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
             c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
             c->enable_audio=IsDlgButtonChecked(hwnd,1004);

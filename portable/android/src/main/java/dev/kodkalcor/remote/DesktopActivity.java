@@ -23,6 +23,9 @@ public final class DesktopActivity extends SDLActivity {
             keyboardPortion=height>0&&delta>height/6?delta*1000/height:0;
         });
     }
+    public int updatePackage(int action,String url,String path,int limit){
+        return UpdateReceiver.process(this,action,url,path,limit);
+    }
     public int document(int op,String path,byte[] name){
         if(op==4)return keyboardPortion;
         return documents.start(op,path,new String(name,java.nio.charset.StandardCharsets.UTF_8));

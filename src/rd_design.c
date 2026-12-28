@@ -315,7 +315,7 @@ static void paint_button(HWND w,face *f) {
         SelectObject(p.dc,old);
         int group=f->icon && text[0]?23:0;
         int id=GetDlgCtrlID(w);
-        int x=((id>=3100&&id<3109)||(id>=2050&&id<=2057))?12:max(2,(p.w-rd_units(w,dim.cx)-group)/2);
+        int x=((id>=3100&&id<3109)||(id>=2050&&id<=2058))?12:max(2,(p.w-rd_units(w,dim.cx)-group)/2);
         if (f->icon) rd_glyph(&p,text[0]?x:(p.w-16)/2,(p.h-16)/2,16,f->icon,fg);
         if (text[0]) draw(&p,x+group,pressed?1:0,p.w-x-group-2,p.h,text,font,fg,0);
         else DeleteObject(font);

@@ -18,6 +18,7 @@ static int broadcasting;
 static void color(unsigned rgb);
 #include "widgets.h"
 #include "library.h"
+#include "update.h"
 #ifdef RD_PHONE
 static void phone_stop(void);
 #endif
@@ -33,7 +34,7 @@ static void stop(const char *text) {
     SDL_DestroyTexture(app.image);app.image=NULL;
     app.access=app.hosting=app.focus=app.mouse_down=0;
     app.state=OFF;pane=0;app.comparison[0]=0;app.personal=0;
-    app.seq=app.ack=0;
+    app.seq=app.ack=0;app.fast=0;app.pace=(rd_pacing){0};
     app.menu=app.switch_seq=0;
     app.displays=(rd_displays){0};
     app.frame=(SDL_Rect){0};
@@ -250,6 +251,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
             phone_begin(preset);
 #endif
             unsigned char quality[]={preset==0?48:preset==1?80:92,preset==0?22:preset==1?15:12};
+            if(a->fast)quality[1]=preset==0?60:preset==1?30:24;
             rd_send(a,RD_MSG_QUALITY,quality,2);
         }
 #ifdef RD_PHONE
@@ -264,11 +266,12 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
             uint32_t seq;memcpy(&seq,p,4);
             if(ntohl(seq)-a->ack==1 && a->ack!=a->seq) {
                 a->ack++;
+                rd_pacing_ack(&a->pace,a->ack,SDL_GetTicks64());
                 if(a->ack==a->switch_seq)a->switch_seq=0;
             }
             return 0;
         }
-        if(type==RD_MSG_QUALITY&&n==2 && p[0]>=20&&p[0]<=95 && p[1]>=1 && p[1]<=30) {
+        if(type==RD_MSG_QUALITY&&n==2 && p[0]>=20&&p[0]<=95 && p[1]>=1 && p[1]<=(a->fast?60:30)) {
             a->quality=p[0];a->fps=p[1];return 0;
         }
         if(type==RD_MSG_INPUT&&n==20&&(a->access&2)&&a->seq&&!a->switch_seq) {
@@ -367,10 +370,11 @@ static void capture(App *a) {
     }
 #endif
     Frame f={.size=40};
-    int ok=stbi_write_jpg_to_func(write_jpg,&f,w,h,3,rgb,a->quality);
+    int ok=stbi_write_jpg_to_func(write_jpg,&f,w,h,3,rgb,rd_pacing_quality(&a->pace,a->quality));
     free(rgb);
     if(!ok||f.bad||!f.p){free(f.p);stop("Cannot encode frame");return;}
     rd_frame_wire_pack(f.p,w,h,w*4,0,RD_FRAME_FLAG_JPEG,++a->seq,(uint64_t)SDL_GetTicks()*1000,f.size-40);
+    rd_pacing_sent(&a->pace,a->seq,SDL_GetTicks64());
     rd_send(a,RD_MSG_SCREEN_FRAME,f.p,f.size);free(f.p);
 }
 static int vk(SDL_Keycode k) {
@@ -470,6 +474,9 @@ int main(int argc,char **argv) {
     allowed_control=1;
 #endif
     strcpy(app.status,"Для входящего подключения нажмите «Принять сеанс»");
+#ifndef RD_PHONE_TEST
+    update_begin();
+#endif
     while(running) {
         int w=0,h=0;
         SDL_GetRendererOutputSize(app.render,&w,&h);
@@ -497,15 +504,23 @@ int main(int argc,char **argv) {
 #endif
         if(app.link && (app.state==ENDED||rd_poll(&app)))stop("Сеанс завершён или устройство недоступно");
         Uint32 now=SDL_GetTicks();
-        if(app.state==ACTIVE && app.hosting && !broadcasting && app.seq-app.ack<2 && now-app.last_frame>=1000/app.fps) {
+        if(app.state==ACTIVE && app.hosting && !broadcasting && app.seq-app.ack<(unsigned)SDL_min(2,rd_pacing_window(&app.pace)) &&
+           now-app.last_frame>=(unsigned)(1000/rd_pacing_fps(&app.pace,app.fps))) {
             app.last_frame=now;capture(&app);
         } else if(app.state==ACTIVE && !app.hosting && now-app.ping>=1800) {
             app.ping=now;uint64_t stamp=now;rd_send(&app,RD_MSG_PING,&stamp,8);
         }
+#ifndef RD_PHONE_TEST
+        int idle=app.state==OFF&&!broadcasting&&!app.link&&!app.focus&&drawable&&(pane==0||pane==8)
+            &&(SDL_GetWindowFlags(app.window)&SDL_WINDOW_INPUT_FOCUS);
+        update_poll(idle);
+        if(idle&&update_pending()&&pane==0){navigate(8);click=0;}
+        if(idle&&update_restart()<0)break;
+#endif
         if(drawable&&!(SDL_GetWindowFlags(app.window)&SDL_WINDOW_MINIMIZED)){
             screen(w,h);SDL_RenderPresent(app.render);
         }
-        SDL_Delay(12);
+        SDL_Delay(app.state==ACTIVE?3:12);
     }
     stop("");SDL_DestroyRenderer(app.render);SDL_DestroyWindow(app.window);SDL_Quit();return 0;
 }

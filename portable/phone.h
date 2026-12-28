@@ -77,6 +77,7 @@ static void play_pcm(const unsigned char *p,unsigned n) {
 static void push_quality(int preset) {
     static const unsigned char profiles[][2]={{48,22},{80,15},{92,12}};
     unsigned char q[]={profiles[preset][0],profiles[preset][1]};
+    if(app.fast)q[1]=preset==0?60:preset==1?30:24;
     if(ph.sharp)q[0]=95;
     rd_send(&app,RD_MSG_QUALITY,q,2);
 }

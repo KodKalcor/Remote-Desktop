@@ -3,6 +3,7 @@
 #include "rd_identity.h"
 #include "rd_pair.h"
 #include "rd_background.h"
+#include "rd_updates.h"
 #include "rd_otp.h"
 #include "rd_design.h"
 #include "rd_agent.h"
@@ -483,6 +484,7 @@ static void tick(void *ctx) {
 }
 
 int main(int argc,char **argv) {
+    if(argc==5&&!strcmp(argv[1],"--finish-update"))return rd_update_worker();
     char id[10]={0};
     int outgoing=0,tray=0;
     for(int i=1;i<argc;i++) {
@@ -510,6 +512,7 @@ int main(int argc,char **argv) {
     if (!ui) return 1;
     rd_ui_connect_prompt(ui,id,0);
     rd_background_init(rd_ui_get_window(ui),tray,primary);
+    if(primary)rd_updates_init(rd_ui_get_window(ui));
     int rc=rd_ui_run(ui);
     if (dialing) {
         WaitForSingleObject(dialing,INFINITE);

@@ -191,10 +191,10 @@ static int agent_settings(void) {
     PostMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
     HWND settings=prompt_for(client.dwProcessId,NULL);
     if(!settings||!GetDlgItem(settings,2024))return 0;
-    int first[]={1003,2025,2001,1004,2034,2031,2024,2061};
-    for(int page=0;page<8;page++){
+    int first[]={1003,2025,2001,1004,2034,2031,2024,2061,2070};
+    for(int page=0;page<9;page++){
         SendMessageW(settings,WM_COMMAND,2050+page,0);
-        for(int i=0;i<8;i++)if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
+        for(int i=0;i<9;i++)if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
     }
     SendMessageW(settings,WM_COMMAND,2056,0);
     PostMessageW(settings,WM_COMMAND,2024,0);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 0.5.0 LANGUAGES C)
+project(remote_desktop VERSION 0.6.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -49,6 +49,8 @@ find_package(FFmpeg QUIET)
 
 add_library(rd_core
     src/rd_access.c
+    src/rd_release.c
+    src/rd_updates.c
     src/rd_background.c
     src/rd_otp.c
     ${qr_SOURCE_DIR}/c/qrcodegen.c
@@ -100,7 +102,7 @@ foreach(address IN LISTS relay_addresses)
     endif()
 endforeach()
 target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
-set_source_files_properties(src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
+set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)
@@ -108,7 +110,8 @@ else()
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto
         libjpeg-turbo::turbojpeg)
 endif()
-target_link_libraries(rd_core PRIVATE bcrypt comdlg32 iphlpapi winmm avifil32 yyjson)
+target_compile_definitions(rd_core PUBLIC RD_VERSION="${PROJECT_VERSION}" RD_VERSION_W=L"${PROJECT_VERSION}")
+target_link_libraries(rd_core PRIVATE winhttp bcrypt comdlg32 iphlpapi winmm avifil32 yyjson)
 if(MINGW)
     target_link_options(rd_core INTERFACE -static -static-libgcc)
 endif()
@@ -167,6 +170,11 @@ if (BUILD_TESTING)
     add_executable(rd_tests tests/test_core.c)
     target_link_libraries(rd_tests PRIVATE rd_core)
     add_test(NAME rd_core_tests COMMAND rd_tests)
+    add_executable(rd_update_tests tests/test_update.c src/rd_release.c)
+    target_include_directories(rd_update_tests BEFORE PRIVATE tests/update-key)
+    target_link_libraries(rd_update_tests PRIVATE rd_core)
+    add_test(NAME update_policy COMMAND rd_update_tests)
+    rd_desktop_app(rd_probe_update tests/probe_update.c)
     rd_desktop_app(rd_session_tests tests/test_session.c)
     add_test(NAME session COMMAND rd_session_tests)
     find_program(RD_POWERSHELL NAMES pwsh powershell)

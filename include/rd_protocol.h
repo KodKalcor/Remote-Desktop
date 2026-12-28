@@ -10,6 +10,9 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+#define RD_WIN6 "rd6-win"
+#define RD_MOBILE6 "rd6-phone"
+#define RD_PORT6 "rd6-portable"
 #define RD_PHONE_PROTOCOL "rd4-phone"
 #define RD_LOGIN_PROTOCOL "rd3-password-login"
 #define RD_DISPLAY_PROTOCOL "rd2-displays"

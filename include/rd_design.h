@@ -51,6 +51,7 @@ INT_PTR rd_colors(UINT msg,WPARAM wp,LPARAM lp,COLORREF bg);
 HWND rd_share_create(HWND parent);
 int rd_share_run(int loopback,uint16_t port);
 int rd_share_stop(void);
+int rd_share_has_peer(void);
 void rd_share_suspend(int pause);
 void rd_share_preferences(int record,int cursor);
 void rd_share_options(int loopback,int outgoing);

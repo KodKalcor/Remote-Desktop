@@ -1,0 +1,238 @@
+#include "portable.h"
+#include "update.h"
+#include <unistd.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <limits.h>
+#include <fcntl.h>
+#if defined(__ANDROID__)
+#include <jni.h>
+#define SUFFIX "android-arm64.apk"
+static int android(int op,const char *url,const char *path,int max){
+    JNIEnv *e=SDL_AndroidGetJNIEnv();jobject activity=SDL_AndroidGetActivity();
+    if(!e||!activity)return -1;
+    jclass c=(*e)->GetObjectClass(e,activity);
+    jmethodID m=(*e)->GetMethodID(e,c,"updatePackage","(ILjava/lang/String;Ljava/lang/String;I)I");
+    jstring a=(*e)->NewStringUTF(e,url),b=(*e)->NewStringUTF(e,path);
+    int rc=m&&a&&b?(*e)->CallIntMethod(e,activity,m,op,a,b,max):-1;
+    if((*e)->ExceptionCheck(e)){(*e)->ExceptionClear(e);rc=-1;}
+    (*e)->DeleteLocalRef(e,a);(*e)->DeleteLocalRef(e,b);
+    (*e)->DeleteLocalRef(e,c);(*e)->DeleteLocalRef(e,activity);return rc;
+}
+static int fetch(const char *url,const char *path,unsigned limit){return android(0,url,path,limit);}
+#elif defined(__IPHONEOS__)
+#define SUFFIX "ios-device-arm64-unsigned.zip"
+extern int ios_channel(const char *url,const char *path,unsigned limit);
+#define fetch ios_channel
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <dirent.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <crt_externs.h>
+#define ENVIRONMENT (*_NSGetEnviron())
+#define SUFFIX "macos-universal.zip"
+#else
+extern char **environ;
+#define ENVIRONMENT environ
+#define SUFFIX "linux-x86_64.tar.gz"
+#endif
+static int run(char *const args[]){
+    pid_t pid;
+    if(posix_spawn(&pid,args[0],NULL,NULL,args,ENVIRONMENT))return -1;
+    int status=0;
+    while(waitpid(pid,&status,0)<0)if(errno!=EINTR)return -1;
+    return WIFEXITED(status)&&WEXITSTATUS(status)==0?0:-1;
+}
+static int fetch(const char *url,const char *path,unsigned limit){
+    char size[20];snprintf(size,sizeof(size),"%u",limit);
+    char *args[]={"/usr/bin/curl","-q","--silent","--fail","--proto","=https","--proto-redir","=https",
+         "--location","--max-redirs","4","--connect-timeout","10","--max-time","120",
+         "--max-filesize",size,"--output",(char*)path,(char*)url,NULL};
+    return run(args);
+}
+static char restart_path[PATH_MAX];
+static int apply_desktop(const char *file){
+    if(getuid()!=geteuid()||geteuid()==0)return -1;
+    char executable[PATH_MAX],dir[PATH_MAX],stage[PATH_MAX],next[PATH_MAX];
+#if defined(__APPLE__)
+    uint32_t cap=sizeof(executable);
+    if(_NSGetExecutablePath(executable,&cap)||!realpath(executable,restart_path))return -1;
+#else
+    if(!realpath("/proc/self/exe",restart_path))return -1;
+#endif
+    strcpy(executable,restart_path);
+#if defined(__APPLE__)
+    char *tail=strstr(executable,"/Contents/MacOS/RemoteDesktop");
+    if(!tail||tail[sizeof("/Contents/MacOS/RemoteDesktop")-1]||strstr(executable,"/AppTranslocation/"))return -1;
+    *tail=0;
+#else
+    const char *leaf=strrchr(executable,'/');
+    if(!leaf||strcmp(leaf,"/RemoteDesktop"))return -1;
+#endif
+    struct stat st;
+    if(lstat(executable,&st)||st.st_uid!=getuid())return -1;
+    strcpy(dir,executable);
+    char *p=strrchr(dir,'/');
+    if(!p||p==dir)return -1;
+    *p=0;
+    if(strlen(dir)>PATH_MAX-90)return -1;
+    snprintf(stage,sizeof(stage),"%s/.rd-update-XXXXXX",dir);
+    if(!mkdtemp(stage))return -1;
+    int ok=0;
+#if defined(__APPLE__)
+    snprintf(next,sizeof(next),"%s/RemoteDesktop.app",stage);
+    char *args[]={"/usr/bin/ditto","-x","-k",(char*)file,stage,NULL};
+    char check[PATH_MAX];
+    snprintf(check,sizeof(check),"%s/Contents/MacOS/RemoteDesktop",next);
+    if(!run(args)&&!access(check,X_OK)&&!renamex_np(next,executable,RENAME_SWAP))ok=1;
+    extern void rd_cleanup_bundle(const char *path);
+    rd_cleanup_bundle(next);
+#else
+    snprintf(next,sizeof(next),"%s/RemoteDesktop",stage);
+    char *args[]={"/usr/bin/tar","--no-same-owner","-xzf",(char*)file,"-C",stage,"RemoteDesktop",NULL};
+    if(!run(args)&&!lstat(next,&st)&&S_ISREG(st.st_mode)&&!chmod(next,0755)&&!rename(next,executable))ok=1;
+    if(!ok)unlink(next);
+#endif
+    rmdir(stage);return ok?0:-1;
+}
+#endif
+enum { CHECKING=1, DOWNLOAD, APPROVAL, READY };
+static struct {
+    char config[2048],cache[2048],receipt[2048],info[256];
+    SDL_Thread *worker;
+    int phase,mode,manual,cancel,notify;
+    Uint64 next;
+    rd_release release;
+} up;
+static SDL_atomic_t completed;
+static int fetch_part(void *unused){
+    (void)unused;
+    int meta=up.phase==CHECKING;
+    int fd=open(up.cache,O_WRONLY|O_CREAT|O_EXCL,0600);
+    if(fd<0)return -1;
+    close(fd);
+    if(fetch(meta?RD_CHANNEL:up.release.url,up.cache,meta?RD_MANIFEST_MAX:up.release.size)){
+        unlink(up.cache);return -1;
+    }
+    FILE *f=fopen(up.cache,"rb");
+    if(!f){unlink(up.cache);return -1;}
+    int rc;
+    if(meta){
+        char b[RD_MANIFEST_MAX+1];size_t n=fread(b,1,sizeof(b),f);
+        rc=rd_check_release(RD_VERSION,SUFFIX,b,n,&up.release);
+    }else rc=rd_package_matches(&up.release,f)?1:-1;
+    fclose(f);
+    if(meta||rc!=1)unlink(up.cache);
+    return rc;
+}
+static int work(void *unused){
+    int rc=fetch_part(unused);
+    SDL_AtomicSet(&completed,1);
+    return rc;
+}
+static void say(const char *s){SDL_strlcpy(up.info,s,sizeof(up.info));}
+static void start(int phase){
+    up.phase=phase;
+    up.next=SDL_GetTicks64()+6ULL*60*60*1000;
+    say(phase==CHECKING?"Проверка обновлений…":"Загрузка и проверка пакета…");
+    up.worker=SDL_CreateThread(work,"Update",NULL);
+    if(!up.worker){say("Не удалось запустить проверку");up.phase=0;}
+}
+int update_mode(void){return up.mode;}
+const char *update_status(void){return up.info;}
+void update_set(int mode){
+    if(mode<0||mode>2||up.mode==mode||!*up.config)return;
+    FILE *f=fopen(up.config,"wb");
+    if(!f){say("Не удалось сохранить выбор");return;}
+    fputc('0'+mode,f);fclose(f);
+    if(up.worker)up.cancel=1;
+    else if(up.phase!=READY)up.phase=0;
+    up.mode=mode;up.next=0;up.manual=0;say("Настройка сохранена");
+}
+int update_pending(void){return up.phase==APPROVAL;}
+void update_now(void){
+    if(!*up.config||up.phase)return;
+    up.manual=1;start(CHECKING);
+}
+void update_begin(void){
+    char *base=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
+    if(!base||strlen(base)>1940){SDL_free(base);return;}
+    snprintf(up.config,sizeof(up.config),"%supdate-mode",base);
+    snprintf(up.cache,sizeof(up.cache),"%supdate-%ld.tmp",base,(long)getpid());
+    snprintf(up.receipt,sizeof(up.receipt),"%supdate-ready",base);
+    SDL_free(base);unlink(up.cache);
+    FILE *f=fopen(up.config,"rb");
+    if(f){int mode=fgetc(f)-'0';fclose(f);if(mode>=0&&mode<=2)up.mode=mode;}
+    f=fopen(up.receipt,"rb");
+    if(f){
+        char v[32]={0};
+        up.notify=fgets(v,sizeof(v),f)&&!strcmp(v,RD_VERSION);
+        fclose(f);unlink(up.receipt);
+    }
+    up.next=SDL_GetTicks64()+7000;
+    say("Источник обновлений — GitHub");
+}
+void update_decide(int accept){
+    if(up.phase!=APPROVAL)return;
+    if(!accept){say("Установка отложена");up.phase=up.manual=0;return;}
+#ifdef __IPHONEOS__
+    SDL_OpenURL(RD_RELEASE_PAGE);
+    up.phase=0;say("Для установки требуется подпись Apple");
+#else
+    up.manual=1;start(DOWNLOAD);
+#endif
+}
+void update_poll(int idle){
+    if(!idle||!*up.config)return;
+    if(up.notify){
+        up.notify=0;
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Remote Desktop","Установлена новая версия " RD_VERSION,NULL);
+    }
+    if(!up.phase){
+        if(rd_update_due(up.mode,0,idle,SDL_GetTicks64(),up.next))start(CHECKING);
+        return;
+    }
+    if(!up.worker||SDL_AtomicGet(&completed)==0)return;
+    int rc;
+    SDL_WaitThread(up.worker,&rc);up.worker=NULL;SDL_AtomicSet(&completed,0);
+    int phase=up.phase;
+    up.phase=0;
+    if(up.cancel){up.cancel=0;unlink(up.cache);return;}
+    if(rc<=0){
+        say(!rc?"Установлена актуальная версия":"Не удалось проверить обновление");
+        up.manual=0;return;
+    }
+    if(phase==CHECKING){
+#if !defined(__IPHONEOS__)
+        if(!up.manual&&up.mode==RD_UPDATE_AUTO){start(DOWNLOAD);return;}
+#endif
+        up.phase=APPROVAL;
+        snprintf(up.info,sizeof(up.info),"Доступна версия %s",up.release.version);
+        return;
+    }
+    FILE *f=fopen(up.receipt,"wb");
+    if(f){fputs(up.release.version,f);fclose(f);}
+#if defined(__ANDROID__)
+    rc=android(up.manual?1:2,"",up.cache,up.release.size);
+    if(!rc)say("Обновление передано Android");
+#elif !defined(__IPHONEOS__)
+    rc=apply_desktop(up.cache);
+    if(!rc)up.phase=READY;
+#else
+    rc=-1;
+#endif
+    unlink(up.cache);
+    if(rc){
+        unlink(up.receipt);say("Проверьте разрешение на установку");
+        if(up.manual&&rc!=-2)SDL_OpenURL(RD_RELEASE_PAGE);
+    }
+    up.manual=0;
+}
+int update_restart(void){
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+    if(up.phase==READY){execl(restart_path,restart_path,(char*)NULL);return -1;}
+#endif
+    return 0;
+}
