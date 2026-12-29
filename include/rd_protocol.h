@@ -10,6 +10,11 @@
 #endif
 
 #define RD_PROTOCOL_VERSION 2u
+/* v11 peers acknowledge a switch before a fresh password TLS handshake.
+ * Earlier Windows peers support a one-way switch only. */
+#define RD_WIN11 "rd11-win"
+#define RD_MOBILE11 "rd11-phone"
+#define RD_PORT11 "rd11-portable"
 #define RD_WIN9 "rd9-win"
 #define RD_WIN8 "rd8-win"
 #define RD_WIN7 "rd7-win"
@@ -86,7 +91,7 @@ typedef enum rd_message_type {
     RD_MSG_PRINT_JOB = 29,
     RD_MSG_DISPLAYS = 30,
     RD_MSG_PASSWORD_LOGIN = 31,
-    RD_MSG_SWITCH_LOGIN = 32,
+    RD_MSG_SWITCH_LOGIN = 32, /* empty request, empty acknowledgement on v11 */
     RD_MSG_TYPE_TEXT = 33,
     RD_MSG_CURSOR = 34,
     RD_MSG_VIDEO_FORMAT = 35,

@@ -135,6 +135,7 @@ int system_select(unsigned i) {
     current=ids[i];return 1;
 }
 void system_init(void){snapshot=dlsym(RTLD_DEFAULT,"CGDisplayCreateImage");}
+int system_has_control(void){return AXIsProcessTrusted();}
 int system_ready(int control) {
     if(!snapshot||(!CGPreflightScreenCaptureAccess()&&!CGRequestScreenCaptureAccess()))return 0;
     if(!control||AXIsProcessTrusted())return 1;
@@ -213,14 +214,17 @@ int system_select(unsigned i) {
     selected=outputs[i];return 1;
 }
 void system_init(void){XInitThreads();}
-int system_ready(int control) {
+int system_has_control(void) {
     int a,b,c,d;
+    return display&&XTestQueryExtension(display,&a,&b,&c,&d);
+}
+int system_ready(int control) {
     if(!getenv("DISPLAY")||getenv("WAYLAND_DISPLAY"))return 0;
     display=XOpenDisplay(NULL);
     if(!display)return 0;
     screen=DefaultScreen(display);
     selected=(SDL_Rect){0,0,DisplayWidth(display,screen),DisplayHeight(display,screen)};
-    return !control||XTestQueryExtension(display,&a,&b,&c,&d);
+    return !control||system_has_control();
 }
 static unsigned char channel(unsigned long pixel,unsigned long mask) {
     if(!mask)return 0;

@@ -40,8 +40,18 @@ int main(void) {
     CHECK(GetTempPathW(MAX_PATH,scratch) && GetTempFileNameW(scratch,L"otp",0,dir));
     CHECK(DeleteFileW(dir)&&CreateDirectoryW(dir,NULL)&&SetEnvironmentVariableW(L"LOCALAPPDATA",dir));
     rd_policy policy,loaded_policy;
-    CHECK(rd_policy_read(&policy)==0&&policy.requests&&!policy.automatic&&!policy.has_key);
-    CHECK(!rd_personal_valid("short"));
+    CHECK(rd_policy_read(&policy)==0&&policy.requests&&policy.automatic==RD_POLICY_FULL&&!policy.has_key);
+    CHECK(!rd_personal_valid("1234567")&&!rd_personal_valid("  1234 567  "));
+    CHECK(rd_personal_valid("12345678")&&rd_personal_valid("абвг дежз"));
+    CHECK(!rd_personal_valid("абвгдеж")&&!rd_personal_valid("abcdefgh\t"));
+    CHECK(rd_password_method("АБВГдежз",0)==RD_PERSONAL);
+    CHECK(rd_password_method("abcd-efgh-2345-6789",0)==RD_TEMPORARY);
+    CHECK(rd_password_method("abcd-efgh-2345-6789",1)==RD_PERSONAL);
+    CHECK(rd_password_method("",0)<0&&rd_password_method("1234567",1)<0);
+    for(unsigned mode=RD_POLICY_CONFIRM;mode<=RD_POLICY_FULL;++mode){
+        policy.automatic=mode;
+        CHECK(!rd_policy_write(&policy)&&rd_policy_read(&loaded_policy)==1&&loaded_policy.automatic==mode);
+    }
     CHECK(!rd_personal_key("123456789","Тестовая фраза 123",policy.key));
     policy.automatic=2;policy.has_key=1;policy.requests=2;policy.idle_minutes=5;policy.lock_on_end=1;
     CHECK(!rd_policy_write(&policy)&&rd_policy_read(&loaded_policy)==1&&!memcmp(&loaded_policy,&policy,sizeof(loaded_policy)));

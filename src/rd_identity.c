@@ -73,37 +73,20 @@ void rd_id_room(const char *id,char room[9]) {
     snprintf(room,9,"%08lX",strtoul(id,NULL,10));
 }
 
-static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-_Static_assert(sizeof(alphabet)==33,"password alphabet must have 32 symbols");
-
 int rd_password_new(char password[20]) {
     unsigned char entropy[RD_PASSWORD_LEN];
     if(random_bytes(entropy,sizeof(entropy)))return -1;
     int pos=0;
     for(int i=0;i<RD_PASSWORD_LEN;i++) {
         if(i && !(i%4)) password[pos++]='-';
-        password[pos++]=alphabet[entropy[i]&31u];
+        password[pos++]=RD_PASSWORD_ALPHABET[entropy[i]&31u];
     }
     password[pos]=0;
     SecureZeroMemory(entropy,sizeof(entropy));
     return 0;
 }
-static int normalize_password(const char *text,unsigned char out[RD_PASSWORD_LEN]) {
-    int n=0;
-    for(;*text;text++) {
-        unsigned char c=(unsigned char)*text;
-        if(c==' '||c=='-')continue;
-        if(c>='a'&&c<='z')c-='a'-'A';
-        if(!strchr(alphabet,c)||n==RD_PASSWORD_LEN)return -1;
-        out[n++]=c;
-    }
-    return n==RD_PASSWORD_LEN?0:-1;
-}
 int rd_password_valid(const char *text) {
-    unsigned char normalized[RD_PASSWORD_LEN];
-    int ok=!normalize_password(text,normalized);
-    SecureZeroMemory(normalized,sizeof(normalized));
-    return ok;
+    return !rd_normalize_temporary(text,NULL);
 }
 int rd_password_key(const char *id,const char *password,unsigned char key[16]) {
     unsigned char normalized[RD_PASSWORD_LEN];
@@ -111,7 +94,7 @@ int rd_password_key(const char *id,const char *password,unsigned char key[16]) {
     BCRYPT_ALG_HANDLE h=NULL;
     int rc=-1;
     SecureZeroMemory(key,16);
-    if(rd_id_parse(id,clean)||normalize_password(password,normalized))goto done;
+    if(rd_id_parse(id,clean)||rd_normalize_temporary(password,normalized))goto done;
     int n=snprintf(salt,sizeof(salt),"RemoteDesktop/ID/v1/%s",clean);
     if(BCryptOpenAlgorithmProvider(&h,BCRYPT_SHA256_ALGORITHM,NULL,BCRYPT_ALG_HANDLE_HMAC_FLAG))goto done;
     if(!BCryptDeriveKeyPBKDF2(h,normalized,sizeof(normalized),(PUCHAR)salt,n,210000,key,16,0))rc=0;

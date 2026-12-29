@@ -83,6 +83,7 @@ typedef struct rd_transport_config {
     const unsigned char *pairing_key; /* 16 bytes, kept by caller until stopped */
     const unsigned char *personal_key;
     int allow_requests,login_method,device_protocol;
+    int retry_lookup; /* switching login only, before a TLS connection exists */
     int single_peer;
     const char *relay_room; /* 8 hex characters, separate from the key */
     const char *alternate_relay;
@@ -101,6 +102,7 @@ int rd_login_method(const rd_connection *c);
 int rd_login_code(rd_connection *c,char code[10]);
 int rd_login_supported(const rd_connection *c);
 int rd_can_switch(const rd_connection *c);
+int rd_switch_ack_peer(const rd_connection *c);
 int rd_phone_peer(const rd_connection *c);
 int rd_fast_peer(const rd_connection *c);
 int rd_windows_peer(const rd_connection *c);

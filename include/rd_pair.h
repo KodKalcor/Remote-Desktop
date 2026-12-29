@@ -1,5 +1,6 @@
 #ifndef RD_PAIR_H
 #define RD_PAIR_H
+#include "rd_password.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/platform_util.h>
@@ -15,13 +16,11 @@ typedef struct {
 } rd_pair;
 static const char *const rd_modes[]={"RemoteDesktop-v2","RD-request-v1","RD-personal-v1"};
 
-static inline int rd_personal_valid(const char *s) {
-    size_t letters=0;
-    for(const unsigned char *p=(const unsigned char*)s;*p;p++) {
-        if(*p<32||*p==127)return 0;
-        if(*p!=' '&&(*p&192)!=128)letters++;
-    }
-    return letters>=12 && strlen(s)<=192;
+/* Pick one identity before opening TLS. Do not retry with another password
+ * type on failure: it would count as an extra sign-in attempt. */
+static inline int rd_password_method(const char *s,int force_personal) {
+    if(!force_personal&&!rd_normalize_temporary(s,NULL))return RD_TEMPORARY;
+    return rd_personal_valid(s)?RD_PERSONAL:-1;
 }
 static inline int rd_personal_key(const char *id,const char *pass,unsigned char key[16]) {
     char salt[64];

@@ -90,11 +90,37 @@ static int read_address(rd_ui *u,rd_connection_info *out) {
     strcpy(out->name,out->id);
     return 1;
 }
+typedef struct { rd_ui *ui; rd_connection_info *info; } password_args;
+
+static void clear_password_field(HWND w) {
+    SetDlgItemTextW(w,H_CODE,L"");
+    SendDlgItemMessageW(w,H_CODE,EM_EMPTYUNDOBUFFER,0,0);
+}
+
+void rd_ui_close_password(rd_ui *u,int accepted) {
+    HWND w=u->password_prompt;
+    if(!w)return;
+    clear_password_field(w);
+    if(!accepted){EndDialog(w,IDCANCEL);return;}
+    /* A decision arrived while the user was typing. Keep the dialog in
+       front so the remaining password keystrokes cannot reach the peer. */
+    EnableWindow(GetDlgItem(w,H_CODE),FALSE);
+    ShowWindow(GetDlgItem(w,H_CODE),SW_HIDE);
+    ShowWindow(GetDlgItem(w,H_EYE),SW_HIDE);
+    ShowWindow(GetDlgItem(w,3008),SW_HIDE);
+    ShowWindow(GetDlgItem(w,IDCANCEL),SW_HIDE);
+    SetDlgItemTextW(w,1501,L"Владелец уже разрешил подключение.");
+    SetDlgItemTextW(w,IDOK,L"К сеансу");
+    SetFocus(GetDlgItem(w,IDOK));
+}
+
 static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     INT_PTR color=rd_colors(m,a,b,PAPER);
     if(color)return color;
     if(m==WM_INITDIALOG) {
-        rd_connection_info *c=(rd_connection_info*)b;
+        password_args *args=(password_args*)b;
+        rd_connection_info *c=args->info;
+        args->ui->password_prompt=w;
         SetWindowLongPtrW(w,GWLP_USERDATA,b);
         rd_brand_window(w);
         wchar_t label[16],title[50];
@@ -108,11 +134,15 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         rd_style(GetDlgItem(w,3008),RD_PLAIN,0,PAPER);
         rd_textfont(GetDlgItem(w,H_CODE),17,500);
         SendDlgItemMessageW(w,H_CODE,EM_SETLIMITTEXT,96,0);
-        SetDlgItemTextA(w,H_CODE,c->code);
+        wchar_t value[193]={0};
+        if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,c->code,-1,value,ARRAYSIZE(value)))
+            SetDlgItemTextW(w,H_CODE,value);
+        SecureZeroMemory(value,sizeof(value));
         SetFocus(GetDlgItem(w,H_CODE));
         return FALSE;
     }
     if(m==WM_CLOSE || (m==WM_COMMAND && LOWORD(a)==IDCANCEL)) {
+        clear_password_field(w);
         EndDialog(w,IDCANCEL);return TRUE;
     }
     if(m==WM_COMMAND && LOWORD(a)==H_EYE) {
@@ -121,23 +151,32 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return TRUE;
     }
     if(m==WM_COMMAND && LOWORD(a)==IDOK) {
-        rd_connection_info *c=(rd_connection_info*)GetWindowLongPtrW(w,GWLP_USERDATA);
+        password_args *args=(password_args*)GetWindowLongPtrW(w,GWLP_USERDATA);
+        rd_connection_info *c=args->info;
+        if(!IsWindowEnabled(GetDlgItem(w,H_CODE))){EndDialog(w,IDCANCEL);return TRUE;}
         wchar_t wide[100]={0};
-        c->login_method=IsDlgButtonChecked(w,3008)?RD_PERSONAL:RD_TEMPORARY;
         GetDlgItemTextW(w,H_CODE,wide,100);
         int converted=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,-1,c->code,sizeof(c->code),NULL,NULL);
         SecureZeroMemory(wide,sizeof(wide));
-        if(!converted || !(c->login_method==RD_PERSONAL?rd_personal_valid(c->code):rd_password_valid(c->code))) {
-            SetDlgItemTextW(w,1501,c->login_method==RD_PERSONAL?L"Проверьте постоянный пароль":L"Одноразовый пароль состоит из 16 символов");
+        c->login_method=converted?rd_password_method(c->code,IsDlgButtonChecked(w,3008)):-1;
+        if(c->login_method<0) {
+            SecureZeroMemory(c->code,sizeof(c->code));
+            SetDlgItemTextW(w,1501,L"Введите не меньше 8 символов без пробелов");
             SetFocus(GetDlgItem(w,H_CODE));
             return TRUE;
         }
-        SetDlgItemTextW(w,H_CODE,L"");
-        SendDlgItemMessageW(w,H_CODE,EM_EMPTYUNDOBUFFER,0,0);
+        clear_password_field(w);
         EndDialog(w,IDOK);
         return TRUE;
     }
     return FALSE;
+}
+int rd_ui_prompt_password(rd_ui *u,rd_connection_info *info) {
+    if(u->password_prompt)return 0;
+    password_args args={u,info};
+    INT_PTR rc=DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&args);
+    u->password_prompt=NULL;
+    return rc==IDOK;
 }
 static void connect_to(rd_ui *u,int files,const char *password) {
     if (u->sharing || !u->callbacks.on_connect) return;
@@ -150,7 +189,7 @@ static void connect_to(rd_ui *u,int files,const char *password) {
     }
     if(password && strlen(password)<sizeof(info.code))strcpy(info.code,password);
     if(!password&&!files)info.login_method=RD_REQUEST;
-    int ok=info.login_method==RD_REQUEST || DialogBoxParamW(u->hinstance,MAKEINTRESOURCEW(107),u->hwnd,password_proc,(LPARAM)&info)==IDOK;
+    int ok=info.login_method==RD_REQUEST || rd_ui_prompt_password(u,&info);
     if(ok && !u->sharing) {
         info.remember=IsDlgButtonChecked(u->hwnd,H_REMEMBER)==BST_CHECKED;
         u->files_only=info.files_only=files;

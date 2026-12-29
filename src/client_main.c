@@ -33,6 +33,8 @@ static int switching;
 static unsigned char quality[]={80,20};
 static ULONGLONG started, last_ping, last_packet;
 static rd_connection_info address;
+static rd_connection_info pending_login;
+static int awaiting_switch,switch_ready,retry_lookup;
 static HANDLE dialing;
 static int cancelled;
 static unsigned char pairing[16];
@@ -171,14 +173,29 @@ static int handle_ice(rd_connection *c,const uint8_t *p,size_t n){
     return rd_connection_send(c,RD_MSG_DIRECT,&off,1);
 }
 
+static void discard_login(void) {
+    SecureZeroMemory(&pending_login,sizeof(pending_login));
+    awaiting_switch=switch_ready=0;
+}
+
 static int receive_message(rd_connection *c,const rd_message_header *h,const void *data,void *ctx) {
     (void)ctx;
     const unsigned char *p=data;
     last_packet=GetTickCount64();
     if(h->type==RD_MSG_DISCONNECT&&!h->payload_size){remote_closed=1;return -1;}
     if (h->type==RD_MSG_HELLO) return c->authenticated || h->payload_size ? -1 : 0;
+    if(h->type==RD_MSG_SWITCH_LOGIN) {
+        if(!awaiting_switch||switch_ready||!rd_switch_ack_peer(c)||c->authenticated||
+           address.login_method!=RD_REQUEST||otp_requested||h->payload_size)return -1;
+        switch_ready=1;
+        return 0;
+    }
     if(h->type==RD_MSG_TOTP_REQUEST) {
         if(c->authenticated||otp_requested||h->payload_size)return -1;
+        discard_login();
+        RemovePropW(rd_ui_get_window(ui),L"RD.OfferPassword");
+        rd_ui_close_password(ui,0);
+        ShowWindow(GetDlgItem(rd_ui_get_window(ui),RD_UI_BTN_LOGIN),SW_HIDE);
         otp_requested=1;
         char code[7]={0};
         int rc=rd_otp_prompt(rd_ui_get_window(ui),code);
@@ -196,6 +213,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
         if (h->payload_size!=1 || (address.files_only ?
             p[0]!=(RD_ACCESS_FILES_ONLY|RD_ACCESS_EXCHANGE) : (!(p[0]&RD_ACCESS_VIEW)||p[0]>31))) return -1;
         if (!c->authenticated) {
+            discard_login();
             c->authenticated=1;
             remember_address(p[0]);
             rd_ui_set_state(ui,RD_UI_STATE_CONNECTED,"Подключено");
@@ -355,6 +373,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 }
 
 static void finish(const char *text) {
+    discard_login();
     if(active_visit.when){
         rd_audit(RD_EVENT_END,active_visit.access,0,active_visit.id);
         uint64_t now=rd_catalog_time();
@@ -398,6 +417,7 @@ static unsigned __stdcall dial(void *unused) {
     dial_error="Не удалось подготовить подключение";
     cfg.device_protocol=1;
     cfg.login_method=address.login_method;
+    cfg.retry_lookup=retry_lookup;
     if(cfg.login_method==RD_PERSONAL) {
         if(rd_personal_key(address.id,password,pairing))goto done;
     } else if(cfg.login_method==RD_TEMPORARY && rd_password_key(address.id,password,pairing))goto done;
@@ -423,11 +443,10 @@ done:
     return 0;
 }
 
-static void start_connect(const char *host,uint16_t port,const rd_connection_info *info,void *ctx) {
-    (void)ctx;
-    (void)port;
-    if (dialing || peer || !info || !host ||
+static void begin_connection(const rd_connection_info *info,int switched) {
+    if (dialing || peer || !info ||
         (info->login_method==RD_TEMPORARY&&!rd_password_valid(info->code))) return;
+    retry_lookup=switched;
     memcpy(password,info->code,sizeof(password));
     address=*info;
     retries=remote_closed=0;
@@ -440,6 +459,19 @@ static void start_connect(const char *host,uint16_t port,const rd_connection_inf
     rd_ui_set_state(ui,RD_UI_STATE_CONNECTING,"Установка защищённого соединения…");
     dialing=(HANDLE)_beginthreadex(NULL,0,dial,NULL,0,NULL);
     if (!dialing) { SecureZeroMemory(password,sizeof(password));finish("Не удалось начать подключение"); }
+}
+
+static void start_connect(const char *host,uint16_t port,const rd_connection_info *info,void *ctx) {
+    (void)ctx;
+    (void)port;
+    if(host)begin_connection(info,0);
+}
+
+static void switch_connection(void) {
+    rd_connection_info next=pending_login;
+    finish(NULL);
+    begin_connection(&next,1);
+    SecureZeroMemory(&next,sizeof(next));
 }
 
 static void disconnect(void *ctx) {
@@ -469,12 +501,24 @@ static void drop_file(const wchar_t *path,void *ctx){
 }
 static void action(int id,void *ctx) {
     (void)ctx;
-    if(id==RD_UI_BTN_LOGIN&&!dialing&&peer&&!peer->authenticated&&!otp_requested&&
+    if(id==RD_UI_BTN_LOGIN&&!dialing&&peer&&!peer->authenticated&&!otp_requested&&!awaiting_switch&&
        rd_can_switch(peer)&&address.login_method==RD_REQUEST) {
-        if(rd_connection_send(peer,RD_MSG_SWITCH_LOGIN,NULL,0)){finish("Соединение прервано");return;}
-        finish("Вход по паролю");
-        rd_ui_connect_prompt(ui,address.id,0);
-        PostMessageW(rd_ui_get_window(ui),RD_UI_ENTER_PASSWORD,0,0);
+        /* DialogBox runs a message loop. The original owner request stays
+           live until Submit, including denial, TOTP and owner acceptance. */
+        rd_connection_info next=address;
+        if(rd_ui_prompt_password(ui,&next)&&peer&&!peer->authenticated&&!otp_requested&&
+           address.login_method==RD_REQUEST&&!strcmp(next.id,address.id)) {
+            if(rd_connection_send(peer,RD_MSG_SWITCH_LOGIN,NULL,0))finish("Соединение прервано");
+            else {
+                pending_login=next;
+                awaiting_switch=1;
+                RemovePropW(rd_ui_get_window(ui),L"RD.OfferPassword");
+                ShowWindow(GetDlgItem(rd_ui_get_window(ui),RD_UI_BTN_LOGIN),SW_HIDE);
+                rd_ui_status(ui,L"Вход по паролю…");
+                if(!rd_switch_ack_peer(peer))switch_connection();
+            }
+        }
+        SecureZeroMemory(&next,sizeof(next));
         return;
     }
     if (dialing || !peer || !peer->authenticated) return;
@@ -604,6 +648,7 @@ static void tick(void *ctx) {
         if (WaitForSingleObject(dialing,0)!=WAIT_OBJECT_0) return;
         CloseHandle(dialing);
         dialing=NULL;
+        retry_lookup=0;
         SecureZeroMemory(pairing,sizeof(pairing));
         if (cancelled || !peer) {
             lost_connection(cancelled ? "Подключение отменено" : dial_error);
@@ -624,13 +669,13 @@ static void tick(void *ctx) {
         WSAAsyncSelect(peer->socket,rd_ui_get_window(ui),RD_SOCKET_EVENT,FD_READ|FD_WRITE|FD_CLOSE);
         started=last_packet=now;
         last_ping=0;
-        char message[192]="Ожидание разрешения владельца";
+        char message[192]="Проверка доступа…";
         RemovePropW(rd_ui_get_window(ui),L"RD.OfferPassword");
         if(address.login_method==RD_REQUEST) {
             if(rd_can_switch(peer))SetPropW(rd_ui_get_window(ui),L"RD.OfferPassword",(HANDLE)1);
             char code[10];
             if(rd_login_code(peer,code)){finish("Не удалось проверить соединение");return;}
-            snprintf(message,sizeof(message),"Сверьте код с владельцем    %s",code);
+            snprintf(message,sizeof(message),"Запрос отправлен. Сверьте код с владельцем    %s",code);
         }
         rd_ui_set_state(ui,RD_UI_STATE_AUTHENTICATING,message);
     }
@@ -642,6 +687,7 @@ static void tick(void *ctx) {
     /* A single frame spans multiple TLS records. Limit work per UI tick. */
     for (int i=0;i<96 && GetTickCount64()-now<14;++i) {
         int rc=rd_connection_poll(peer,0);
+        if(switch_ready&&rc>=0){switch_connection();return;}
         if (rc<0) {
             lost_connection(peer->authenticated ? "Сеанс завершён" : "Подключение отклонено или прервано");
             return;

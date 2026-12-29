@@ -266,7 +266,7 @@ static void sheet(void) {
         if(option(x,y+235,"Показывать указатель",ph.visible))ph.visible^=1;
         if(option(x,y+282,"Следовать за указателем",ph.follow))ph.follow^=1;
     } else if(ph.panel==SOUND){
-        if(option(x,y,"Звук с удалённого ПК",ph.sound))listen_pc(!ph.sound);
+        if(option(x,y,"Звук с удалённого ПК",ph.sound))toggle_pc_audio();
         label((SDL_Rect){x,y+56,364,40},app.access&16?"Доступ к звуку разрешён":"Разрешение включает владелец ПК",MUTED,19,0);
     } else if(ph.panel==RIGHTS) {
         const char *items[]={"Просмотр","Управление","Файлы и текст","Звук ПК"};

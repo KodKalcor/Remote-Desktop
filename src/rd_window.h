@@ -7,7 +7,7 @@ struct rd_ui {
     rd_ui_config config;
     rd_ui_callbacks callbacks;
     HWND hwnd;
-    HWND hwnd_video,share;
+    HWND hwnd_video,share,password_prompt;
     HINSTANCE hinstance;
     int tab,sharing,page,rows,visible[9],show_code,editing,files_only;
     int visible_count,searching,recording;

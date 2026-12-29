@@ -6,7 +6,7 @@
 
 int rd_policy_read(rd_policy *p) {
     wchar_t file[MAX_PATH];
-    *p=(rd_policy){.version=1,.requests=1};
+    *p=(rd_policy){.version=1,.automatic=RD_POLICY_FULL,.requests=1};
     if(rd_profile_path(file,L"access.dat"))return -1;
     HANDLE h=CreateFileW(file,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
     if(h==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND?0:-1;
@@ -19,7 +19,7 @@ int rd_policy_read(rd_policy *p) {
     if(ok)memcpy(p,plain.pbData,sizeof(*p));
     SecureZeroMemory(plain.pbData,plain.cbData);
     LocalFree(plain.pbData);
-    return ok&&p->version==1&&p->automatic<=2&&p->has_key<=1&&p->requests<=2&&p->lock_on_end<=1&&p->idle_minutes<=1440?1:-1;
+    return ok&&p->version==1&&p->automatic<=RD_POLICY_FULL&&p->has_key<=1&&p->requests<=2&&p->lock_on_end<=1&&p->idle_minutes<=1440?1:-1;
 }
 int rd_policy_write(rd_policy *p) {
     wchar_t file[MAX_PATH],temp[MAX_PATH];
@@ -68,8 +68,9 @@ static INT_PTR CALLBACK policy_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         SetDlgItemTextW(w,1810,p->has_key?L"Постоянный пароль установлен":L"Постоянный пароль");
         EnableWindow(GetDlgItem(w,1813),p->has_key);
         for(int i=1811;i<=1812;i++)SendDlgItemMessageW(w,i,EM_SETLIMITTEXT,96,0);
-        const wchar_t *names[]={L"Спрашивать разрешение владельца",L"Сразу разрешать просмотр",L"Сразу разрешать просмотр и управление"};
-        for(unsigned i=0;i<3;i++)SendDlgItemMessageW(w,1814,CB_ADDSTRING,0,(LPARAM)names[i]);
+        const wchar_t *names[]={L"Спрашивать разрешение владельца",L"Сразу разрешать просмотр",
+            L"Сразу разрешать просмотр и управление",L"Полный доступ без подтверждения"};
+        for(unsigned i=0;i<ARRAYSIZE(names);i++)SendDlgItemMessageW(w,1814,CB_ADDSTRING,0,(LPARAM)names[i]);
         SendDlgItemMessageW(w,1814,CB_SETCURSEL,p->automatic,0);
         const wchar_t *requests[]={L"Отключить запросы по ID",L"Принимать по ID, в том числе в трее",L"Принимать по ID только при открытом окне"};
         for(unsigned i=0;i<3;i++)SendDlgItemMessageW(w,1815,CB_ADDSTRING,0,(LPARAM)requests[i]);
@@ -97,10 +98,10 @@ static INT_PTR CALLBACK policy_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             SetDlgItemTextW(w,1816,L"Укажите время ожидания от 1 до 1440 минут.");return TRUE;
         }
         if(!update_password(w,p)) {
-            SetDlgItemTextW(w,1816,L"Пароли должны совпадать. Используйте от 12 символов без учёта пробелов.");
+            SetDlgItemTextW(w,1816,L"Пароли должны совпадать. Используйте от 8 символов без учёта пробелов.");
             return TRUE;
         }
-        if(p->automatic>2||rd_policy_write(p)) {
+        if(p->automatic>RD_POLICY_FULL||rd_policy_write(p)) {
             SetDlgItemTextW(w,1816,L"Не удалось сохранить настройки в вашем профиле.");
             return TRUE;
         }

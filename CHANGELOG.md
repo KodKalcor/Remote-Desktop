@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-29
+
+- Send an owner request as soon as the viewer connects by ID. Viewers can enter a password while waiting on Windows, Linux, macOS, Android and iOS.
+- Start an authenticated session after either password with all supported human permissions by default. Keep saved owner choices, device limits, two-factor checks and separate consent for AI tools.
+- Accept personal passwords from eight non-space characters and recognize one-time codes with or without separators. Keep the two credentials independent.
+- Keep requests open during password entry and discard typed text on approval or rejection. Require a new TLS handshake for the password and a fresh approval for an ID-only session.
+- Test the phone transport against a Windows host using synthetic frames and two local relays.
+
 ## [1.0.0] - 2026-12-28
 
 - Stop pending Windows updates when the update mode changes, clean up interrupted downloads and explain the selected mode in settings.

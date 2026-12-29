@@ -127,7 +127,7 @@ static void choose_sector(int code) {
         case 5:keypad(FUNCTION_KEYS);break;
         case 6:reset_view();layout_frame();break;
         case 7:ph.follow=!ph.follow;tip(ph.follow?"Следовать за курсором":"Свободное перемещение");break;
-        case 8:listen_pc(!ph.sound);tip(ph.sound?"Звук включён":"Звук выключен");break;
+        case 8:toggle_pc_audio();break;
         case 9:media_capture(1);break;
         }
     }

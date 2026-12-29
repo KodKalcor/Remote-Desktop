@@ -9,15 +9,17 @@ static char *fake_profile(const char *org,const char *appname){(void)org;(void)a
 #undef main
 #define CHECK(test) do{if(!(test)){fprintf(stderr,"Phone test failed on line %d: %s\n",__LINE__,#test);return 1;}}while(0)
 static int messages[256],last_action,last_x,last_y,last_button,last_key,selected;
+static int fake_display;
 int rd_open(App *a){return -1;}
 int rd_poll(App *a){return 0;}
 void rd_end(App *a){}
 int rd_supports_displays(App *a){return 0;}
 int rd_code(App *a){return 0;}
 int rd_identity(App *a){return 0;}
-int system_ready(int c){return 0;}
-int system_displays(rd_displays *s){return 0;}
+int system_ready(int c){return fake_display;}
+int system_displays(rd_displays *s){s->count=s->active=1;return fake_display;}
 int system_select(unsigned i){return 0;}
+int system_has_control(void){return fake_display;}
 int system_capture(unsigned char **out,int *w,int *h){return 0;}
 void system_input(const uint32_t v[5]){}
 void system_release(void){}
@@ -25,6 +27,7 @@ void system_stop(void){}
 void system_init(void){}
 int phone_document(int op,const char *path,const char *name,char result[256]){return 0;}
 int rd_send(App *a,int type,const void *p,unsigned n){
+    if(type==RD_MSG_SWITCH_LOGIN&&(n||p))return -1;
     if(type==RD_MSG_INPUT&&n==20){
         uint32_t words[5];memcpy(words,p,20);
         last_action=ntohl(words[0]);last_x=ntohl(words[1]);last_y=ntohl(words[2]);last_button=ntohl(words[3]);
@@ -68,6 +71,52 @@ int main(void){
     CHECK(pane==1);
     navigate(0);click=slide_from=0;safe_layout=(SafeLayout){0};
     SDL_RenderSetLogicalSize(app.render,432,900);
+    /* ID stays live until a valid password is submitted. The switch
+       message has no payload, not even a partial password. */
+    strcpy(app.target,"157236140");
+    strcpy(app.comparison,"1234 5678");
+    app.state=WAIT;app.method=RD_REQUEST;app.can_switch=1;
+    click=1;mx=78;my=274;screen(432,900);
+    CHECK(app.focus==2);
+    typed("Пароль7");connect_now();
+    CHECK(!app.switch_pending&&app.state==WAIT&&!messages[RD_MSG_SWITCH_LOGIN]);
+    typed("8");
+    CHECK(!strcmp(app.pass,"Пароль78"));
+    click=1;mx=128;my=333;screen(432,900);
+    CHECK(app.switch_pending&&!app.focus&&app.personal&&messages[RD_MSG_SWITCH_LOGIN]==1&&!app.access);
+    connect_now();CHECK(messages[RD_MSG_SWITCH_LOGIN]==1);
+    CHECK(!rd_receive(&app,RD_MSG_TOTP_REQUEST,NULL,0)&&app.state==VERIFY&&!*app.pass&&!app.can_switch);
+    CHECK(rd_receive(&app,RD_MSG_ACCESS,(unsigned char[]){3},1)!=0&&!app.access);
+    stop("");
+    app.state=WAIT;app.method=RD_REQUEST;app.can_switch=1;select_field(2);
+    typed("abcd-efgh-2345-6789");connect_now();
+    CHECK(!app.personal&&app.switch_pending&&messages[RD_MSG_SWITCH_LOGIN]==2);
+    stop("");CHECK(!*app.pass&&!app.focus&&!app.switch_pending);
+    app.hosting=fake_display=1;app.state=APPROVE;app.method=RD_REQUEST;
+    CHECK(rd_receive(&app,RD_MSG_PASSWORD_LOGIN,NULL,0)!=0);
+    app.password_login=1;
+    check_password_login();CHECK(app.state==APPROVE&&!app.access);
+    app.method=RD_PERSONAL;confirm_password=1;
+    check_password_login();CHECK(app.state==APPROVE&&!app.access);
+    confirm_password=0;check_password_login();
+    CHECK(app.state==ACTIVE&&app.access==3&&messages[RD_MSG_ACCESS]==1);
+    stop("");
+    app.hosting=1;app.state=APPROVE;app.method=RD_TEMPORARY;app.password_login=1;
+    check_password_login();
+    CHECK(app.state==ACTIVE&&app.access==3&&messages[RD_MSG_ACCESS]==2);
+    stop("");fake_display=0;click=0;
+    book.history=0;app.state=WAIT;app.method=RD_REQUEST;app.can_switch=1;select_field(2);
+    typed("unfinished");
+    const unsigned char full=27;
+    CHECK(!rd_receive(&app,RD_MSG_ACCESS,&full,1)&&app.state==ACTIVE&&!app.focus&&!*app.pass);
+    CHECK(ph.sound&&messages[RD_MSG_SOUND_REQUEST]==1);
+    toggle_pc_audio();CHECK(!ph.sound&&(book.touch_prefs&MUTE_PC_AUDIO));
+    save_input();CHECK(book.touch_prefs&MUTE_PC_AUDIO);
+    stop("");app.state=WAIT;
+    CHECK(!rd_receive(&app,RD_MSG_ACCESS,&full,1)&&!ph.sound);
+    toggle_pc_audio();CHECK(ph.sound&&!(book.touch_prefs&MUTE_PC_AUDIO));
+    stop("");book.history=1;book.touch_prefs=0;memset(messages,0,sizeof(messages));
+    puts("Mobile ID, 8-character password, switch, TOTP, host approval and owner restrictions passed");
     video_stats=(Playback){.start=1000,.frames=48,.bytes=250000};
     measure(3000);CHECK(video_stats.fps==24&&video_stats.kbps==1000);
     measure(3999);CHECK(video_stats.fps==24);

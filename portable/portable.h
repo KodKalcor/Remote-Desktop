@@ -30,7 +30,8 @@ typedef struct App {
     Uint32 switch_seq;
     char target[10], pass[193], otp[7], id[10], status[192], comparison[10];
     int personal,method,registered,phone_protocol;
-    Uint32 started, last, last_frame, seq, ack, ping;
+    int can_switch,switch_pending,redial,password_login;
+    Uint32 issued, started, last, last_frame, seq, ack, ping;
 } App;
 int rd_open(App *app);
 int rd_poll(App *app);
@@ -43,6 +44,7 @@ int system_ready(int control);
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__) && !defined(RD_BROADCAST)
 int system_displays(rd_displays *s);
 int system_select(unsigned index);
+int system_has_control(void);
 #endif
 int rd_supports_displays(App *a);
 int system_capture(unsigned char **rgb,int *w,int *h);
@@ -53,7 +55,12 @@ void system_init(void);
 #ifdef __ANDROID__
 void system_bars(int dark);
 #endif
+#if defined(__IPHONEOS__) || defined(RD_BROADCAST)
+int rd_ios_load_key(const char *id,unsigned char key[16]);
+#endif
 #if defined(__IPHONEOS__) && !defined(RD_BROADCAST)
+int rd_ios_save_key(const char *id,unsigned char *key);
+void rd_ios_prepare_key(const char *id);
 SDL_Rect ios_safe_area(SDL_Window *window,int width,int height,int dark);
 int broadcast_start(App *app);
 int broadcast_tick(App *app);

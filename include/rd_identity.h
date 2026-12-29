@@ -1,10 +1,10 @@
 #ifndef RD_IDENTITY_H
 #define RD_IDENTITY_H
 #include "rd_session.h"
+#include "rd_password.h"
 
 #define RD_ID_LEN 9
 int rd_profile_path(wchar_t path[MAX_PATH],const wchar_t *file);
-#define RD_PASSWORD_LEN 16
 #define RD_DISCOVERY_PORT 21119
 #define RD_ID_TTL 300000
 

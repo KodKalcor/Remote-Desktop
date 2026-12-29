@@ -322,11 +322,22 @@ static void paint_share(void) {
     rd_label(&p,22,362+y,span,25,L"Разрешения",16,600,INK,0);
     rd_end(&p);
 }
+enum { PROFILE_VIEW, PROFILE_CONTROL, PROFILE_EXCHANGE, PROFILE_FULL, PROFILE_CUSTOM };
+
+static void select_profile(int profile) {
+    int full=profile==PROFILE_FULL;
+    CheckDlgButton(panel,1105,full||profile==PROFILE_CONTROL?BST_CHECKED:BST_UNCHECKED);
+    CheckDlgButton(panel,1106,full||profile==PROFILE_EXCHANGE?BST_CHECKED:BST_UNCHECKED);
+    CheckDlgButton(panel,1117,full?BST_CHECKED:BST_UNCHECKED);
+    CheckDlgButton(panel,1107,BST_UNCHECKED);
+    SendDlgItemMessageW(panel,1123,CB_SETCURSEL,profile,0);
+}
+
 static void style_share(void) {
     rd_style(GetDlgItem(panel,1121),RD_PLAIN,0xea18,PAPER);
     rd_style(GetDlgItem(panel,1125),RD_SECONDARY,0xe749,PAPER);
-    const wchar_t *profiles[]={L"Только просмотр",L"Управление",L"Просмотр и обмен файлами",L"Свои разрешения"};
-    for(int i=0;i<4;i++)SendDlgItemMessageW(panel,1123,CB_ADDSTRING,0,(LPARAM)profiles[i]);
+    const wchar_t *profiles[]={L"Только просмотр",L"Управление",L"Просмотр и обмен файлами",L"Полный доступ",L"Свои разрешения"};
+    for(unsigned i=0;i<ARRAYSIZE(profiles);i++)SendDlgItemMessageW(panel,1123,CB_ADDSTRING,0,(LPARAM)profiles[i]);
     SendDlgItemMessageW(panel,1123,CB_SETCURSEL,0,0);
     if(embedded) {
         SetDlgItemTextW(panel,1118,L"Пригласить");
@@ -383,7 +394,10 @@ static void controls(void) {
     if(session.peer&&!session.proof_pending){
         const unsigned permits[]={RD_ACCESS_CONTROL,RD_ACCESS_EXCHANGE,RD_ACCESS_AI,RD_ACCESS_SOUND};
         const int ids[]={1105,1106,1107,1117};
-        for(int i=0;i<4;i++)if(!(mask&permits[i]))CheckDlgButton(panel,ids[i],BST_UNCHECKED);
+        for(int i=0;i<4;i++)if(!(mask&permits[i])&&IsDlgButtonChecked(panel,ids[i])){
+            CheckDlgButton(panel,ids[i],BST_UNCHECKED);
+            SendDlgItemMessageW(panel,1123,CB_SETCURSEL,PROFILE_CUSTOM,0);
+        }
     }
     if(session.identified&&paired)
         SetDlgItemTextW(panel,1136,*session.viewer.name?session.viewer.name:L"Запомнить устройство");
@@ -393,7 +407,12 @@ static void controls(void) {
     enable(1105,!session.files_only&&(mask&RD_ACCESS_CONTROL));
     enable(1106,!session.files_only&&(mask&RD_ACCESS_EXCHANGE));
     enable(1117,!session.files_only&&(mask&RD_ACCESS_SOUND));
-    enable(1110,!session.proof_pending&&(session.otp_pending==0||session.otp_pending==2) && ((!accepting&&*device_id) || (session.peer && !paired)));
+    /* A password peer first declares screen vs file-only. Never start a
+       desktop from a click while the file-session request is in flight. */
+    int declared=!session.peer||rd_login_method(session.peer)==RD_REQUEST||
+                 !rd_login_supported(session.peer)||session.login||session.files_only;
+    enable(1110,!session.stopped&&declared&&!session.proof_pending&&(session.otp_pending==0||session.otp_pending==2) &&
+                ((!accepting&&*device_id) || (session.peer && !paired)));
     enable(1121,!session.peer && *device_id);
     enable(1125,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1111,accepting);
@@ -512,20 +531,21 @@ static void grant_access(void) {
 }
 
 static void password_access(void) {
-    if(!session.peer||session.peer->authenticated||session.files_only||session.stopped||session.otp_pending||
-        !session.login||!registration.policy.automatic||rd_login_method(session.peer)==RD_REQUEST)return;
-    int control=registration.policy.automatic==2;
-    CheckDlgButton(panel,1105,control?BST_CHECKED:BST_UNCHECKED);
-    CheckDlgButton(panel,1106,BST_UNCHECKED);
-    CheckDlgButton(panel,1107,BST_UNCHECKED);
-    CheckDlgButton(panel,1117,BST_UNCHECKED);
-    SendDlgItemMessageW(panel,1123,CB_SETCURSEL,control,0);
+    if(!session.peer||session.peer->authenticated||session.stopped||session.otp_pending||session.proof_pending)return;
+    int method=rd_login_method(session.peer);
+    if(method!=RD_TEMPORARY&&method!=RD_PERSONAL)return;
+    DWORD policy=registration.policy.automatic;
+    if(session.files_only) {
+        if(policy!=RD_POLICY_FULL)return;
+    } else if(!session.login||policy==RD_POLICY_CONFIRM)return;
     grant_access();
 }
 static void connected(rd_connection *c, void *ctx) {
     (void)ctx;
     session.peer = c;
     session.proof_pending=rd_device_peer(c);
+    select_profile(registration.policy.automatic==RD_POLICY_FULL?PROFILE_FULL:
+        registration.policy.automatic==RD_POLICY_CONTROL&&rd_login_method(c)!=RD_REQUEST?PROFILE_CONTROL:PROFILE_VIEW);
     if(!session.proof_pending&&rd_trust_lookup(&session.viewer)<0){
         record_event(RD_EVENT_DEVICE_BLOCK,0);
         stop_session(L"Устройство не входит в список разрешённых.");return;
@@ -556,7 +576,7 @@ static void connected(rd_connection *c, void *ctx) {
         return;
     }
     status(*session.comparison?L"Перед разрешением сравните код с собеседником.":session.otp_pending?L"Ожидание кода из приложения-аутентификатора.":
-           L"Разрешить показ с возможностью переключать мониторы?");
+           registration.policy.automatic?L"Пароль принят. Проверяем параметры сеанса…":L"Разрешить показ с возможностью переключать мониторы?");
     controls();
     if (!IsWindowVisible(root())||IsIconic(root())) ShowWindow(root(),SW_RESTORE);
     SetForegroundWindow(root());
@@ -648,8 +668,10 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         controls();return 0;
     }
     if(h->type==RD_MSG_DEVICE)return -1;
-    if(!c->authenticated&&h->type==RD_MSG_SWITCH_LOGIN&&!h->payload_size&&
-       !session.owner_confirmed&&rd_login_method(c)==RD_REQUEST&&rd_can_switch(c)){
+    if(h->type==RD_MSG_SWITCH_LOGIN&&!h->payload_size&&rd_login_method(c)==RD_REQUEST&&rd_can_switch(c)){
+        /* If a local decision crossed the switch in transit, keep that decision. */
+        if(c->authenticated||session.owner_confirmed)return 0;
+        if(rd_switch_ack_peer(c)&&rd_connection_send(c,RD_MSG_SWITCH_LOGIN,NULL,0))return -1;
         session.redial=1;stop_session(L"Ожидается вход по паролю.");return 0;
     }
     if(h->type==RD_MSG_PASSWORD_LOGIN) {
@@ -657,13 +679,16 @@ static int message(rd_connection *c,const rd_message_header *h,const void *data,
         if(h->payload_size||session.files_only||session.login||!rd_login_supported(c)||
             (method!=RD_TEMPORARY&&method!=RD_PERSONAL))return -1;
         session.login=1;
-        password_access();return 0;
+        password_access();
+        if(!c->authenticated)controls();
+        return 0;
     }
     if (!c->authenticated && !session.files_only && !session.login && h->type==RD_MSG_FILE_SESSION && !h->payload_size) {
         if(session.owner_confirmed||rd_login_method(c)==RD_REQUEST||!(session.viewer.mask&RD_ACCESS_EXCHANGE))return -1;
         session.files_only=1;
-        for(int id=1105;id<=1107;id++) CheckDlgButton(panel,id,BST_UNCHECKED);
-        CheckDlgButton(panel,1117,BST_UNCHECKED);
+        select_profile(PROFILE_VIEW);
+        password_access();
+        if(c->authenticated)return 0;
         controls();
         wchar_t request[190];
         wcscpy(request,L"Разрешить обмен файлами и сообщениями без показа экрана?");
@@ -1120,11 +1145,7 @@ static void destroy_server(void) {
     if(lock&&!local_only&&!rd_background_blocked()&&!LockWorkStation())
         status(L"Не удалось заблокировать Windows после сеанса.");
     SetDlgItemTextW(panel,1104,L"");
-    if(used) {
-        for(int i=1105;i<=1107;i++)CheckDlgButton(panel,i,BST_UNCHECKED);
-        SendDlgItemMessageW(panel,1123,CB_SETCURSEL,0,0);
-        CheckDlgButton(panel,1117,BST_UNCHECKED);
-    }
+    if(used)select_profile(PROFILE_VIEW);
     controls();
 }
 
@@ -1201,8 +1222,10 @@ static void registration_tick(void) {
         session.quality=80;
         session.fps=20;
         SetDlgItemTextA(panel,1104,registration.password);
-        status(registration.policy.automatic==2?L"Вход по паролю разрешает просмотр и управление.":registration.policy.automatic==1?L"Вход по паролю разрешает просмотр экрана.":*registration.net.relay?L"Сервер ID подключён. Запросы требуют вашего разрешения.":
-               L"Включён режим «Только локальная сеть».");
+        status(registration.policy.automatic==RD_POLICY_FULL?L"С паролем — полный доступ. Без пароля требуется ваше разрешение.":
+               registration.policy.automatic==RD_POLICY_CONTROL?L"Вход по паролю разрешает просмотр и управление.":
+               registration.policy.automatic==RD_POLICY_VIEW?L"Вход по паролю разрешает просмотр экрана.":
+               L"Каждый запрос требует вашего разрешения.");
         controls();
     }
     if(rd_background_blocked()) {
@@ -1412,11 +1435,8 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         if(id==1123 && HIWORD(w)==CBN_SELCHANGE) {
             int profile=(int)SendDlgItemMessageW(panel,1123,CB_GETCURSEL,0,0);
-            if(profile>=0&&profile<3) {
-                CheckDlgButton(panel,1105,profile==1?BST_CHECKED:BST_UNCHECKED);
-                CheckDlgButton(panel,1106,profile==2?BST_CHECKED:BST_UNCHECKED);
-                CheckDlgButton(panel,1107,BST_UNCHECKED);
-                CheckDlgButton(panel,1117,BST_UNCHECKED);
+            if(profile>=PROFILE_VIEW&&profile<=PROFILE_FULL) {
+                select_profile(profile);
                 if(session.peer && session.peer->authenticated)grant_access();
                 controls();
             }
@@ -1504,7 +1524,7 @@ static INT_PTR CALLBACK host_proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             return TRUE;
         }
         if ((id>=1105 && id<=1107) || id==1117) {
-            SendDlgItemMessageW(panel,1123,CB_SETCURSEL,3,0);
+            SendDlgItemMessageW(panel,1123,CB_SETCURSEL,PROFILE_CUSTOM,0);
             if (!IsDlgButtonChecked(hwnd,1105)) CheckDlgButton(hwnd,1107,BST_UNCHECKED);
             if (session.peer && session.peer->authenticated) grant_access();
             if (id==1107 && IsDlgButtonChecked(hwnd,1107)&&!session.scope.window)

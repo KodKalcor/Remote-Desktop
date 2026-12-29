@@ -7,7 +7,8 @@ static void navigate(int p) {
         if(!*current_dav.user)remember_dav=0;
     }
     select_field(0);pane=p;guide=ask=0;app.personal=0;
-    memset(app.pass,0,sizeof(app.pass));memset(newpass,0,sizeof(newpass));memset(repeat,0,sizeof(repeat));
+    mbedtls_platform_zeroize(app.pass,sizeof(app.pass));
+    mbedtls_platform_zeroize(newpass,sizeof(newpass));mbedtls_platform_zeroize(repeat,sizeof(repeat));
     app.status[0]=0;
 }
 static void receive_connection(void) {
@@ -52,13 +53,27 @@ static void profile(int index,int y) {
     for(int i=0;i<3;i++)
         if(button(18+i*123,y,117,names[i],*setting==i?BLUE:TINT)){*setting=i;library(1);}
 }
-static int toggle(int y,const char *s,int *value) {
+static int option_switch(int y,const char *s,int *value) {
     SDL_Rect r={18,y,364,46};
     rounded(r,9,PAPER);
     label((SDL_Rect){31,y,278,46},s,INK,19,1);
     rounded((SDL_Rect){319,y+10,47,26},13,*value?BLUE:LINE);
     rounded((SDL_Rect){*value?343:322,y+13,20,20},10,0xffffff);
-    if(hit(r)){*value=!*value;library(1);return 1;}return 0;
+    if(hit(r)){*value=!*value;return 1;}return 0;
+}
+static int toggle(int y,const char *s,int *value) {
+    if(!option_switch(y,s,value))return 0;
+    library(1);return 1;
+}
+static void password_fields(int y) {
+    edit(2,y,"Одноразовый или постоянный пароль");
+    if(button(20,y+52,232,"Войти по паролю",BLUE)){
+        if(*app.pass)connect_now();else select_field(2);
+    }
+    if(button(261,y+52,119,"Вставить",TINT))paste_value(2);
+    /* A 16-character personal password can also look like a one-time code. */
+    if(app.personal||!rd_normalize_temporary(app.pass,NULL))
+        option_switch(y+104,"Считать пароль постоянным",&app.personal);
 }
 static void contacts(int h) {
     const char *titles[]={"Все","Избранные","Недавние"};
@@ -192,7 +207,7 @@ static void home(int h) {
         header(1,"Как подключиться");
         const char *titles[]={"Ваш адрес","Удалённое устройство","Проверка запроса"};
         const char *tips[]={"Нажмите «Принять сеанс» на своём устройстве.","Введите ID другого устройства на главном экране.","Сверьте код с собеседником перед показом."};
-        const char *more[]={"Передайте собеседнику свой ID.","Запросите доступ или введите пароль.","Остановить показ можно в любой момент."};
+        const char *more[]={"Передайте собеседнику свой ID.","Нажмите «Подключиться» и дождитесь ответа.","С паролем можно войти, пока ждёте ответа."};
         rounded((SDL_Rect){18,103,364,244},16,PAPER);
         SDL_RenderCopy(app.render,logo,NULL,&(SDL_Rect){170,123,60,60});
         label((SDL_Rect){25,193,350,48},titles[guide],INK,27,0);
@@ -204,13 +219,10 @@ static void home(int h) {
         format_id(id,app.target);header(1,"Подключение");
         label((SDL_Rect){15,83,370,52},id,INK,32,0);
         if(button(18,149,364,"Запросить доступ у владельца",BLUE)){
-            app.pass[0]=0;connect_now();
+            mbedtls_platform_zeroize(app.pass,sizeof(app.pass));connect_now();
         }
         label((SDL_Rect){18,211,364,32},"Или войдите по паролю",MUTED,19,0);
-        if(toggle(252,"Постоянный пароль",&app.personal))memset(app.pass,0,sizeof(app.pass));
-        edit(2,314,app.personal?"Введите постоянный пароль":"Одноразовый пароль");
-        if(button(18,376,230,"Войти по паролю",BLUE)&&*app.pass)connect_now();
-        if(button(256,376,126,"Вставить",TINT))paste_value(2);
+        password_fields(253);
     } else if(pane==5) {
         Contact *c=book.people+chosen;
         format_id(id,c->id);header(1,id);
@@ -234,20 +246,25 @@ static void home(int h) {
     } else if(pane==6) {
         header(1,"Пароль и доступ");
         label((SDL_Rect){20,83,360,36},"Постоянный пароль",INK,24,1);
-        label((SDL_Rect){20,124,360,32},"От 12 символов. Одноразовый тоже работает.",MUTED,18,1);
-        edit(5,173,"Новый пароль");edit(6,231,"Повторите пароль");
-        if(button(20,297,360,"Установить пароль",BLUE)) {
+        label((SDL_Rect){20,119,360,32},"От 8 символов без учёта пробелов",MUTED,18,1);
+        edit(5,157,"Новый пароль");edit(6,209,"Повторите пароль");
+        if(button(20,266,360,"Установить пароль",BLUE)) {
             if(!rd_personal_valid(newpass)||strcmp(newpass,repeat))strcpy(app.status,"Проверьте длину и совпадение паролей");
             else if(change_password(newpass))strcpy(app.status,"Не удалось сохранить пароль");
             else {navigate(0);strcpy(app.status,"Постоянный пароль установлен");}
         }
-        if(button(20,354,360,"Удалить постоянный пароль",TINT)){
+        if(button(20,318,360,"Удалить постоянный пароль",TINT)){
             int rc=change_password(NULL);navigate(0);strcpy(app.status,rc?"Пароль не удалён":"Постоянный пароль удалён");
         }
-        label((SDL_Rect){17,413,366,32},"Показ начинается с вашего согласия.",MUTED,18,0);
-#ifdef __IPHONEOS__
-        label((SDL_Rect){14,451,372,31},"Для ReplayKit используйте одноразовый пароль.",MUTED,16,0);
-#endif
+        if(option_switch(378,"Всегда спрашивать разрешение",&confirm_password)){
+            if(save_private("login.mode",confirm_password?"1":"0",1)){
+                confirm_password=!confirm_password;
+                strcpy(app.status,"Не удалось сохранить настройку");
+            }else strcpy(app.status,"Настройка сохранена");
+        }
+        label((SDL_Rect){17,431,366,30},confirm_password?"Для любого входа нужно ваше согласие.":
+            "С любым из паролей вход автоматический.",MUTED,18,0);
+        label((SDL_Rect){17,461,366,30},"Одноразовый пароль тоже работает.",MUTED,18,0);
 #ifndef RD_PHONE_TEST
     } else if(pane==8){
         header(1,"Обновления");

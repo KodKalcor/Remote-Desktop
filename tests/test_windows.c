@@ -4,6 +4,7 @@
 #include "../src/rd_window.h"
 #include "rd_session.h"
 #include "rd_identity.h"
+#include "rd_access.h"
 #include "rd_otp.h"
 #include <time.h>
 #include <bcrypt.h>
@@ -14,6 +15,9 @@ static int previous_host,previous_viewer;
 static PROCESS_INFORMATION server,client,relay,partner;
 static int live;
 static HWND panel,window;
+#ifdef RD_TEST_PHONE_PEER
+int phone_windows_login(HWND owner,unsigned port,const char *id,const char *password,int personal);
+#endif
 
 static int tab_error(int line){fprintf(stderr,"tab failed at %d, error %lu\n",line,GetLastError());return 0;}
 static int tabs_switch(void){
@@ -620,7 +624,29 @@ int main(int argc,char **argv) {
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1110)));
             puts("LAN ID resolution and expired password rejection passed");
         }
+#ifdef RD_TEST_PHONE_PEER
+        if(run==2&&!live) {
+            PostMessageW(panel,WM_COMMAND,1130,0);
+            HWND prefs=prompt_for(server.dwProcessId,panel);
+            CHECK(prefs&&GetDlgItem(prefs,1814));
+            for(int i=1811;i<=1812;i++)CHECK(SendDlgItemMessageW(prefs,i,WM_SETTEXT,0,(LPARAM)L"Сеанс-42"));
+            SendMessageW(prefs,WM_COMMAND,IDOK,0);
+            for(int i=0;i<100&&IsWindow(prefs);i++)Sleep(20);
+            CHECK(!IsWindow(prefs));
+            for(int method=0;method<3;method++){
+                strcpy(previous,code);CHECK(issued(code,previous));
+                CHECK(phone_windows_login(panel,port+1,id,method==0?NULL:method==1?code:"Сеанс-42",method==2));
+                CHECK(wait_flag(panel,1114,0));
+            }
+            puts("Phone to Windows across two relays passed for ID approval, one-time and permanent password");
+            strcpy(previous,code);CHECK(issued(code,previous));
+        }
+#endif
         CHECK(run==3&&!live?use_package(client_path,port,previous_viewer):use_profile(client_path,run==2?port+1:0));
+        /* Verify permission without starting real system audio on the private desktop. */
+        wchar_t settings_path[MAX_PATH];
+        swprintf(settings_path,MAX_PATH,L"%ls\\RemoteDesktop\\settings.ini",client_path);
+        CHECK(WritePrivateProfileStringW(L"desktop",L"audio",L"0",settings_path));
         if(live)swprintf(cmd,128,L".\\rd-client.exe --outgoing");
         else if(run==3)swprintf(cmd,ARRAYSIZE(cmd),L"\"%ls\\rd-client.exe\" --outgoing --loopback",client_path);
         else swprintf(cmd,128,L".\\rd-client.exe --outgoing --loopback");
@@ -638,9 +664,25 @@ int main(int argc,char **argv) {
             CHECK(!wcscmp(label,selected));
         } else CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
         if(run==1)SendDlgItemMessageW(window,3004,BM_CLICK,0,0);
-        int by_id=!live&&(run==0||run==1);
+        int by_id=!live&&run<3;
         PostMessageW(window,WM_COMMAND,by_id?RD_UI_BTN_CONNECT:run==3?3007:3016,0);
-        if(!by_id) {
+        HWND pending=NULL;
+        if(by_id) {
+            CHECK(wait_flag(panel,1110,1)&&frame(0)&&!IsWindowEnabled(GetDlgItem(panel,1114)));
+            CHECK(IsDlgButtonChecked(panel,1105)&&IsDlgButtonChecked(panel,1106)&&IsDlgButtonChecked(panel,1117));
+            CHECK(!IsDlgButtonChecked(panel,1107));
+            CHECK(wait_flag(window,RD_UI_BTN_LOGIN,1));
+            PostMessageW(window,WM_COMMAND,RD_UI_BTN_LOGIN,0);
+            pending=prompt_for(client.dwProcessId,NULL);
+            CHECK(pending&&GetDlgItem(pending,3003)&&IsWindowEnabled(GetDlgItem(panel,1110))&&frame(0));
+            if(run==2) {
+                CHECK(SendDlgItemMessageA(pending,3003,WM_SETTEXT,0,(LPARAM)"partial"));
+                SendMessageW(pending,WM_COMMAND,IDCANCEL,0);
+                CHECK(IsWindowEnabled(GetDlgItem(panel,1110))&&frame(0));
+                PostMessageW(window,WM_COMMAND,RD_UI_BTN_LOGIN,0);
+            } else CHECK(SendDlgItemMessageA(pending,3003,WM_SETTEXT,0,(LPARAM)"partial"));
+        }
+        if(!by_id||run==2) {
         HWND password=prompt_for(client.dwProcessId,NULL);
         CHECK(password && GetDlgItem(password,3003));
         CHECK(!SendDlgItemMessageW(password,3003,WM_GETTEXTLENGTH,0,0));
@@ -658,20 +700,23 @@ int main(int argc,char **argv) {
             CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30,totp));
             CHECK(SendDlgItemMessageA(confirm,1704,WM_SETTEXT,0,(LPARAM)totp));
             PostMessageW(confirm,WM_COMMAND,IDOK,0);
-            puts("Second factor required before owner consent and file access");
+            puts("Second factor required before file access");
         }
         }
-        CHECK(wait_flag(panel,1110,1));
-        CHECK(!IsWindowEnabled(GetDlgItem(panel,1114)) && frame(0));
+        if(run==3&&previous_host) {
+            CHECK(wait_flag(panel,1110,1)&&frame(0));
+            PostMessageW(panel,WM_COMMAND,1110,0);
+        }
         if (!run) {
             PostMessageW(panel,WM_COMMAND,1111,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
-            puts("First request refused, no frame");
+            for(int i=0;i<100&&IsWindow(pending);i++)Sleep(20);
+            CHECK(!IsWindow(pending));
+            puts("Owner refusal while entering a password closed the prompt without a frame");
         } else if (run==3) {
+            CHECK(wait_flag(panel,1113,1));
             CHECK(wait_flag(panel,1105,0));
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1107)));
-            PostMessageW(panel,WM_COMMAND,1110,0);
-            CHECK(wait_flag(panel,1113,1));
             CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
             CHECK(frame(0)&&IsWindowVisible(GetDlgItem(window,RD_UI_BTN_OFFER)));
             if(!live&&!previous_host&&!previous_viewer){
@@ -695,9 +740,18 @@ int main(int argc,char **argv) {
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
             puts("Stable ID, two packaged apps, file-only session and chat via relay passed without video");
         } else {
-            PostMessageW(panel,WM_COMMAND,1110,0);
+            if(by_id&&run==1)PostMessageW(panel,WM_COMMAND,1110,0);
             CHECK(wait_flag(panel,1114,1));
             CHECK(frame(1));
+            if(by_id&&run==1) {
+                CHECK(IsWindow(pending)&&!IsWindowVisible(GetDlgItem(pending,3003)));
+                CHECK(!SendDlgItemMessageW(pending,3003,WM_GETTEXTLENGTH,0,0));
+                SendMessageW(pending,WM_COMMAND,IDOK,0);
+                puts("Owner approval cleared the open password prompt without another login");
+            }
+            CHECK(IsDlgButtonChecked(panel,1105)&&IsDlgButtonChecked(panel,1106)&&IsDlgButtonChecked(panel,1117));
+            CHECK(!IsDlgButtonChecked(panel,1107)&&wait_flag(window,RD_UI_BTN_FILE_XFER,1));
+            if(run==2)puts("Cancelled password entry kept the live request. Password switched over two relays without an owner click");
             CHECK(SendMessageW(window,RD_UI_FRAME_WIDTH,0,0)==800);
             if(!live&&run==2){
                 CHECK(!rd_preview_stamp(id));
@@ -718,7 +772,8 @@ int main(int argc,char **argv) {
                     CHECK(ms>0 && frame(1));
                 }
             }
-            CHECK(!IsWindowEnabled(GetDlgItem(panel,1112)));
+            SendDlgItemMessageW(panel,1106,BM_CLICK,0,0);
+            CHECK(wait_flag(panel,1112,0));
             SendDlgItemMessageW(panel,1106,BM_CLICK,0,0);
             CHECK(wait_flag(panel,1112,1));
             if (run==1) {
@@ -752,7 +807,6 @@ int main(int argc,char **argv) {
                 CHECK(mcp("session_status","No active",0));
                 CHECK(agent_request(MODERN_MCP,"session_status","No active",0));
                 CHECK(agent_request(JSON_CLI,"session_status","No active",0));
-                SendDlgItemMessageW(panel,1105,BM_CLICK,0,0);
                 SendDlgItemMessageW(panel,1107,BM_CLICK,0,0);
                 Sleep(200);
                 PostMessageW(window,WM_COMMAND,RD_UI_BTN_AI,0);
@@ -816,22 +870,34 @@ int main(int argc,char **argv) {
             }
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
-            puts("View-only frame displayed, exchange toggled, session closed");
+            puts("Full human permissions, exchange toggled, session closed");
             if(run==1&&!live) {
                 CHECK(issued(code,previous));
                 PostMessageW(panel,WM_COMMAND,1130,0);
                 HWND prefs=prompt_for(server.dwProcessId,panel);
                 CHECK(prefs&&GetDlgItem(prefs,1814));
-                const wchar_t sample[]=L"Сеанс-тест 456!";
+                CHECK(SendDlgItemMessageW(prefs,1814,CB_GETCURSEL,0,0)==RD_POLICY_FULL);
+                const wchar_t sample[]=L"Сеанс-42";
+                for(int i=1811;i<=1812;i++)CHECK(SendDlgItemMessageW(prefs,i,WM_SETTEXT,0,(LPARAM)L"Сеанс-4"));
+                SendMessageW(prefs,WM_COMMAND,IDOK,0);
+                CHECK(IsWindow(prefs));
                 for(int i=1811;i<=1812;i++)CHECK(SendDlgItemMessageW(prefs,i,WM_SETTEXT,0,(LPARAM)sample));
-                SendDlgItemMessageW(prefs,1814,CB_SETCURSEL,2,0);
                 PostMessageW(prefs,WM_COMMAND,IDOK,0);
                 for(int n=0;n<200&&IsWindow(prefs);n++)Sleep(25);
                 CHECK(!IsWindow(prefs));
-                for(int mode=0;mode<2;mode++) {
+                for(int mode=0;mode<4;mode++) {
                     strcpy(previous,code);CHECK(issued(code,previous));
+                    if(mode>=2) {
+                        PostMessageW(panel,WM_COMMAND,1130,0);
+                        prefs=prompt_for(server.dwProcessId,panel);
+                        CHECK(prefs&&!SendDlgItemMessageW(prefs,1811,WM_GETTEXTLENGTH,0,0));
+                        CHECK(!SendDlgItemMessageW(prefs,1812,WM_GETTEXTLENGTH,0,0));
+                        SendDlgItemMessageW(prefs,1814,CB_SETCURSEL,mode==2?RD_POLICY_CONTROL:RD_POLICY_CONFIRM,0);
+                        SendMessageW(prefs,WM_COMMAND,IDOK,0);
+                        strcpy(previous,code);CHECK(issued(code,previous));
+                    }
                     CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
-                    if(mode) {
+                    if(mode==1) {
                         PostMessageW(window,WM_COMMAND,RD_UI_BTN_CONNECT,0);
                         CHECK(wait_flag(panel,1110,1)&&frame(0));
                         for(int i=0;i<100&&!IsWindowVisible(GetDlgItem(window,RD_UI_BTN_LOGIN));i++)Sleep(20);
@@ -840,24 +906,27 @@ int main(int argc,char **argv) {
                     } else PostMessageW(window,WM_COMMAND,3016,0);
                     HWND login=prompt_for(client.dwProcessId,NULL);
                     CHECK(login&&GetDlgItem(login,3008));
-                    if(!mode){
-                        SendDlgItemMessageW(login,3008,BM_CLICK,0,0);
+                    if(mode!=1){
                         CHECK(SendDlgItemMessageW(login,3003,WM_SETTEXT,0,(LPARAM)sample));
                     } else {
-                        Sleep(400);
                         CHECK(SendDlgItemMessageA(login,3003,WM_SETTEXT,0,(LPARAM)code));
                     }
                     PostMessageW(login,WM_COMMAND,IDOK,0);
+                    if(mode==3) {
+                        CHECK(wait_flag(panel,1110,1)&&frame(0)&&!IsWindowEnabled(GetDlgItem(panel,1114)));
+                        PostMessageW(panel,WM_COMMAND,1110,0);
+                    }
                     CHECK(frame(1));
-                    CHECK(SendDlgItemMessageW(panel,1105,BM_GETCHECK,0,0)==BST_CHECKED);
-                    CHECK(!IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_AI))&&!IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_FILE_XFER)));
+                    CHECK(!!IsDlgButtonChecked(panel,1105)==(mode!=3));
+                    CHECK(!IsWindowEnabled(GetDlgItem(window,RD_UI_BTN_AI)));
+                    CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,mode<2));
                     PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
                     CHECK(wait_flag(panel,1114,0)&&frame(0));
                 }
                 wchar_t policy[MAX_PATH];
                 swprintf(policy,MAX_PATH,L"%ls\\RemoteDesktop\\access.dat",host_path);
                 CHECK(DeleteFileW(policy));
-                puts("Owner request, personal password and rotated temporary login passed");
+                puts("Eight-character persistent password, one-time code and saved control/manual restrictions passed");
             }
         }
         close_child(&client,window);

@@ -16,6 +16,7 @@ static char alias[128],group[64],filter_group[64],newpass[193],repeat[193];
 static rd_catalog catalog;
 static rd_visit here;
 static int catalog_blocked;
+static int confirm_password;
 static int profile_path(char out[2048],const char *name) {
     char *dir=SDL_GetPrefPath("KodKalcor","RemoteDesktop");
     if(!dir)return -1;
@@ -45,6 +46,17 @@ static int save_private(const char *file,const void *data,size_t size){
     int bad=write(fd,data,size)!=(ssize_t)size;
     if(close(fd)||bad||rename(temp,path)){unlink(temp);return -1;}
     return 0;
+}
+/* This is a local owner preference. It must not be synced in the book. */
+static void load_login_policy(void){
+    char path[2048];
+    confirm_password=1;
+    if(profile_path(path,"login.mode"))return;
+    FILE *f=fopen(path,"rb");
+    if(!f){confirm_password=errno!=ENOENT;return;}
+    int value=fgetc(f);
+    if(value=='0'&&fgetc(f)==EOF&&!ferror(f))confirm_password=0;
+    fclose(f);
 }
 static int store_catalog(const rd_catalog *c){
     size_t n=0;
@@ -171,11 +183,18 @@ static void format_id(char *out,const char *id) {
     snprintf(out,16,"%.3s %.3s %.3s",id,id+3,id+6);
 }
 static int change_password(const char *pass) {
+#ifdef __IPHONEOS__
+    if(!pass)return rd_ios_save_key(app.id,NULL);
+#else
     char path[2048],tmp[2048];
     if(profile_path(path,"access.v1")||profile_path(tmp,"access.tmp"))return -1;
     if(!pass)return unlink(path);
+#endif
     unsigned char key[16]={0};
     int bad=rd_personal_key(app.id,pass,key);
+#ifdef __IPHONEOS__
+    if(!bad)bad=rd_ios_save_key(app.id,key);
+#else
     if(!bad) {
         unlink(tmp);
         int fd=open(tmp,O_CREAT|O_EXCL|O_WRONLY,0600);
@@ -185,5 +204,6 @@ static int change_password(const char *pass) {
             if(close(fd)||bad||rename(tmp,path)){unlink(tmp);bad=1;}
         }
     }
+#endif
     mbedtls_platform_zeroize(key,sizeof(key));return bad;
 }

@@ -11,7 +11,6 @@
 /* Process the connection on a serial queue. Only the extension owns the socket.
    The containing app must approve this particular encrypted connection. */
 int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
-    if(type==RD_MSG_PASSWORD_LOGIN&&!n)return 0;
     if(type==RD_MSG_DISCONNECT||a->state!=ACTIVE)return -1;
     if(type==RD_MSG_PING && n==8)return rd_send(a,RD_MSG_PONG,p,n);
     if(type==RD_MSG_ACK&&n==4){
@@ -29,7 +28,7 @@ static void append_jpeg(void *ctx,void *buf,int n) {
 @end
 @implementation ScreenBroadcast {
     App peer;
-    NSString *nonce;
+    NSString *nonce,*request;
     dispatch_queue_t network;
     dispatch_source_t tick;
     dispatch_semaphore_t slot;
@@ -42,7 +41,7 @@ static void append_jpeg(void *ctx,void *buf,int n) {
     closed=YES;atomic_store(&enabled,false);
     if(tick){dispatch_source_cancel(tick);tick=nil;}
     if(nonce && [getValue(@"session") isEqualToString:nonce]){
-        erase(@"session");erase(@"credentials");erase(@"grant");erase(@"comparison");erase(@"incoming");erase(@"ready");
+        erase(@"session");erase(@"credentials");erase(@"grant");erase(@"comparison");erase(@"incoming");erase(@"ready");erase(@"passwordLogin");
     }
     rd_end(&peer);
     memset(&peer,0,sizeof(peer));
@@ -53,14 +52,20 @@ static void append_jpeg(void *ctx,void *buf,int n) {
 - (void)pollConnection {
     if(closed)return;
     if(![getValue(@"session") isEqualToString:nonce]||rd_poll(&peer)){[self shutdown:YES];return;}
+    if(peer.state==DIAL&&announced) {
+        erase(@"incoming");erase(@"grant");erase(@"comparison");erase(@"passwordLogin");
+        request=nil;announced=NO;
+    }
     if(peer.state==DIAL && !registered && peer.registered)registered=put(@"ready",nonce);
     if(peer.state==APPROVE) {
-        if(!announced) {
-            memset(peer.pass,0,sizeof(peer.pass));
-            announced=put(@"comparison",[NSString stringWithUTF8String:peer.comparison]) && put(@"incoming",nonce);
+        if(!announced&&(*peer.comparison||peer.password_login)) {
+            request=[NSString stringWithFormat:@"%@/%@",nonce,[NSUUID UUID].UUIDString];
+            announced=put(@"comparison",[NSString stringWithUTF8String:peer.comparison]) &&
+                (!peer.password_login||put(@"passwordLogin",request)) && put(@"incoming",request);
         }
-        if(announced && [getValue(@"grant") isEqualToString:nonce]) {
+        if(announced && [getValue(@"grant") isEqualToString:request]) {
             erase(@"grant");
+            memset(peer.pass,0,sizeof(peer.pass));
             peer.state=ACTIVE;peer.access=1;peer.last=SDL_GetTicks();
             unsigned char mode=1;
             if(rd_send(&peer,RD_MSG_ACCESS,&mode,1)){[self shutdown:YES];return;}

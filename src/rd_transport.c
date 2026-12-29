@@ -118,10 +118,10 @@ void rd_transport_cleanup(void) {
 /* Password modes authenticate both peers. Request mode uses ephemeral TLS
  * with a channel code and always requires explicit approval in the host UI. */
 static int tls_pair(rd_tls_ctx *tls, const rd_transport_config *cfg) {
-    static const char *current[]={RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN9,RD_WIN8,RD_WIN7,RD_WIN6,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
-    static const char *legacy[]={RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN7,RD_WIN6,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
+    static const char *current[]={RD_MOBILE11,RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN11,RD_WIN9,RD_WIN8,RD_WIN7,RD_WIN6,RD_PORT11,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
+    static const char *legacy[]={RD_MOBILE11,RD_MOBILE6,RD_PHONE_PROTOCOL,RD_WIN7,RD_WIN6,RD_PORT11,RD_PORT6,"rd3-switch",RD_LOGIN_PROTOCOL,RD_DISPLAY_PROTOCOL,NULL};
     const char **protocols=cfg->device_protocol?current:legacy;
-    if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols+(tls->is_server?0:2)))return -1;
+    if(mbedtls_ssl_conf_alpn_protocols(&tls->conf,protocols+(tls->is_server?0:3)))return -1;
 
     static const int suites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0 };
     mbedtls_ssl_conf_min_tls_version(&tls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -147,11 +147,11 @@ int rd_login_method(const rd_connection *c) {
 }
 int rd_agent_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&!strcmp(p,RD_WIN9);
+    return p&&(!strcmp(p,RD_WIN11)||!strcmp(p,RD_WIN9));
 }
 int rd_device_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_WIN9)||!strcmp(p,RD_WIN8));
+    return rd_agent_peer(c)||(p&&!strcmp(p,RD_WIN8));
 }
 int rd_device_channel(rd_connection *c,unsigned char out[32]){
     static const char label[]="EXPORTER-RemoteDesktop-viewer-device-v1";
@@ -160,23 +160,27 @@ int rd_device_channel(rd_connection *c,unsigned char out[32]){
 }
 int rd_resume_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_WIN9)||!strcmp(p,RD_WIN8)||!strcmp(p,RD_WIN7));
+    return rd_device_peer(c)||(p&&!strcmp(p,RD_WIN7));
 }
 int rd_windows_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_WIN9)||!strcmp(p,RD_WIN8)||!strcmp(p,RD_WIN7)||!strcmp(p,RD_WIN6));
+    return rd_resume_peer(c)||(p&&!strcmp(p,RD_WIN6));
 }
 int rd_fast_peer(const rd_connection *c){
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_WIN9)||!strcmp(p,RD_WIN8)||!strcmp(p,RD_WIN7)||!strcmp(p,RD_WIN6)||!strcmp(p,RD_PORT6)||!strcmp(p,RD_MOBILE6));
+    return rd_windows_peer(c)||(p&&(!strcmp(p,RD_PORT11)||!strcmp(p,RD_MOBILE11)||!strcmp(p,RD_PORT6)||!strcmp(p,RD_MOBILE6)));
+}
+int rd_switch_ack_peer(const rd_connection *c) {
+    const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
+    return p&&(!strcmp(p,RD_WIN11)||!strcmp(p,RD_MOBILE11)||!strcmp(p,RD_PORT11));
 }
 int rd_can_switch(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return rd_windows_peer(c)||(p&&!strcmp(p,"rd3-switch"));
+    return rd_switch_ack_peer(c)||rd_windows_peer(c)||(p&&!strcmp(p,"rd3-switch"));
 }
 int rd_phone_peer(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
-    return p&&(!strcmp(p,RD_PHONE_PROTOCOL)||!strcmp(p,RD_MOBILE6));
+    return p&&(!strcmp(p,RD_PHONE_PROTOCOL)||!strcmp(p,RD_MOBILE6)||!strcmp(p,RD_MOBILE11));
 }
 int rd_login_supported(const rd_connection *c) {
     const char *p=c&&c->tls?mbedtls_ssl_get_alpn_protocol(&c->tls->ssl):NULL;
@@ -1093,6 +1097,16 @@ rd_connection *rd_client_connect(const char *host, uint16_t port, const rd_trans
     rd_socket_t sock;
     if (config->relay_room) {
         sock=relay_connect(config,'C');
+        /* Registration can finish slightly after the switch acknowledgement.
+           Never repeat a TLS handshake, even if the password is rejected. */
+        for(int i=1;config->retry_lookup&&sock==RD_SOCKET_INVALID&&i<=2;i++){
+#ifdef _WIN32
+            Sleep(300*i);
+#else
+            usleep(300000*i);
+#endif
+            sock=relay_connect(config,'C');
+        }
         if (sock==RD_SOCKET_INVALID) return NULL;
     } else if (socket_connect(host, port, &sock) < 0) {
         return NULL;

@@ -64,7 +64,7 @@ static void prefs(rd_ui *u,int save) {
 void rd_ui_config_default(rd_ui_config *c) {
     if(!c) return;
     *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=0,.show_cursor=1,
-        .show_connection_bar=1,.quality=80,.fps_limit=30,.enable_clipboard=1,.dpi_aware=1};
+        .show_connection_bar=1,.quality=80,.fps_limit=30,.enable_audio=1,.enable_clipboard=1,.enable_file_transfer=1,.dpi_aware=1};
     strcpy(c->theme,"light");
 }
 
@@ -334,6 +334,7 @@ void rd_ui_set_access(rd_ui *u,unsigned mode) {
 }
 void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(!u)return;
+    if(state!=RD_UI_STATE_AUTHENTICATING)rd_ui_close_password(u,state==RD_UI_STATE_CONNECTED);
     u->state=state;
     rd_tabs_changed(u);
     rd_share_suspend(!idle(u));
@@ -649,9 +650,6 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         if((m==RD_SOCKET_EVENT||a==1) && !u->busy && u->callbacks.on_tick) {
             u->busy=1;u->callbacks.on_tick(u->callbacks.user_data);u->busy=0;
         }
-        return 0;
-    case RD_UI_ENTER_PASSWORD:
-        if(idle(u)&&!u->sharing)rd_home_command(u,H_PASSWORD,0);
         return 0;
     case RD_SHARING:
         if(u->sharing!=(int)a) {
@@ -995,7 +993,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
         return TRUE;
     }
     if(msg==WM_COMMAND&&LOWORD(w)==2039) {
-        MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Для входа с паролем выберите «По паролю». Владелец задаёт права в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
+        MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Пока ждёте ответа, нажмите «Войти по паролю». Подойдёт одноразовый или постоянный пароль. По умолчанию дополнительное разрешение не требуется. Права можно изменить в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
             L"Remote Desktop · Как подключиться",MB_OK|MB_ICONINFORMATION);return TRUE;
     }
     if(msg==WM_COMMAND&&(LOWORD(w)==2033||LOWORD(w)==2034)) {

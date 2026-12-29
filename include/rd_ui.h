@@ -116,6 +116,8 @@ void rd_ui_status(rd_ui *ui, const wchar_t *message);
 void rd_ui_ping(rd_ui *ui, unsigned latency);
 void rd_ui_recording(rd_ui *ui,int active);
 void rd_ui_connect_prompt(rd_ui *ui, const char *host, uint16_t port);
+int rd_ui_prompt_password(rd_ui *ui,rd_connection_info *info);
+void rd_ui_close_password(rd_ui *ui,int accepted);
 
 /* Update frame (called from decoder thread) */
 void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data);
@@ -161,7 +163,6 @@ void rd_ui_config_default(rd_ui_config *config);
 #define RD_UI_BTN_LOGIN       1019
 #define RD_UI_CODEC_BASE      4200
 #define RD_UI_PREVIEW         4205
-#define RD_UI_ENTER_PASSWORD  (WM_APP+142)
 #define RD_UI_DISPLAY_BASE    4100
 
 /* Status bar parts */

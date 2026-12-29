@@ -57,6 +57,15 @@ static void listen_pc(int enable) {
     if(rd_send(&app,RD_MSG_SOUND_REQUEST,&on,1))return;
     if(!on)sound_off();else ph.sound=1;
 }
+enum { MUTE_PC_AUDIO=16 };
+static void toggle_pc_audio(void) {
+    if(!(app.access&16)){tip("Владелец должен разрешить звук ПК");return;}
+    listen_pc(!ph.sound);
+    if(ph.sound)book.touch_prefs&=~MUTE_PC_AUDIO;
+    else book.touch_prefs|=MUTE_PC_AUDIO;
+    library(1);
+    tip(ph.sound?"Звук включён":"Звук выключен");
+}
 static void play_pcm(const unsigned char *p,unsigned n) {
     if(!ph.sound||!(app.access&16)||n<8||n>16388||(n%4))return;
     Uint32 rate;memcpy(&rate,p,4);rate=ntohl(rate);
@@ -138,7 +147,7 @@ static void phone_begin(int preset) {
     SDL_StopTextInput();
 }
 static void save_input(void) {
-    book.touch_prefs=ph.mode|(ph.auto_keyboard<<1)|(ph.left<<2)|8;
+    book.touch_prefs=(book.touch_prefs&MUTE_PC_AUDIO)|ph.mode|(ph.auto_keyboard<<1)|(ph.left<<2)|8;
     library(1);
 }
 #include "phone_media.h"

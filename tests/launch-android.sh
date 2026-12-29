@@ -77,6 +77,11 @@ tap 29 31
 adb exec-out screencap -p > screens/android-menu.png
 tap 122 372
 adb exec-out screencap -p > screens/android-settings.png
+tap 111 330
+adb exec-out screencap -p > screens/android-access.png
+tap 29 31
+tap 29 31
+tap 122 372
 tap 280 333
 adb exec-out screencap -p > screens/android-updates.png
 tap 238 404
