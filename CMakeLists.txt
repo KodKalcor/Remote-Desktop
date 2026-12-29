@@ -285,7 +285,7 @@ install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
 install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png
     res/mobile-session.png res/mobile-screens.png res/mobile-keys.png res/windows-updates.png
-    res/mobile-updates.png DESTINATION res COMPONENT desktop)
+    res/mobile-updates.png res/windows-access.png res/mobile-request.png DESTINATION res COMPONENT desktop)
 install(FILES "${juice_SOURCE_DIR}/LICENSE" DESTINATION licenses/libjuice COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)

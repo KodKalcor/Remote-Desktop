@@ -542,6 +542,10 @@ int main(int argc,char **argv) {
         {
             CHECK(run==3&&!live?use_package(host_path,port,previous_host):use_profile(host_path,run==2?port:0));
             if(run==3) {
+                if(!live){
+                    wchar_t prior_otp[MAX_PATH];
+                    CHECK(!rd_profile_path(prior_otp,L"otp.key")&&DeleteFileW(prior_otp));
+                }
                 CHECK(!BCryptGenRandom(NULL,seed,sizeof(seed),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
                 CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30-1,totp) && !rd_otp_enroll(seed,totp));
             }
@@ -640,8 +644,16 @@ int main(int argc,char **argv) {
             }
             puts("Phone to Windows across two relays passed for ID approval, one-time and permanent password");
             strcpy(previous,code);CHECK(issued(code,previous));
+            /* The next packaged host may be 1.0.0. Give it its original
+               profile, without the mobile test's new full-access policy. */
+            wchar_t phone_policy[MAX_PATH];
+            CHECK(!rd_profile_path(phone_policy,L"access.dat")&&DeleteFileW(phone_policy));
         }
 #endif
+        if(run==2&&!live) {
+            CHECK(!BCryptGenRandom(NULL,seed,sizeof(seed),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+            CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30-1,totp)&&!rd_otp_enroll(seed,totp));
+        }
         CHECK(run==3&&!live?use_package(client_path,port,previous_viewer):use_profile(client_path,run==2?port+1:0));
         /* Verify permission without starting real system audio on the private desktop. */
         wchar_t settings_path[MAX_PATH];
@@ -690,7 +702,7 @@ int main(int argc,char **argv) {
         strcpy(previous,code);
         SecureZeroMemory(code,sizeof(code));
         PostMessageW(password,WM_COMMAND,IDOK,0);
-        if(run==3) {
+        if(run==3||run==2) {
             HWND confirm=prompt_for(client.dwProcessId,password);
             if(!confirm)confirm=prompt_for(client.dwProcessId,NULL);
             CHECK(confirm && GetDlgItem(confirm,1704));
@@ -700,7 +712,7 @@ int main(int argc,char **argv) {
             CHECK(!rd_otp_value(seed,(uint64_t)time(NULL)/30,totp));
             CHECK(SendDlgItemMessageA(confirm,1704,WM_SETTEXT,0,(LPARAM)totp));
             PostMessageW(confirm,WM_COMMAND,IDOK,0);
-            puts("Second factor required before file access");
+            puts(run==2?"Second factor required after switching from a pending ID request":"Second factor required before file access");
         }
         }
         if(run==3&&previous_host) {
@@ -908,8 +920,10 @@ int main(int argc,char **argv) {
                     CHECK(login&&GetDlgItem(login,3008));
                     if(mode!=1){
                         CHECK(SendDlgItemMessageW(login,3003,WM_SETTEXT,0,(LPARAM)sample));
+                        CHECK(!IsWindowVisible(GetDlgItem(login,3008)));
                     } else {
                         CHECK(SendDlgItemMessageA(login,3003,WM_SETTEXT,0,(LPARAM)code));
+                        CHECK(IsWindowVisible(GetDlgItem(login,3008)));
                     }
                     PostMessageW(login,WM_COMMAND,IDOK,0);
                     if(mode==3) {

@@ -16,6 +16,34 @@ static int stage_created(void){
     if(list==INVALID_HANDLE_VALUE)return 0;
     FindClose(list);return 1;
 }
+/* Write a restrictive policy using the old UI. After an upgrade, verify
+ * both choices and the presence (but never the value) of the saved key. */
+static int access_settings(HWND client,int save) {
+    HWND host=GetDlgItem(client,3300);
+    CHECK(host&&PostMessageW(host,WM_COMMAND,1130,0));
+    HWND dialog=NULL;
+    for(int i=0;i<200;i++) {
+        dialog=visible(L"#32770");
+        if(dialog&&GetDlgItem(dialog,1814))break;
+        Sleep(25);
+    }
+    CHECK(dialog&&GetDlgItem(dialog,1814));
+    if(save) {
+        for(int i=1811;i<=1812;i++)
+            CHECK(SendDlgItemMessageW(dialog,i,WM_SETTEXT,0,(LPARAM)L"test-upgrade-policy"));
+        CHECK(SendDlgItemMessageW(dialog,1814,CB_SETCURSEL,1,0)==1);
+        CHECK(SendDlgItemMessageW(dialog,1815,CB_SETCURSEL,2,0)==2);
+    }else{
+        CHECK(SendDlgItemMessageW(dialog,1814,CB_GETCURSEL,0,0)==1);
+        CHECK(SendDlgItemMessageW(dialog,1815,CB_GETCURSEL,0,0)==2);
+        CHECK(IsWindowEnabled(GetDlgItem(dialog,1813)));
+        for(int i=1811;i<=1812;i++)CHECK(!SendDlgItemMessageW(dialog,i,WM_GETTEXTLENGTH,0,0));
+    }
+    SendMessageW(dialog,WM_COMMAND,save?IDOK:IDCANCEL,0);
+    for(int i=0;i<100&&IsWindow(dialog);i++)Sleep(20);
+    CHECK(!IsWindow(dialog));
+    return 0;
+}
 static int settings_test(HWND client,const wchar_t *ini){
     for(int pass=0;pass<2;pass++){
         CHECK(PostMessageW(client,WM_COMMAND,1004,0));
@@ -93,6 +121,7 @@ int main(int argc,char **argv){
         int restarted=WaitForSingleObject(pi.hProcess,0)==WAIT_OBJECT_0;
         if(settings&&client){
             CHECK(!stage&&!restarted&&!settings_test(client,ini));
+            CHECK(!access_settings(client,1)&&!access_settings(client,0));
             success=1;break;
         }
         if(popup){
@@ -122,13 +151,21 @@ int main(int argc,char **argv){
             if((approved||(!ask&&!manual))&&!wcscmp(caption,L"Обновление завершено")){
                 CHECK(restarted&&stage);
                 PostMessageW(popup,WM_COMMAND,IDOK,0);
-                Sleep(500);success=1;break;
+                Sleep(500);
+                if(manual&&accept){
+                    for(int i=0;i<100&&!visible(L"RemoteDesktopUI");i++)Sleep(50);
+                    main=visible(L"RemoteDesktopUI");
+                    CHECK(main&&!access_settings(main,0));
+                    puts("Saved view-only access, ID policy and personal key survived upgrade");
+                }
+                success=1;break;
             }
             fprintf(stderr,"Unexpected dialog during upgrade\n");break;
         }
         if(manual&&!clicked&&client&&GetTickCount64()-start>=14000){
             CHECK(!stage&&!restarted);
             if(accept){
+                CHECK(!access_settings(client,1));
                 clicked=1;
                 PostMessageW(client,WM_COMMAND,1004,0);
                 continue;

@@ -150,6 +150,19 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         InvalidateRect(GetDlgItem(w,H_CODE),NULL,TRUE);
         return TRUE;
     }
+    if(m==WM_COMMAND&&LOWORD(a)==H_CODE&&HIWORD(a)==EN_CHANGE) {
+        /* Only passwords shaped exactly like a one-time code need a choice. */
+        wchar_t value[100]={0};
+        char input[193]={0};
+        GetDlgItemTextW(w,H_CODE,value,ARRAYSIZE(value));
+        int ambiguous=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,-1,input,sizeof(input),NULL,NULL)
+            &&rd_password_valid(input);
+        SecureZeroMemory(value,sizeof(value));
+        SecureZeroMemory(input,sizeof(input));
+        if(!ambiguous)CheckDlgButton(w,3008,BST_UNCHECKED);
+        ShowWindow(GetDlgItem(w,3008),ambiguous?SW_SHOWNA:SW_HIDE);
+        return TRUE;
+    }
     if(m==WM_COMMAND && LOWORD(a)==IDOK) {
         password_args *args=(password_args*)GetWindowLongPtrW(w,GWLP_USERDATA);
         rd_connection_info *c=args->info;
@@ -161,7 +174,7 @@ static INT_PTR CALLBACK password_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         c->login_method=converted?rd_password_method(c->code,IsDlgButtonChecked(w,3008)):-1;
         if(c->login_method<0) {
             SecureZeroMemory(c->code,sizeof(c->code));
-            SetDlgItemTextW(w,1501,L"Введите не меньше 8 символов без пробелов");
+            SetDlgItemTextW(w,1501,L"Нужно от 8 символов без учёта пробелов");
             SetFocus(GetDlgItem(w,H_CODE));
             return TRUE;
         }

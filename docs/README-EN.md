@@ -40,14 +40,17 @@ Both Windows participants can opt into ICE video under Connection settings. This
 
 1. Share your nine-digit ID. On mobile, tap **Принять сеанс** (Receive a session).
 2. Enter the ID on your computer or phone and press **Подключиться** (Connect). The owner immediately sees an incoming request.
-3. Without a password, compare the eight digits shown on both screens over a separate channel, such as a phone call. The owner selects permissions and presses **Разрешить** (Allow) or **Отклонить** (Decline).
-4. With a password, choose **Войти по паролю** (Sign in with a password) while waiting or use the password field on your phone. The default policy starts the session without another owner click.
+
+- **Without a password**, compare the eight digits shown on both screens over a separate channel, such as a phone call. The owner selects permissions and presses **Разрешить** (Allow) or **Отклонить** (Decline).
+- **With a password**, choose **Войти по паролю** (Sign in with a password) while waiting or use the password field on your phone. The default policy starts the session without another owner click.
 
 You can also use **По паролю** next to the ID field to enter a password directly. Update both devices to 1.1.0 or later to switch to password entry during a mobile request. **Пригласить** copies an invitation with the temporary password, which changes after five minutes of waiting, at the end of a session, on rejection or when refreshed.
 
 Set or remove a personal password under **Настройки → Безопасность → Пароль и доступ** (Settings → Security → Password and access). Use at least eight non-space characters. If the password looks like a 16-character temporary code, select **Считать пароль постоянным**. Windows protects the derived key with DPAPI. The password stays out of the invitation and device history. The temporary password still works.
 
 On Windows the default **Полный доступ без подтверждения** policy allows either password to start a session with control, chat, clipboard, file exchange and PC audio. Saved limits, device rules and two-factor authentication still apply. The owner can choose view-only, view and control, or manual confirmation instead. ID-only requests always need approval. AI agents require separate permission. When **Защита** is enabled, enter a fresh authenticator code after password verification or approval of an ID request.
+
+If you plan to roll back to Windows version 1.0.0, select **Спрашивать разрешение владельца** (Ask for approval) and save before downgrading. Older versions do not recognize the new full-access policy.
 
 ### Background mode on Windows
 
