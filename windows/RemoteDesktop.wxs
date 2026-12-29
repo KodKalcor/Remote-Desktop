@@ -48,15 +48,17 @@
       <TextStyle Id="Normal" FaceName="Segoe UI" Size="9"/>
       <TextStyle Id="Title" FaceName="Segoe UI" Size="15" Bold="yes" Red="20" Green="76" Blue="195"/>
       <Property Id="DefaultUIFont" Value="Normal"/>
-      <Dialog Id="InstallDesktop" Width="352" Height="196" Title="[ProductName]" NoMinimize="yes">
-        <Control Id="Heading" Type="Text" X="16" Y="14" Width="320" Height="25" Text="{\Title}Remote Desktop  [ProductVersion]"/>
-        <Control Id="Summary" Type="Text" X="16" Y="52" Width="320" Height="42" Text="Установить Remote Desktop для всех пользователей компьютера? Ярлыки появятся на рабочем столе и в меню «Пуск»."/>
-        <Control Id="Note" Type="Text" X="16" Y="101" Width="320" Height="38" Text="При первом запуске программа отдельно спросит, хотите ли вы установить службу для приёма подключений в фоне."/>
-        <Control Id="Divider" Type="Line" X="0" Y="146" Width="352" Height="1"/>
-        <Control Id="Cancel" Type="PushButton" X="122" Y="158" Width="88" Height="24" Cancel="yes" Text="Отмена">
+      <Dialog Id="InstallDesktop" Width="370" Height="196" Title="[ProductName]" NoMinimize="yes">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" Text="WixUI_Bmp_Banner" TabSkip="yes" Disabled="yes"/>
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0"/>
+        <Control Id="Heading" Type="Text" X="16" Y="12" Width="290" Height="25" Transparent="yes" Text="{\Title}Remote Desktop  [ProductVersion]"/>
+        <Control Id="Summary" Type="Text" X="16" Y="57" Width="338" Height="40" Text="Установить Remote Desktop для всех пользователей компьютера? Ярлыки появятся на рабочем столе и в меню «Пуск»."/>
+        <Control Id="Note" Type="Text" X="16" Y="101" Width="338" Height="38" Text="При первом запуске программа отдельно спросит, хотите ли вы установить службу для приёма подключений в фоне."/>
+        <Control Id="Divider" Type="Line" X="0" Y="146" Width="370" Height="1"/>
+        <Control Id="Cancel" Type="PushButton" X="140" Y="158" Width="88" Height="24" Cancel="yes" Text="Отмена">
           <Publish Event="EndDialog" Value="Exit">1</Publish>
         </Control>
-        <Control Id="Install" Type="PushButton" X="218" Y="158" Width="117" Height="24" Default="yes" ElevationShield="yes" Text="Установить">
+        <Control Id="Install" Type="PushButton" X="236" Y="158" Width="117" Height="24" Default="yes" ElevationShield="yes" Text="Установить">
           <Publish Event="EndDialog" Value="Return">1</Publish>
         </Control>
       </Dialog>
@@ -78,6 +80,8 @@
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchClient" Order="1">NOT Installed AND NOT REMOVE</Publish>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="2">1</Publish>
     </UI>
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.Art)\Banner.bmp"/>
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.Art)\Dialog.bmp"/>
     <UIRef Id="WixUI_Common"/>
     <Property Id="WixShellExecTarget" Value="[#ClientApp]"/>
     <CustomAction Id="LaunchClient" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>

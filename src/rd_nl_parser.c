@@ -140,9 +140,9 @@ void rd_nl_parser_destroy(rd_nl_parser *parser) {
  * Tool call construction helpers
  * ========================================================================== */
 
-static void nl_set_call(rd_ai_tool_call *call, rd_ai_tool_type type, const char *id, const char *args_json) {
-    memset(call, 0, sizeof(*call));
-    snprintf(call->id, sizeof(call->id), "%s", id ? id : "call");
+static void nl_set_call(rd_ai_tool_call *call, rd_ai_tool_type type, int index, const char *args_json) {
+    *call = (rd_ai_tool_call){};
+    snprintf(call->id, sizeof(call->id), "call_%d", index);
     call->type = type;
     call->arguments = nl_strdup(args_json ? args_json : "{}");
 }
@@ -182,7 +182,6 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
     (void)parser;
     if (!request || !request->user_input) return -1;
     const char *in = request->user_input;
-    char buf[512];
     int call_index = 0;
 
     /* --- Screen viewing / screenshots --- */
@@ -193,8 +192,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         nl_extract_word_after(in, "to", path, sizeof(path));
         char args[512];
         snprintf(args, sizeof(args), "{\"path\":\"%s\"}", path);
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_SCREENSHOT, buf, args);
+        nl_set_call(&call, RD_AI_TOOL_SCREENSHOT, ++call_index, args);
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Take a screenshot of the current screen");
         return 0;
@@ -204,8 +202,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         nl_contains_ci(in, "view screen") || nl_contains_ci(in, "look at the screen") ||
         nl_contains_ci(in, "see the screen") || nl_contains_ci(in, "read the screen")) {
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_VIEW_SCREEN, buf, "{}");
+        nl_set_call(&call, RD_AI_TOOL_VIEW_SCREEN, ++call_index, "{}");
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Capture the current screen for analysis");
         return 0;
@@ -215,8 +212,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
     if (nl_contains_ci(in, "read the text") || nl_contains_ci(in, "extract text") ||
         nl_contains_ci(in, "ocr")) {
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_OCR, buf, "{}");
+        nl_set_call(&call, RD_AI_TOOL_OCR, ++call_index, "{}");
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Extract text from the screen using OCR");
         return 0;
@@ -239,8 +235,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
                  (nl_contains_ci(in, "middle") ? "middle" : "left"),
                  double_click ? 2 : 1);
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_CLICK, buf, args);
+        nl_set_call(&call, RD_AI_TOOL_CLICK, ++call_index, args);
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Click at the requested position");
         return 0;
@@ -256,8 +251,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         char args[128];
         snprintf(args, sizeof(args), "{\"x\":%d,\"y\":%d,\"absolute\":true}", x, y);
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_MOVE_MOUSE, buf, args);
+        nl_set_call(&call, RD_AI_TOOL_MOVE_MOUSE, ++call_index, args);
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Move the mouse cursor");
         return 0;
@@ -268,9 +262,9 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         char text[512];
         if (nl_extract_word_after(in, "type", text, sizeof(text)) == 0 ||
             nl_extract_word_after(in, "write", text, sizeof(text)) == 0) {
-            char args[1024];
-            /* naive escaping of quotes/backslashes */
-            char esc[1024];
+            /* Each input byte may need a backslash plus the JSON envelope. */
+            char esc[2 * sizeof(text)];
+            char args[sizeof(esc) + sizeof("{\"text\":\"\"}")];
             size_t j = 0;
             for (size_t i = 0; text[i] && j + 2 < sizeof(esc); i++) {
                 if (text[i] == '"' || text[i] == '\\') esc[j++] = '\\';
@@ -279,8 +273,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             esc[j] = '\0';
             snprintf(args, sizeof(args), "{\"text\":\"%s\"}", esc);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_TYPE_TEXT, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_TYPE_TEXT, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Type the requested text");
             return 0;
@@ -301,8 +294,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             char args[256];
             snprintf(args, sizeof(args), "{\"key\":\"%s\"}", key);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_PRESS_KEY, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_PRESS_KEY, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Press the requested key or shortcut");
             return 0;
@@ -319,8 +311,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             char args[512];
             snprintf(args, sizeof(args), "{\"app\":\"%s\"}", app);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_OPEN_APP, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_OPEN_APP, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Open the requested application");
             return 0;
@@ -336,8 +327,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             char args[1024];
             snprintf(args, sizeof(args), "{\"command\":\"%s\"}", cmd);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_EXECUTE_COMMAND, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_EXECUTE_COMMAND, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Execute a shell command");
             return 0;
@@ -353,8 +343,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             char args[1024];
             snprintf(args, sizeof(args), "{\"path\":\"%s\"}", path);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_READ_FILE, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_READ_FILE, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Read the requested file");
             return 0;
@@ -369,8 +358,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         char args[1024];
         snprintf(args, sizeof(args), "{\"path\":\"%s\"}", path);
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_LIST_DIR, buf, args);
+        nl_set_call(&call, RD_AI_TOOL_LIST_DIR, ++call_index, args);
         nl_push_call(result, &call);
         result->explanation = nl_strdup("List directory contents");
         return 0;
@@ -381,8 +369,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         if (nl_contains_ci(in, "get clipboard") || nl_contains_ci(in, "what's in the clipboard") ||
             nl_contains_ci(in, "what is in the clipboard") || nl_contains_ci(in, "read clipboard")) {
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_GET_CLIPBOARD, buf, "{}");
+            nl_set_call(&call, RD_AI_TOOL_GET_CLIPBOARD, ++call_index, "{}");
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Read the clipboard contents");
             return 0;
@@ -392,8 +379,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
             char args[1024];
             snprintf(args, sizeof(args), "{\"text\":\"%s\"}", text);
             rd_ai_tool_call call;
-            snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-            nl_set_call(&call, RD_AI_TOOL_SET_CLIPBOARD, buf, args);
+            nl_set_call(&call, RD_AI_TOOL_SET_CLIPBOARD, ++call_index, args);
             nl_push_call(result, &call);
             result->explanation = nl_strdup("Copy the requested text to the clipboard");
             return 0;
@@ -409,8 +395,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
         char args[128];
         snprintf(args, sizeof(args), "{\"ms\":%d}", ms);
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_WAIT, buf, args);
+        nl_set_call(&call, RD_AI_TOOL_WAIT, ++call_index, args);
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Wait for the specified duration");
         return 0;
@@ -419,16 +404,14 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
     /* --- Process / window listing --- */
     if (nl_contains_ci(in, "list windows") || nl_contains_ci(in, "what windows are open")) {
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_GET_WINDOWS, buf, "{}");
+        nl_set_call(&call, RD_AI_TOOL_GET_WINDOWS, ++call_index, "{}");
         nl_push_call(result, &call);
         result->explanation = nl_strdup("List open windows");
         return 0;
     }
     if (nl_contains_ci(in, "list processes") || nl_contains_ci(in, "what processes are running")) {
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_GET_PROCESSES, buf, "{}");
+        nl_set_call(&call, RD_AI_TOOL_GET_PROCESSES, ++call_index, "{}");
         nl_push_call(result, &call);
         result->explanation = nl_strdup("List running processes");
         return 0;
@@ -438,8 +421,7 @@ static int nl_parse_local(rd_nl_parser *parser, const rd_parse_request *request,
     if (nl_contains_ci(in, "ui tree") || nl_contains_ci(in, "ui elements") ||
         nl_contains_ci(in, "widget")) {
         rd_ai_tool_call call;
-        snprintf(buf, sizeof(buf), "call_%d", ++call_index);
-        nl_set_call(&call, RD_AI_TOOL_UI_TREE, buf, "{}");
+        nl_set_call(&call, RD_AI_TOOL_UI_TREE, ++call_index, "{}");
         nl_push_call(result, &call);
         result->explanation = nl_strdup("Get the UI element tree");
         return 0;

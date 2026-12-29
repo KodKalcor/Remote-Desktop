@@ -70,7 +70,7 @@ jobs:
           "$CC" -std=c23 -Wall -Wextra -Werror -pedantic-errors -Iinclude tests/test_c23.c src/rd_protocol.c -o test-c23
           ./test-c23
           docker build --tag rd-relay:test .
-          docker run --rm --network none rd-relay:test --version | grep -F 'rd-relay 1.3.0 | VARNETH INTERACTIVE'
+          docker run --rm --network none rd-relay:test --version | grep -F 'rd-relay 1.3.1 | VARNETH INTERACTIVE'
       - name: Build and verify optional Linux nodes
         if: matrix.system == 'linux'
         run: |
@@ -83,7 +83,7 @@ jobs:
           done
           mkdir -p server
           cp nodes/rd-stun nodes/rd-relay PUBLISHER.txt deploy/*.service server/
-          tar -czf Remote-Desktop-1.3.0-nodes-linux-x86_64.tar.gz -C server .
+          tar -czf Remote-Desktop-1.3.1-nodes-linux-x86_64.tar.gz -C server .
       - uses: actions/upload-artifact@v4
         if: matrix.system == 'linux'
         with:
@@ -126,7 +126,7 @@ jobs:
             strip build/RemoteDesktop
             cp portable/assets/desktop.png build/RemoteDesktop.png
             cp portable/RemoteDesktop.desktop PUBLISHER.txt build/
-            tar -C build -czf dist/Remote-Desktop-1.3.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop PUBLISHER.txt
+            tar -C build -czf dist/Remote-Desktop-1.3.1-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop PUBLISHER.txt
           else
             if [[ '${{ matrix.system }}' == macos ]]; then
               file build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
@@ -148,7 +148,7 @@ jobs:
               done
               lipo "$extension/ScreenBroadcast" -verify_arch arm64
             fi
-            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-1.3.0-${{ matrix.target }}.zip
+            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-1.3.1-${{ matrix.target }}.zip
           fi
       - uses: actions/setup-java@v4
         if: matrix.system == 'android'
@@ -168,7 +168,7 @@ jobs:
           echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
           tar xf sdl.tgz -C sdl --strip-components=1
           gradle -p portable/android assembleRelease --no-daemon
-          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-1.3.0-android-arm64-unsigned.apk
+          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-1.3.1-android-arm64-unsigned.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 dist/*.apk
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print dist/*.apk > apk-manifest.xml

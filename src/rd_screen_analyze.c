@@ -47,7 +47,7 @@ static BOOL CALLBACK enum_proc(HWND hwnd, LPARAM lparam) {
     enum_ctx *ctx = (enum_ctx *)lparam;
     if (!IsWindowVisible(hwnd)) return TRUE;
 
-    char title[256];
+    char title[256] = {};
     if (GetWindowTextA(hwnd, title, sizeof(title)) == 0) return TRUE;
     if (ctx->index >= ctx->max) return FALSE;
 
@@ -57,7 +57,7 @@ static BOOL CALLBACK enum_proc(HWND hwnd, LPARAM lparam) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
 
-    char class_name[128] = {0};
+    char class_name[128] = {};
     GetClassNameA(hwnd, class_name, sizeof(class_name));
 
     rd_window_info *w = &ctx->list[ctx->index++];
@@ -70,8 +70,10 @@ static BOOL CALLBACK enum_proc(HWND hwnd, LPARAM lparam) {
     w->height = rect.bottom - rect.top;
     w->is_visible = 1;
     w->is_foreground = (hwnd == ctx->fg_hwnd);
-    strncpy(w->title, title, sizeof(w->title) - 1);
-    strncpy(w->class_name, class_name, sizeof(w->class_name) - 1);
+    static_assert(sizeof(w->title) == sizeof(title));
+    static_assert(sizeof(w->class_name) == sizeof(class_name));
+    memcpy(w->title, title, sizeof(title));
+    memcpy(w->class_name, class_name, sizeof(class_name));
     return TRUE;
 }
 
@@ -104,11 +106,10 @@ int rd_screen_analyze_get_processes(rd_process_info *processes, int max_count) {
             memset(p, 0, sizeof(*p));
             p->pid = pe32.th32ProcessID;
 
-            char narrow[128];
-            int n = WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1,
-                                        narrow, sizeof(narrow) - 1, NULL, NULL);
-            narrow[n < 0 ? 0 : n] = '\0';
-            strncpy(p->name, narrow, sizeof(p->name) - 1);
+            if (!WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1,
+                                     p->name, sizeof(p->name), nullptr, nullptr)) {
+                p->name[0] = '\0';
+            }
 
             HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
                                        FALSE, pe32.th32ProcessID);
@@ -180,10 +181,10 @@ static void record_ui_element(uatree_ctx *ctx, HWND hwnd, int depth, int child_h
     if (ctx->count >= ctx->max) return;
     if (!IsWindowVisible(hwnd)) return;
 
-    char class_name[128] = {0};
+    char class_name[128] = {};
     GetClassNameA(hwnd, class_name, sizeof(class_name));
 
-    char name[256] = {0};
+    char name[256] = {};
     GetWindowTextA(hwnd, name, sizeof(name));
 
     /* Unnamed deep controls are noise (only keep named ones past depth 1) */
@@ -200,11 +201,13 @@ static void record_ui_element(uatree_ctx *ctx, HWND hwnd, int depth, int child_h
 
     rd_ui_element *el = &ctx->elements[ctx->count++];
     memset(el, 0, sizeof(*el));
-    strncpy(el->name, name, sizeof(el->name) - 1);
-    strncpy(el->class_name, class_name, sizeof(el->class_name) - 1);
-    strncpy(el->control_type, control_type_name(class_name),
-            sizeof(el->control_type) - 1);
-    strncpy(el->automation_id, class_name, sizeof(el->automation_id) - 1);
+    static_assert(sizeof(el->name) == sizeof(name));
+    static_assert(sizeof(el->class_name) == sizeof(class_name));
+    static_assert(sizeof(el->automation_id) == sizeof(class_name));
+    memcpy(el->name, name, sizeof(name));
+    memcpy(el->class_name, class_name, sizeof(class_name));
+    memcpy(el->automation_id, class_name, sizeof(class_name));
+    snprintf(el->control_type, sizeof(el->control_type), "%s", control_type_name(class_name));
     el->x = origin.x;
     el->y = origin.y;
     el->width = w;
@@ -220,7 +223,7 @@ typedef struct child_enum_ctx {
 } child_enum_ctx;
 
 typedef struct count_ctx { int n; } count_ctx;
-static BOOL CALLBACK count_children_proc(HWND h, LPARAM lparam) {
+static BOOL CALLBACK count_children_proc([[maybe_unused]] HWND h, LPARAM lparam) {
     ((count_ctx *)lparam)->n++;
     return TRUE;  /* full tree count; shallow hint is good enough */
 }
@@ -444,8 +447,8 @@ int rd_screen_analyze_ocr(const rd_analyze_region *region, const char *language,
 int rd_screen_analyze_ocr_buffer(const uint8_t *bgra, int width, int height,
                                  const char *language, rd_ocr_result *result,
                                  int timeout_ms) {
-    (void)bgra; (void)language; (void)timeout_ms;
-    return rd_screen_analyze_ocr(NULL, language, result, timeout_ms);
+    (void)bgra; (void)width; (void)height;
+    return rd_screen_analyze_ocr(nullptr, language, result, timeout_ms);
 }
 #endif
 

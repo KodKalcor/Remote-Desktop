@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <time.h>
 
 /* JSON parsing - tolerant flat scan that works for nested objects too.
@@ -178,7 +179,7 @@ static uint64_t get_timestamp_us(void) {
 }
 
 /* Default tool handlers */
-static int tool_view_screen(const char *args, char **result, void *user_data) {
+static int tool_view_screen([[maybe_unused]] const char *args, char **result, void *user_data) {
     rd_ai_sdk *sdk = (rd_ai_sdk *)user_data;
     if (!sdk->config.capture) {
         *result = strdup("{\"error\":\"Screen capture not available\"}");
@@ -335,7 +336,7 @@ static int tool_press_key(const char *args, char **result, void *user_data) {
     return 0;
 }
 
-static int tool_open_app(const char *args, char **result, void *user_data) {
+static int tool_open_app(const char *args, char **result, [[maybe_unused]] void *user_data) {
     char app[256];
     if (json_get_string(args, "app", app, sizeof(app)) != 0) {
         *result = strdup("{\"error\":\"Missing app parameter\"}");
@@ -355,59 +356,62 @@ static int tool_open_app(const char *args, char **result, void *user_data) {
     return success ? 0 : -1;
 }
 
+/* Keep the legacy reply limit. A truncated vsnprintf result is the required
+ * length, not an offset that can be used for another write. */
+typedef struct {
+    char text[4096];
+    size_t used;
+} legacy_reply;
+
+[[nodiscard]] static bool append_reply(legacy_reply *reply, const char *format, ...) {
+    size_t room = sizeof(reply->text) - reply->used;
+    va_list args;
+    va_start(args, format);
+    int count = vsnprintf(reply->text + reply->used, room, format, args);
+    va_end(args);
+    if (count < 0 || (size_t)count >= room) return false;
+    reply->used += (size_t)count;
+    return true;
+}
+
 static int tool_get_windows(const char *args, char **result, void *user_data) {
     (void)args; (void)user_data;
-    
     rd_window_info windows[64];
     int count = rd_screen_analyze_get_windows(windows, 64);
-    
-    char buffer[4096];
-    int len = 0;
-    len += snprintf(buffer + len, sizeof(buffer) - len, "[\n");
-    for (int i = 0; i < count; i++) {
-        len += snprintf(buffer + len, sizeof(buffer) - len, 
-            "    {\"pid\":%d,\"hwnd\":%u,\"title\":\"%s\",\"class\":\"%s\",\"rect\":[%d,%d,%d,%d],\"visible\":%s,\"foreground\":%s}",
-            windows[i].pid, windows[i].hwnd_value, windows[i].title, windows[i].class_name,
-            windows[i].x, windows[i].y, windows[i].width, windows[i].height,
-            windows[i].is_visible ? "true" : "false",
-            windows[i].is_foreground ? "true" : "false"
-        );
-        if (i < count - 1) len += snprintf(buffer + len, sizeof(buffer) - len, ",\n");
+    legacy_reply reply = {};
+    if (!append_reply(&reply, "[\n")) return -1;
+    for (int i = 0; i < count; ++i) {
+        const rd_window_info *w = &windows[i];
+        char title[2 * sizeof(w->title)], cls[2 * sizeof(w->class_name)];
+        ai_json_escape(title, sizeof(title), w->title);
+        ai_json_escape(cls, sizeof(cls), w->class_name);
+        if (!append_reply(&reply,
+            "%s    {\"pid\":%u,\"hwnd\":%u,\"title\":\"%s\",\"class\":\"%s\",\"rect\":[%d,%d,%d,%d],\"visible\":%s,\"foreground\":%s}",
+            i ? ",\n" : "", w->pid, w->hwnd_value, title, cls, w->x, w->y, w->width, w->height,
+            w->is_visible ? "true" : "false", w->is_foreground ? "true" : "false")) return -1;
     }
-    len += snprintf(buffer + len, sizeof(buffer) - len, "\n]");
-    
-    if (len >= sizeof(buffer)) return -1;
-    
-    *result = (char*)malloc(len + 1);
-    strcpy(*result, buffer);
-    
-    return 0;
+    if (!append_reply(&reply, "\n]")) return -1;
+    *result = strdup(reply.text);
+    return *result ? 0 : -1;
 }
 
 static int tool_get_processes(const char *args, char **result, void *user_data) {
     (void)args; (void)user_data;
-    
     rd_process_info processes[64];
     int count = rd_screen_analyze_get_processes(processes, 64);
-    
-    char buffer[4096];
-    int len = 0;
-    len += snprintf(buffer + len, sizeof(buffer) - len, "[\n");
-    for (int i = 0; i < count; i++) {
-        len += snprintf(buffer + len, sizeof(buffer) - len, 
-            "    {\"pid\":%d,\"name\":\"%s\",\"handles\":%u,\"memory_kb\":%llu}",
-            processes[i].pid, processes[i].name, processes[i].handle_count, 
-            (unsigned long long)processes[i].working_set_kb);
-        if (i < count - 1) len += snprintf(buffer + len, sizeof(buffer) - len, ",\n");
+    legacy_reply reply = {};
+    if (!append_reply(&reply, "[\n")) return -1;
+    for (int i = 0; i < count; ++i) {
+        const rd_process_info *p = &processes[i];
+        char name[2 * sizeof(p->name)];
+        ai_json_escape(name, sizeof(name), p->name);
+        if (!append_reply(&reply,
+            "%s    {\"pid\":%u,\"name\":\"%s\",\"handles\":%u,\"memory_kb\":%llu}",
+            i ? ",\n" : "", p->pid, name, p->handle_count, (unsigned long long)p->working_set_kb)) return -1;
     }
-    len += snprintf(buffer + len, sizeof(buffer) - len, "\n]");
-    
-    if (len >= sizeof(buffer)) return -1;
-    
-    *result = (char*)malloc(len + 1);
-    strcpy(*result, buffer);
-    
-    return 0;
+    if (!append_reply(&reply, "\n]")) return -1;
+    *result = strdup(reply.text);
+    return *result ? 0 : -1;
 }
 
 static int tool_execute_command(const char *args, char **result, void *user_data) {
@@ -537,7 +541,7 @@ static int tool_list_dir(const char *args, char **result, void *user_data) {
     json_get_string(args, "path", path, sizeof(path));
 
     WIN32_FIND_DATAA findData;
-    char searchPath[512];
+    char searchPath[sizeof(path) + 2];
     snprintf(searchPath, sizeof(searchPath), "%s\\*", path);
 
     HANDLE hFind = FindFirstFileA(searchPath, &findData);
@@ -546,30 +550,31 @@ static int tool_list_dir(const char *args, char **result, void *user_data) {
         return -1;
     }
 
-    char *json = malloc(4096);
-    char *p = json;
-    p += sprintf(p, "{\"files\":[");
-
-    int first = 1;
+    legacy_reply reply = {};
+    bool ok = append_reply(&reply, "{\"files\":[");
+    bool first = true;
     do {
-        if (strcmp(findData.cFileName, ".") == 0 || strcmp(findData.cFileName, "..") == 0) continue;
-
-        if (!first) *p++ = ',';
-        first = 0;
-
-        p += sprintf(p, "{\"name\":\"%s\",\"size\":%lld,\"is_dir\":%s,\"modified\":\"%04d-%02d-%02d\"}",
-                     findData.cFileName,
-                     ((long long)findData.nFileSizeHigh << 32) | findData.nFileSizeLow,
-                     (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? "true" : "false",
-                     findData.ftLastWriteTime.dwHighDateTime,  /* Simplified */
-                     findData.ftLastWriteTime.dwLowDateTime,
-                     0);
+        if (!strcmp(findData.cFileName, ".") || !strcmp(findData.cFileName, "..")) continue;
+        char name[2 * sizeof(findData.cFileName)];
+        ai_json_escape(name, sizeof(name), findData.cFileName);
+        SYSTEMTIME modified = {};
+        const unsigned long long bytes = ((unsigned long long)findData.nFileSizeHigh << 32)
+                                      | findData.nFileSizeLow;
+        if (!FileTimeToSystemTime(&findData.ftLastWriteTime, &modified) ||
+            !append_reply(&reply, "%s{\"name\":\"%s\",\"size\":%llu,\"is_dir\":%s,\"modified\":\"%04u-%02u-%02u\"}",
+                          first ? "" : ",", name, bytes,
+                          (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? "true" : "false",
+                          (unsigned)modified.wYear, (unsigned)modified.wMonth, (unsigned)modified.wDay)) {
+            ok = false;
+            break;
+        }
+        first = false;
     } while (FindNextFileA(hFind, &findData));
 
     FindClose(hFind);
-    sprintf(p, "]}");
-    *result = json;
-    return 0;
+    if (!ok || !append_reply(&reply, "]}")) return -1;
+    *result = strdup(reply.text);
+    return *result ? 0 : -1;
 }
 
 static int tool_screenshot(const char *args, char **result, void *user_data) {
@@ -683,7 +688,7 @@ static int tool_set_clipboard(const char *args, char **result, void *user_data) 
     return 0;
 }
 
-static int tool_wait(const char *args, char **result, void *user_data) {
+static int tool_wait(const char *args, char **result, [[maybe_unused]] void *user_data) {
     int ms = 1000;
     json_get_int(args, "ms", &ms);
     Sleep(ms);

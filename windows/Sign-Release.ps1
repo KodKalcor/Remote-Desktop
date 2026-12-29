@@ -1,7 +1,13 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Initialize,[string]$Version,[string]$Directory,[string]$WindowsBinaries)
+param([switch]$Initialize,[string]$Version,[string]$Directory,[string]$WindowsBinaries,
+      [string]$CertificateThumbprint)
 $ErrorActionPreference='Stop'
+if(!$Initialize -and ($WindowsBinaries -or $PSBoundParameters.ContainsKey('CertificateThumbprint'))){
+    $check=@{Version=$Version;Directory=$Directory;WindowsBinaries=$WindowsBinaries}
+    if($PSBoundParameters.ContainsKey('CertificateThumbprint')){$check.CertificateThumbprint=$CertificateThumbprint}
+    & "$PSScriptRoot/Test-WindowsPackages.ps1" @check
+}
 $root=Split-Path $PSScriptRoot -Parent
 $public=Join-Path $root 'include/rd_release_key.h'
 $name='KodKalcor.RemoteDesktop.Release.v1'

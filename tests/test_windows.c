@@ -259,7 +259,7 @@ static int agent_settings(void) {
             if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
     }
     SendMessageW(tab,WM_COMMAND,2050,0);
-    int compact=IsDlgButtonChecked(settings,2036);
+    const UINT compact=IsDlgButtonChecked(settings,2036);
     SendDlgItemMessageW(settings,2036,BM_CLICK,0,0);
     SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
     if(IsWindowVisible(tab)||!IsWindowVisible(GetDlgItem(window,H_ADDRESS)))return 0;

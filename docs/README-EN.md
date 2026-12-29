@@ -8,7 +8,7 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-android-arm64.apk) · [All 1.3.0 downloads](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.3.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-android-arm64.apk) · [All 1.3.1 downloads](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.3.1).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
@@ -38,7 +38,7 @@ Open up to five independent sessions in Windows tabs. Drag a file or a folder in
 
 **Network and events** shows connection times to both relays on request. The session toolbar shows the end-to-end delay. Up to 128 events stay on the device. Windows logs session permissions and agent tool names and outcomes without storing the contents of actions. You can block an individual device key. Enable trusted-only mode to reject unknown or anonymous clients.
 
-For a manual check, download `RemoteDesktop.files` with the release. From a trusted source tree use PowerShell 7.2 or newer to run `./windows/Verify-Release.ps1 -Version 1.3.0 -Catalog ./RemoteDesktop.files -Path ./bin/rd-client.exe`. The catalog also covers release archives and installers.
+For a manual check, download `RemoteDesktop.files` with the release. From a trusted source tree use PowerShell 7.2 or newer to run `./windows/Verify-Release.ps1 -Version 1.3.1 -Catalog ./RemoteDesktop.files -Path ./bin/rd-client.exe`. The catalog also covers release archives and installers.
 
 Open **Settings → Updates** to choose how to install new releases. By default the app checks the signed GitHub channel on startup and every six hours. It installs updates between sessions and reports the new version after restart. Choose approval mode to confirm before downloading or manual mode to turn off background checks. To upgrade from 0.5.0 or earlier, download a new release once. Use the per-user MSI or a writable folder for unattended Windows updates. System installations may require UAC. Android may request installation permission. On iOS, check for releases and sign the app with your Apple identity.
 
@@ -203,4 +203,4 @@ The binaries are in `out/desktop` and the portable build is in `out/portable`. T
 
 To package an MSI with WiX Toolset 3, run `.\windows\Build-Msi.ps1 -Package out/portable -Wix out/wix -Notices out/THIRD-PARTY-NOTICES.txt` with the third-party license file for the build.
 
-Add `-PerUser` for the per-user installer. See the [release checklist in Russian](https://github.com/KodKalcor/Remote-Desktop/blob/main/updates/README.md) to sign a release and publish it to the update channel.
+Add `-PerUser` for the per-user installer. To build both installers and the ZIP from `out/desktop`, run `.\windows\Build-WindowsPackages.ps1` in PowerShell 7.2 or newer. It checks the packaged files and the installer artwork. See the [release checklist in Russian](https://github.com/KodKalcor/Remote-Desktop/blob/main/updates/README.md) for Authenticode signing and update publication.

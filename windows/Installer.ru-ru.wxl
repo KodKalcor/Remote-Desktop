@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="ru-ru" Codepage="1251" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="FilesInUseDescription">Часть файлов Remote Desktop сейчас занята.</String>
+  <String Id="FilesInUseText">Сохраните работу, закройте приложения из списка и нажмите «Повторить».</String>
+  <String Id="MsiRMFilesInUseDescription">Часть файлов Remote Desktop сейчас занята.</String>
+  <String Id="MsiRMFilesInUseText">Сохраните работу в этих приложениях. Установщик может закрыть их и попытаться открыть снова.</String>
+</WixLocalization>

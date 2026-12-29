@@ -11,15 +11,46 @@
 
 Для подписи используйте профиль издателя Windows с исходным ключом CNG и ключом Android. Публичные ключи сверяются с репозиторием. Не публикуйте закрытые ключи, пароли и локальные файлы настроек. При утрате ключей прервите выпуск и восстановите их из защищённой резервной копии.
 
-## Подпись и публикация
+## Установщики Windows и Authenticode
+
+Для подтверждения издателя Windows нужен доверенный сертификат подписи кода на имя **VARNETH INTERACTIVE**. Версия 1.3.1 выпущена без Authenticode. Имя в свойствах файлов, логотип и подпись списка обновлений сами по себе не подтверждают издателя в Windows. [SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) может предупредить и о подписанном файле с недостаточной репутацией.
+
+Откройте PowerShell 7.2 или новее в корне проекта. Нужны компилированные файлы в `out/desktop`, лицензии в `out/THIRD-PARTY-NOTICES.txt` и WiX 3 в `out/wix` с Candle, Light, Dark, WixUI и WixUtil. Для подписи требуется также SignTool из Windows SDK. Проверьте, что сертификат и его закрытый ключ доступны в хранилище «Личное» нужной учётной записи.
+
+```powershell
+./windows/Sign-Windows.ps1 -Mode Check -CertificateStore CurrentUser
+```
+
+Для подписанной сборки укажите в переменных окружения отпечаток сертификата и адрес службы меток времени RFC 3161 от удостоверяющего центра. Если сертификат находится на уровне компьютера, используйте `LocalMachine` в обеих командах. Закрытый ключ остаётся у поставщика ключа. Файл PFX и пароль скрипту не нужны.
+
+```powershell
+$identity = @{
+    CertificateStore = 'CurrentUser'
+    CertificateThumbprint = $env:RD_CODESIGN_THUMBPRINT
+    TimestampUrl = $env:RD_TIMESTAMP_URL
+}
+./windows/Build-WindowsPackages.ps1 @identity
+$catalogIdentity = @{ CertificateThumbprint = $identity.CertificateThumbprint }
+```
+
+Скрипт подготовит пять EXE, подпишет их с SHA-256 и меткой времени, соберёт и распакует оба MSI для сверки файлов и логотипов. Затем он подпишет MSI и проверит подписи всех семи файлов и содержимое ZIP. Если подпись запрошена, при ошибке выпуск прервётся. Используйте новую версию и чистую папку сборки пакетов. Не заменяйте файлы уже опубликованного выпуска.
+
+Если сертификата ещё нет, выполните только следующий вариант упаковки. В этом случае Windows может показать «Неизвестный издатель».
+
+```powershell
+./windows/Build-WindowsPackages.ps1
+$catalogIdentity = @{}
+```
+
+## Подпись каталога и публикация
 
 Пример из корня проекта в PowerShell 7.2 или новее. Подставьте новую версию в переменную.
 
 ```powershell
-$v = '1.3.0'
+$v = '1.3.1'
 $dir = "out/release-$v"
 $bin = "out/Remote-Desktop-$v-win64/bin"
-./windows/Sign-Release.ps1 -Version $v -Directory $dir -WindowsBinaries $bin
+./windows/Sign-Release.ps1 -Version $v -Directory $dir -WindowsBinaries $bin @catalogIdentity
 ./windows/Verify-Release.ps1 -Version $v -Catalog "$dir/RemoteDesktop.files" -Path (Get-ChildItem "$bin/*.exe").FullName
 ```
 

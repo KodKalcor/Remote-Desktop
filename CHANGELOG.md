@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-29
+
+- Show the Remote Desktop logo in both Windows installers, including the files-in-use dialogs. Shorten the Russian instructions so the full text fits.
+- Add an optional Authenticode release step for the five Windows executables and both MSI packages. Verify the publisher, certificate, timestamp, archive contents and installer artwork before publication. Version 1.3.1 ships without Authenticode.
+- Fix C23 compiler warnings in the Windows tests and optional legacy SDK. Detect truncated replies and size the parser's escape buffer for its maximum input.
+
 ## [1.3.0] - 2026-12-29
 
 - Build project C sources for Windows, Linux, macOS, Android, iOS, the relay and STUN with ISO C23. Check language features and the standard version at configuration time.

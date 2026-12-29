@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(remote_desktop VERSION 1.3.0 LANGUAGES C)
+project(remote_desktop VERSION 1.3.1 LANGUAGES C)
 include(cmake/RemoteC23.cmake)
 
 add_executable(rd-relay src/relay_main.c)
