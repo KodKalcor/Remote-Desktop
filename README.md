@@ -222,7 +222,7 @@ docker build -t rd-relay .
 docker run -d --name rd-relay --restart unless-stopped --read-only --cap-drop ALL -p 21118:21118/tcp rd-relay
 ```
 
-Для сборки узлов в Linux нужен компилятор C23. С установленным GCC 14 выполните `CC=gcc-14 cmake -S . -B build && cmake --build build`, затем запустите `./build/rd-relay`. На сервере Windows запустите `bin/rd-relay.exe`. Каждый ретранслятор допускает до 60 TCP-соединений, включая ожидающие и межсерверные. Регистрация ID открыта, поэтому при публичном размещении следите за расходом трафика.
+Для сборки узлов в Linux нужен компилятор C23. С установленным Clang 18 выполните `CC=clang-18 cmake -S . -B build && cmake --build build`, затем запустите `./build/rd-relay`. На сервере Windows запустите `bin/rd-relay.exe`. Каждый ретранслятор допускает до 60 TCP-соединений, включая ожидающие и межсерверные. Регистрация ID открыта, поэтому при публичном размещении следите за расходом трафика.
 
 **Два сервера.** На каждом запустите `rd-relay --peer IPv4:21118`, подставив внешний IPv4 другого сервера. Оба узла должны видеть реальные адреса друг друга. Для автозапуска в Linux установите программу в `/usr/local/bin/rd-relay`, а [файл службы](deploy/rd-relay.service) в `/etc/systemd/system/`. В `/etc/rd-relay.conf` задайте `RD_PEER_ARGS="--peer 192.0.2.2:21118"`, заменив пример адресом второго узла. Выполните `systemctl daemon-reload` и `systemctl enable --now rd-relay`.
 
@@ -288,7 +288,7 @@ relay=one.example.org:21118,two.example.org:21118
 
 ## Сборка для Windows
 
-Клиенты, серверы и тесты на C собираются в режиме **ISO C23**. Нужны CMake 3.21 или новее, GCC 14 или новее, Mbed TLS 3.6 и libjpeg-turbo 3. Установите зависимости в терминале **MSYS2 MINGW64**.
+Клиенты, серверы и тесты на C собираются в режиме **ISO C23**. Нужны CMake 3.21 или новее, GCC 15 или новее, Mbed TLS 3.6 и libjpeg-turbo 3. Установите зависимости в терминале **MSYS2 MINGW64**.
 
 ```bash
 pacman -S --needed mingw-w64-x86_64-{gcc,cmake,ninja,mbedtls,libjpeg-turbo}

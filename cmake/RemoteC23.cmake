@@ -17,7 +17,7 @@ function(rd_check_c23)
     if(NOT RD_COMPILER_HAS_C23)
         message(FATAL_ERROR
             "Remote Desktop requires ISO C23 (__STDC_VERSION__ >= 202311L). "
-            "Select a C23 compiler such as GCC 14+ or Clang 18+ in a fresh build directory.")
+            "Select a C23 compiler such as GCC 15+ or Clang 18+ in a fresh build directory.")
     endif()
     message(STATUS "Remote Desktop: ISO C23, ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 endfunction()

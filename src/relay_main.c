@@ -4,6 +4,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "rd_port.h"
+/* The standalone container compiles this file outside CMake. */
+static_assert(__STDC_VERSION__ >= 202311L, "Compile the relay as ISO C23");
 #include <stdio.h>
 #ifdef _WIN32
 #include <winsock2.h>

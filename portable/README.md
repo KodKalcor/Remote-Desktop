@@ -86,14 +86,14 @@ install -Dm644 RemoteDesktop.desktop ~/.local/share/applications/RemoteDesktop.d
 
 ## Сборка
 
-Для сборки нужен CMake 3.22 или новее и компилятор с поддержкой ISO C23. Подойдут GCC 14+ и Clang 18+. В сборках Apple и Android CMake проверяет встроенный в SDK компилятор. SDL, mbed TLS и другие внешние библиотеки собираются со своими настройками.
+Для сборки нужен CMake 3.22 или новее и компилятор с поддержкой ISO C23. Подойдут GCC 15+ и Clang 18+. В сборках Apple и Android CMake проверяет встроенный в SDK компилятор. SDL, mbed TLS и другие внешние библиотеки собираются со своими настройками.
 
 В GitHub Actions откройте **Portable builds → Run workflow** и выберите платформу. В переменной репозитория `RD_SERVERS` укажите два IPv4 через запятую, без пробелов. Оба ретранслятора используют TCP 21118. Адреса будут доступны в бинарных файлах.
 
 Пример локальной сборки для Linux с тестовыми адресами документации
 
 ```sh
-export CC=gcc-14
+export CC=clang-18
 cmake -S portable -B build -DCMAKE_BUILD_TYPE=Release -DRD_SERVERS=192.0.2.1,192.0.2.2
 cmake --build build --parallel 4 --target RemoteDesktop
 ```

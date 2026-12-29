@@ -62,12 +62,12 @@ jobs:
         if: matrix.system == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-14 clang-18 libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libsecret-1-dev libcurl4-openssl-dev xvfb xauth
-          echo 'CC=gcc-14' >> "$GITHUB_ENV"
+          sudo apt-get install -y clang-18 libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libsecret-1-dev libcurl4-openssl-dev xvfb xauth
+          echo 'CC=clang-18' >> "$GITHUB_ENV"
       - name: Check C23 with Clang and the Alpine relay image
         if: matrix.system == 'linux'
         run: |
-          clang-18 -std=c23 -Wall -Wextra -Werror -pedantic-errors -Iinclude tests/test_c23.c src/rd_protocol.c -o test-c23
+          "$CC" -std=c23 -Wall -Wextra -Werror -pedantic-errors -Iinclude tests/test_c23.c src/rd_protocol.c -o test-c23
           ./test-c23
           docker build --tag rd-relay:test .
           docker run --rm --network none rd-relay:test --version | grep -F 'rd-relay 1.3.0 | VARNETH INTERACTIVE'

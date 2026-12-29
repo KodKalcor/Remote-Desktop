@@ -119,7 +119,7 @@ docker build -t rd-relay .
 docker run -d --name rd-relay --restart unless-stopped --read-only --cap-drop ALL -p 21118:21118/tcp rd-relay
 ```
 
-To build the Linux nodes with GCC 14, run `CC=gcc-14 cmake -S . -B build && cmake --build build`, then `./build/rd-relay`. On Windows run `bin/rd-relay.exe`. Each relay accepts up to 60 sockets including waiting devices and inter-server connections. ID registration is open, so monitor bandwidth usage on public deployments.
+To build the Linux nodes with Clang 18, run `CC=clang-18 cmake -S . -B build && cmake --build build`, then `./build/rd-relay`. On Windows run `bin/rd-relay.exe`. Each relay accepts up to 60 sockets including waiting devices and inter-server connections. ID registration is open, so monitor bandwidth usage on public deployments.
 
 **Two servers.** Run each relay with `--peer IPv4:21118` using the other server's public IPv4. Both nodes must see each other's source IPs. For automatic startup on Linux, install the executable at `/usr/local/bin/rd-relay` and the [service unit](../deploy/rd-relay.service) in `/etc/systemd/system/`. Put `RD_PEER_ARGS="--peer 192.0.2.2:21118"` in `/etc/rd-relay.conf`, replacing the example with the partner address. Run `systemctl daemon-reload` and `systemctl enable --now rd-relay`.
 
@@ -183,7 +183,7 @@ The Windows owner can use **Окно ИИ** to limit the agent to one foreground
 
 ## Build for Windows
 
-The clients, nodes and tests use ISO C23 for all project C sources. The Windows build requires CMake 3.21+, GCC 14+, Mbed TLS 3.6 and libjpeg-turbo 3. Use a fresh build directory after switching compilers. CMake may spell the standard flag `-std=c2x`. Configuration checks for `__STDC_VERSION__ >= 202311L` and compiles a C23 example. Install the dependencies in the **MSYS2 MINGW64** terminal.
+The clients, nodes and tests use ISO C23 for all project C sources. The Windows build requires CMake 3.21+, GCC 15+, Mbed TLS 3.6 and libjpeg-turbo 3. Use a fresh build directory after switching compilers. CMake may spell the standard flag `-std=c2x`. Configuration checks for `__STDC_VERSION__ >= 202311L` and compiles a C23 example. Install the dependencies in the **MSYS2 MINGW64** terminal.
 
 ```bash
 pacman -S --needed mingw-w64-x86_64-{gcc,cmake,ninja,mbedtls,libjpeg-turbo}
