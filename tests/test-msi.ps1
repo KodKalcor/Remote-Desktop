@@ -22,6 +22,18 @@ if((Test-Path -LiteralPath $app) -or (Get-Service KodKalcorRemoteDesktop -ErrorA
 $validator=Join-Path $PSScriptRoot '../windows/Verify-Release.ps1'
 $suffix=if($user){'win64-user.msi'}else{'win64.msi'}
 $dir=(New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'test-msi')).FullName
+# Query the actual installed product, regardless of per-user registry layout.
+function Get-MsiProductCode([string]$Path) {
+    $db=$installerApi.OpenDatabase($Path,0)
+    $query=$db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'")
+    try {
+        [void]$query.Execute()
+        $row=$query.Fetch()
+        if(!$row){throw 'Missing MSI product code'}
+        return $row.StringData(1)
+    } finally { [void]$query.Close() }
+}
+$installerApi=New-Object -ComObject WindowsInstaller.Installer
 function Invoke-VerifiedMsi([string]$version,[string]$action){
     $installer="Remote-Desktop-$version-$suffix"
     $file=Join-Path $dir $installer
@@ -69,13 +81,12 @@ foreach($version in $before,$after){
                 throw "Incorrect publisher or filename on $($file.Name)"
             }
         }
-        $hive=if($user){'HKCU:'}else{'HKLM:'}
-        $key="$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"
-        $record=@(Get-ItemProperty "$key\*" | Where-Object {
-            $_.DisplayName -like 'Remote Desktop*' -and $_.DisplayVersion -eq $version
-        })
-        if($record.Count -ne 1 -or $record[0].Publisher -ne 'VARNETH INTERACTIVE' -or
-            $record[0].URLInfoAbout -ne 'https://varneth.ru/'){throw 'Missing Windows Installer publisher metadata'}
+        $product=Get-MsiProductCode (Join-Path $dir "Remote-Desktop-$version-$suffix")
+        if($installerApi.ProductInfo($product,'VersionString') -cne $version -or
+           $installerApi.ProductInfo($product,'Publisher') -cne 'VARNETH INTERACTIVE' -or
+           $installerApi.ProductInfo($product,'URLInfoAbout') -cne 'https://varneth.ru/'){
+            throw 'Missing Windows Installer publisher metadata'
+        }
         "Checked publisher and website for $suffix and $($exes.Count) installed binaries"
     }
     if(Get-Service KodKalcorRemoteDesktop -ErrorAction SilentlyContinue){throw 'Service installed without an opt-in'}

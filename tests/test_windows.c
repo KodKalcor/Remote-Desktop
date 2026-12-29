@@ -241,6 +241,15 @@ static int agent_settings(void) {
     SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
     HWND tab=GetDlgItem(window,RD_SETTINGS_TAB),settings=GetDlgItem(tab,RD_SETTINGS_BODY);
     if(!tab||!settings||!IsWindowVisible(tab)||IsWindowVisible(GetDlgItem(window,H_ADDRESS)))return 0;
+    if(!PostMessageW(GetDlgItem(tab,2050),WM_KEYDOWN,VK_DOWN,0))return 0;
+    for(int i=0;i<80&&!IsWindowVisible(GetDlgItem(settings,2160));i++)Sleep(25);
+    if(!IsWindowVisible(GetDlgItem(settings,2160)))return 0;
+    for(int i=0;i<4;i++)PostMessageW(GetDlgItem(tab,2051),WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA/4),0);
+    for(int i=0;i<80&&!GetScrollPos(settings,SB_VERT);i++)Sleep(25);
+    if(GetScrollPos(settings,SB_VERT)<=0)return 0;
+    if(!PostMessageW(GetDlgItem(tab,2051),WM_KEYDOWN,VK_PRIOR,0))return 0;
+    for(int i=0;i<80&&GetScrollPos(settings,SB_VERT)>0;i++)Sleep(25);
+    if(GetScrollPos(settings,SB_VERT)>0)return 0;
     const int pages[]={2050,2051,2100,2052,2053,2057,2054,2055,2101,2102,2056,2058,2103,2104};
     const int first[]={1003,2025,2140,2001,1004,2061,2034,2031,2155,2156,2024,2070,2165,2167};
     for(unsigned page=0;page<ARRAYSIZE(pages);page++){
@@ -353,6 +362,29 @@ static int frame(int expected) {
         Sleep(40);
     }
     return 0;
+}
+/* A local viewer may disable text exchange during a session. This must not
+ * grant a new host permission or interrupt video and file transfers. */
+static int session_settings(void){
+    for(int pass=0;pass<2;pass++){
+        if(!wait_flag(window,RD_UI_BTN_CLIPBOARD,pass==0))return 0;
+        SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+        HWND tab=GetDlgItem(window,RD_SETTINGS_TAB),body=GetDlgItem(tab,RD_SETTINGS_BODY);
+        if(!IsWindowVisible(body)||IsWindowVisible(GetDlgItem(window,1090)))return 0;
+        SendMessageW(tab,WM_COMMAND,2051,0);
+        if(!IsWindowVisible(GetDlgItem(body,2160))||IsWindowEnabled(GetDlgItem(body,2160))||
+           IsWindowEnabled(GetDlgItem(body,2025)))return 0;
+        SendMessageW(tab,WM_COMMAND,2054,0);
+        if(!!IsDlgButtonChecked(body,2147)!=(pass==0))return 0;
+        SendDlgItemMessageW(body,2147,BM_CLICK,0,0);
+        if(!!IsDlgButtonChecked(body,2147)!=(pass!=0))return 0;
+        SendMessageW(tab,WM_COMMAND,IDOK,0);
+        if(IsWindow(tab)||!IsWindowVisible(GetDlgItem(window,1090))||
+           !wait_flag(window,RD_UI_BTN_CLIPBOARD,pass!=0)||
+           !wait_flag(window,RD_UI_BTN_FILE_XFER,1)||!frame(1))return 0;
+    }
+    puts("Session settings kept incoming policy locked, updated clipboard and restored video");
+    return 1;
 }
 static int wait_screen(int index,int width) {
     for(int i=0;i<180;i++) {
@@ -693,6 +725,16 @@ int main(int argc,char **argv) {
             CHECK(!wcscmp(label,selected));
         } else CHECK(SendDlgItemMessageW(window,3001,WM_SETTEXT,0,(LPARAM)label));
         if(run==1)SendDlgItemMessageW(window,3004,BM_CLICK,0,0);
+        int test_draft=run==3&&!live&&!previous_host;
+        if(test_draft){
+            SendMessageW(main_host,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+            HWND tab=GetDlgItem(main_host,RD_SETTINGS_TAB),body=GetDlgItem(tab,RD_SETTINGS_BODY);
+            CHECK(IsWindowVisible(body));
+            SendMessageW(tab,WM_COMMAND,2100,0);
+            CHECK(IsWindowVisible(GetDlgItem(body,2140))&&IsDlgButtonChecked(body,2140));
+            SendDlgItemMessageW(body,2140,BM_CLICK,0,0);
+            CHECK(!IsDlgButtonChecked(body,2140));
+        }
         int by_id=!live&&run<3;
         PostMessageW(window,WM_COMMAND,by_id?RD_UI_BTN_CONNECT:run==3?3007:3016,0);
         HWND pending=NULL;
@@ -748,6 +790,7 @@ int main(int argc,char **argv) {
             puts("Owner refusal while entering a password closed the prompt without a frame");
         } else if (run==3) {
             CHECK(wait_flag(panel,1113,1));
+            if(test_draft)CHECK(IsWindowVisible(panel)&&!IsWindowVisible(GetDlgItem(main_host,RD_SETTINGS_TAB)));
             CHECK(wait_flag(panel,1105,0));
             CHECK(!IsWindowEnabled(GetDlgItem(panel,1107)));
             CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
@@ -771,6 +814,13 @@ int main(int argc,char **argv) {
             CHECK(chat_round_trip() && frame(0));
             PostMessageW(window,WM_COMMAND,RD_UI_BTN_DISCONNECT,0);
             CHECK(wait_flag(panel,1110,0) && wait_flag(panel,1114,0) && frame(0));
+            if(test_draft){
+                SendMessageW(main_host,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+                HWND tab=GetDlgItem(main_host,RD_SETTINGS_TAB),body=GetDlgItem(tab,RD_SETTINGS_BODY);
+                CHECK(IsWindowVisible(GetDlgItem(body,2140))&&!IsDlgButtonChecked(body,2140));
+                SendMessageW(tab,WM_COMMAND,IDCANCEL,0);
+                puts("Incoming session took priority, then restored the original settings draft");
+            }
             puts("Stable ID, two packaged apps, file-only session and chat via relay passed without video");
         } else {
             if(by_id&&run==1)PostMessageW(panel,WM_COMMAND,1110,0);
@@ -810,6 +860,7 @@ int main(int argc,char **argv) {
             SendDlgItemMessageW(panel,1106,BM_CLICK,0,0);
             CHECK(wait_flag(panel,1112,1));
             if (run==1) {
+                if(!live)CHECK(session_settings());
                 /* The host may grant access before the relay delivers the
                    permission update to the viewer. */
                 CHECK(wait_flag(window,RD_UI_BTN_FILE_XFER,1));
