@@ -8,7 +8,7 @@ on:
         required: true
       target:
         type: choice
-        options: [both, android, ios, ios-intel]
+        options: [both, android, ios, ios-macos-15, ios-intel]
         default: both
       previous_android:
         description: Optional previous signed APK version for a live update on the disposable Android emulator
@@ -68,7 +68,9 @@ jobs:
   ios:
     needs: package
     if: inputs.target != 'android'
-    runs-on: ${{ inputs.target == 'ios-intel' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: >-
+      ${{ inputs.target == 'ios-intel' && 'macos-26-intel' ||
+          inputs.target == 'ios-macos-15' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
