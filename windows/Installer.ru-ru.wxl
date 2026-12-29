@@ -4,4 +4,12 @@
   <String Id="FilesInUseText">Сохраните работу, закройте приложения из списка и нажмите «Повторить».</String>
   <String Id="MsiRMFilesInUseDescription">Часть файлов Remote Desktop сейчас занята.</String>
   <String Id="MsiRMFilesInUseText">Сохраните работу в этих приложениях. Установщик может закрыть их и попытаться открыть снова.</String>
+  <String Id="FatalErrorTitle">{\WixUI_Font_Bigger}Ошибка установщика</String>
+  <String Id="FatalErrorDescription1">Установщик [ProductName] не смог завершить работу.</String>
+  <String Id="FatalErrorDescription2">Нажмите «Готово» и повторите попытку.</String>
+  <String Id="UserExitTitle">{\WixUI_Font_Bigger}Операция отменена</String>
+  <String Id="UserExitDescription1">Вы прервали работу установщика [ProductName].</String>
+  <String Id="UserExitDescription2">Нажмите «Готово», чтобы закрыть окно.</String>
+  <String Id="ExitDialogTitle">{\WixUI_Font_Bigger}Операция завершена</String>
+  <String Id="ExitDialogDescription">Нажмите «Готово», чтобы закрыть установщик [ProductName].</String>
 </WixLocalization>
