@@ -44,8 +44,8 @@ static int touch_ensure_init(rd_input_injector *inj) {
     if (user32) {
         FARPROC init = GetProcAddress(user32, "InitializeTouchInjection");
         FARPROC inject = GetProcAddress(user32, "InjectTouchInput");
-        _Static_assert(sizeof(init) == sizeof(inj->touch_init), "Unexpected function pointer size");
-        _Static_assert(sizeof(inject) == sizeof(inj->touch_inject), "Unexpected function pointer size");
+        static_assert(sizeof(init) == sizeof(inj->touch_init), "Unexpected function pointer size");
+        static_assert(sizeof(inject) == sizeof(inj->touch_inject), "Unexpected function pointer size");
         memcpy(&inj->touch_init, &init, sizeof(init));
         memcpy(&inj->touch_inject, &inject, sizeof(inject));
     }

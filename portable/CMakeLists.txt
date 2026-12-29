@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(RemoteDesktop VERSION 1.2.0 LANGUAGES C)
+project(RemoteDesktop VERSION 1.3.0 LANGUAGES C)
+include(../cmake/RemoteC23.cmake)
 if(APPLE)
     enable_language(OBJC)
 endif()
 include(FetchContent)
-set(CMAKE_C_STANDARD 11)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
@@ -68,7 +68,7 @@ if(APPLE)
     set_source_files_properties(apple_update.m apple_dav.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(${APP} PRIVATE "-framework Foundation")
     set_target_properties(${APP} PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER dev.kodkalcor.remote
-        MACOSX_BUNDLE_BUNDLE_VERSION 12 MACOSX_BUNDLE_SHORT_VERSION_STRING 1.2.0
+        MACOSX_BUNDLE_BUNDLE_VERSION 13 MACOSX_BUNDLE_SHORT_VERSION_STRING 1.3.0
         XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
     if(IOS)
         file(GLOB icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/apple/*.png")
@@ -135,3 +135,5 @@ if(NOT ANDROID AND NOT IOS)
         target_link_libraries(update_test PRIVATE "-framework Foundation")
     endif()
 endif()
+
+rd_apply_c23()

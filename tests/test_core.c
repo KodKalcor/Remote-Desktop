@@ -1,5 +1,7 @@
 #include "rd_ai.h"
 #include "rd_auth.h"
+#include "rd_encode.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,9 +132,45 @@ static void test_password_auth(void) {
     free(salt);
 }
 
+static void test_raw_frames(void) {
+    rd_encoder_config enc_cfg = {.codec = RD_CODEC_RAW, .width = 2, .height = 2};
+    rd_decoder_config dec_cfg = {.codec = RD_CODEC_RAW, .width = 2, .height = 2,
+                                 .output_format = RD_FRAME_BGRA32};
+    rd_encoder *encoder = rd_encoder_create(&enc_cfg);
+    rd_decoder *decoder = rd_decoder_create(&dec_cfg);
+    CHECK(encoder && decoder, "raw codec init");
+    const uint8_t padded[] = {0,1,2,3,4,5,6,7, 42,42,42,42, 8,9,10,11,12,13,14,15};
+    const uint8_t flat[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+    CHECK(!rd_encoder_encode(encoder, flat, 2, 2, 7), "reject short rows");
+    CHECK(!rd_encoder_encode(encoder, flat, 2, 2, -8), "reject negative stride");
+    CHECK(!rd_encoder_encode(encoder, flat, INT_MAX, 2, 8), "reject oversized frames");
+    rd_encoded_packet *one = rd_encoder_encode(encoder, padded, 2, 2, 12);
+    rd_encoded_packet *two = rd_encoder_encode(encoder, flat, 2, 2, 0);
+    CHECK(one && one->size == sizeof(flat) && !memcmp(one->data, flat, sizeof(flat)), "skip padding");
+    CHECK(two && two->size == sizeof(flat) && !memcmp(two->data, flat, sizeof(flat)), "tight stride");
+    rd_frame_info info = {};
+    uint8_t *pixels = nullptr;
+    size_t size = 0;
+    CHECK(rd_decoder_decode(decoder, flat, sizeof(flat)-1, &info, &pixels, &size) < 0, "partial frame");
+    CHECK(!rd_decoder_decode(decoder, flat, sizeof(flat), &info, &pixels, &size) &&
+          pixels && size == sizeof(flat) && !memcmp(pixels, flat, size), "decoded pixels");
+    CHECK(info.stride == 8 && info.frame_number == 0 && !info.dirty_rect_count, "frame metadata");
+    CHECK(!rd_decoder_decode(decoder, flat, sizeof(flat), &info, &pixels, &size) &&
+          info.frame_number == 1, "consecutive frames");
+    rd_packet_free(one);
+    rd_packet_free(two);
+    rd_encoder_destroy(encoder);
+    rd_decoder_destroy(decoder);
+    enc_cfg.width = INT_MAX;
+    dec_cfg.height = -1;
+    CHECK(!rd_encoder_create(&enc_cfg), "invalid encoder size");
+    CHECK(!rd_decoder_create(&dec_cfg), "invalid decoder size");
+}
+
 int main(void) {
     test_ai_parser();
     test_password_auth();
+    test_raw_frames();
 
     if (g_failures) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);

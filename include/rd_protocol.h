@@ -25,12 +25,13 @@
 #define RD_LOGIN_PROTOCOL "rd3-password-login"
 #define RD_DISPLAY_PROTOCOL "rd2-displays"
 #define RD_DISPLAY_LIMIT 16
+#define RD_DISPLAYS_WIRE_SIZE (2u + 4u * RD_DISPLAY_LIMIT)
 typedef struct rd_displays {
     uint8_t count,active; /* Wire IDs are 1-based. */
     uint16_t width[RD_DISPLAY_LIMIT],height[RD_DISPLAY_LIMIT];
 } rd_displays;
-int rd_displays_pack(uint8_t out[66],const rd_displays *screens);
-int rd_displays_unpack(rd_displays *screens,const void *payload,uint32_t len);
+[[nodiscard]] int rd_displays_pack(uint8_t out[RD_DISPLAYS_WIRE_SIZE],const rd_displays *screens);
+[[nodiscard]] int rd_displays_unpack(rd_displays *screens,const void *payload,uint32_t len);
 #define RD_MAX_PAYLOAD (16u * 1024u * 1024u)
 
 /* Raw video frame wire format (RD_MSG_SCREEN_FRAME).
@@ -57,7 +58,7 @@ typedef struct rd_frame_wire_info {
 void rd_frame_wire_pack(uint8_t *out, uint32_t width, uint32_t height, uint32_t stride,
                         uint32_t format, uint32_t flags, uint32_t frame_number,
                         uint64_t timestamp_us, uint32_t data_size);
-int rd_frame_wire_unpack(const void *payload, uint32_t payload_size, rd_frame_wire_info *out);
+[[nodiscard]] int rd_frame_wire_unpack(const void *payload, uint32_t payload_size, rd_frame_wire_info *out);
 
 typedef enum rd_message_type {
     RD_MSG_HELLO = 1,

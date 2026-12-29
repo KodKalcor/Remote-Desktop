@@ -48,7 +48,7 @@ function Invoke-VerifiedMsi([string]$version,[string]$action){
         $channel=Join-Path $PSScriptRoot '../updates/v1.txt'
         if((Get-FileHash $channel).Hash -ne (Get-FileHash $manifest).Hash){throw 'Wrong live channel'}
         $driver=Join-Path $dir 'check-app-upgrade.exe'
-        & gcc -std=gnu11 -O2 -Wall -Wextra -DRD_TEST_USER_MSI (Join-Path $PSScriptRoot 'release_upgrade.c') -o $driver -luser32
+        & gcc -std=c23 -O2 -Wall -Wextra -DRD_TEST_USER_MSI (Join-Path $PSScriptRoot 'release_upgrade.c') -o $driver -luser32
         if($LASTEXITCODE){throw 'Test driver build failed'}
         Push-Location $env:LOCALAPPDATA
         try {

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-29
+
+- Build project C sources for Windows, Linux, macOS, Android, iOS, the relay and STUN with ISO C23. Check language features and the standard version at configuration time.
+- Check buffer arithmetic when capturing, encoding and sending frames. Copy raw pixels directly into the outgoing packet and handle padded rows.
+- Verify RD2 headers and monitor lists against fixed byte sequences. The protocol, saved settings and update signing keys stay compatible with 1.2.0.
+- Exercise checked arithmetic, raw frames, GCC and Clang builds and the standalone relay container in tests.
+
 ## [1.2.0] - 2026-12-29
 
 - Organize Windows preferences into a separate tab with 14 sections, a scrollable content area, keyboard navigation and a persistent action bar.

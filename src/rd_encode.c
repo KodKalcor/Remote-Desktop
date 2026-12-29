@@ -1,4 +1,5 @@
 #include "rd_encode.h"
+#include "rd_size.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -40,10 +41,7 @@ struct rd_encoder {
 #else
     void *dummy_handle;
 #endif
-    /* Raw passthrough state (codec == RD_CODEC_RAW) */
-    uint8_t *raw_buffer;
-    size_t raw_buffer_size;
-    int frame_count;
+    uint32_t frame_count;
     rd_encoder_stats stats;
     int force_keyframe;
     int initialized;
@@ -65,6 +63,7 @@ struct rd_decoder {
     /* Raw passthrough state (codec == RD_CODEC_RAW) */
     uint8_t *raw_buffer;
     size_t raw_buffer_size;
+    uint32_t frame_count;
     int initialized;
     int first_frame;
 };
@@ -208,14 +207,11 @@ rd_encoder *rd_encoder_create(const rd_encoder_config *config) {
     memset(&enc->stats, 0, sizeof(enc->stats));
 
     if (config->codec == RD_CODEC_RAW) {
-        /* Raw passthrough: allocate buffer for one frame */
-        size_t frame_size = config->width * config->height * 4;  /* BGRA32 */
-        enc->raw_buffer = malloc(frame_size);
-        if (!enc->raw_buffer) {
+        size_t frame_size;
+        if (!rd_bgra_size(config->width, config->height, &frame_size)) {
             free(enc);
-            return NULL;
+            return nullptr;
         }
-        enc->raw_buffer_size = frame_size;
         enc->initialized = 1;
         printf("[ENCODE] Raw BGRA32 passthrough encoder initialized: %dx%d\n", config->width, config->height);
         return enc;
@@ -325,7 +321,6 @@ void rd_encoder_destroy(rd_encoder *enc) {
     if (!enc) return;
 
     if (enc->config.codec == RD_CODEC_RAW) {
-        free(enc->raw_buffer);
         free(enc);
         return;
     }
@@ -352,26 +347,22 @@ rd_encoded_packet *rd_encoder_encode(rd_encoder *enc, const void *frame_data, in
     if (!enc || !enc->initialized || !frame_data) return NULL;
 
     if (enc->config.codec == RD_CODEC_RAW) {
-        /* Raw passthrough: copy frame data */
-        size_t frame_size = (size_t)width * height * 4;  /* BGRA32 */
-        if (enc->raw_buffer_size < frame_size) {
-            enc->raw_buffer = realloc(enc->raw_buffer, frame_size);
-            if (!enc->raw_buffer) return NULL;
-            enc->raw_buffer_size = frame_size;
-        }
-        if (stride == width * 4) {
-            memcpy(enc->raw_buffer, frame_data, frame_size);
+        size_t frame_size, span;
+        if (!rd_bgra_size(width, height, &frame_size)) return nullptr;
+        const size_t row = (size_t)width * 4;
+        if (!stride) stride = (int)row;
+        if (stride < (int)row || !rd_size_mul((size_t)stride, (size_t)height, &span)) return nullptr;
+
+        /* The packet owns its pixels. Skip any padding at the end of a row. */
+        rd_encoded_packet *pkt = rd_packet_alloc(frame_size);
+        if (!pkt) return nullptr;
+        if (span == frame_size) {
+            memcpy(pkt->data, frame_data, frame_size);
         } else {
-            for (int y = 0; y < height; y++) {
-                memcpy(enc->raw_buffer + y * width * 4,
-                       (const uint8_t *)frame_data + y * stride,
-                       width * 4);
+            for (size_t y = 0; y < (size_t)height; ++y) {
+                memcpy(pkt->data + y * row, (const uint8_t *)frame_data + y * (size_t)stride, row);
             }
         }
-
-        rd_encoded_packet *pkt = rd_packet_alloc(frame_size);
-        if (!pkt) return NULL;
-        memcpy(pkt->data, enc->raw_buffer, frame_size);
         pkt->size = frame_size;
         pkt->frame_type = RD_FRAME_IDR;
         pkt->is_keyframe = 1;
@@ -515,14 +506,15 @@ rd_decoder *rd_decoder_create(const rd_decoder_config *config) {
     dec->first_frame = 1;
 
     if (config->codec == RD_CODEC_RAW) {
-        /* Raw passthrough: allocate buffer for one frame */
-        size_t frame_size = config->width * config->height * 4;  /* BGRA32 */
-        dec->raw_buffer = malloc(frame_size);
+        if (!rd_bgra_size(config->width, config->height, &dec->raw_buffer_size)) {
+            free(dec);
+            return nullptr;
+        }
+        dec->raw_buffer = malloc(dec->raw_buffer_size);
         if (!dec->raw_buffer) {
             free(dec);
-            return NULL;
+            return nullptr;
         }
-        dec->raw_buffer_size = frame_size;
         dec->initialized = 1;
         printf("[DECODE] Raw BGRA32 passthrough decoder initialized: %dx%d\n", config->width, config->height);
         return dec;
@@ -636,25 +628,20 @@ int rd_decoder_decode(rd_decoder *dec, const uint8_t *data, size_t size,
 
     if (dec->config.codec == RD_CODEC_RAW) {
         /* Raw passthrough: copy data directly */
-        size_t frame_size = (size_t)dec->config.width * dec->config.height * 4;
-        if (dec->raw_buffer_size < frame_size) {
-            dec->raw_buffer = realloc(dec->raw_buffer, frame_size);
-            if (!dec->raw_buffer) return -1;
-            dec->raw_buffer_size = frame_size;
-        }
+        const size_t frame_size = dec->raw_buffer_size;
         if (size < frame_size) return -1;  /* Incomplete frame */
 
         memcpy(dec->raw_buffer, data, frame_size);
 
         if (info_out) {
-            info_out->width = dec->config.width;
-            info_out->height = dec->config.height;
-            info_out->format = dec->config.output_format;
-            info_out->timestamp_us = get_timestamp_us();
-            info_out->frame_number++;
-            info_out->stride = dec->config.width * 4;
-            info_out->data_size = frame_size;
+            *info_out = (rd_frame_info){
+                .width = dec->config.width, .height = dec->config.height,
+                .format = dec->config.output_format, .timestamp_us = get_timestamp_us(),
+                .frame_number = dec->frame_count, .stride = dec->config.width * 4,
+                .data_size = frame_size
+            };
         }
+        ++dec->frame_count;
         if (data_out) *data_out = dec->raw_buffer;
         if (data_size_out) *data_size_out = frame_size;
         return 0;

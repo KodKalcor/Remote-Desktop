@@ -62,19 +62,28 @@ jobs:
         if: matrix.system == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libsecret-1-dev libcurl4-openssl-dev xvfb xauth
+          sudo apt-get install -y gcc-14 clang-18 libx11-dev libxtst-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libsecret-1-dev libcurl4-openssl-dev xvfb xauth
+          echo 'CC=gcc-14' >> "$GITHUB_ENV"
+      - name: Check C23 with Clang and the Alpine relay image
+        if: matrix.system == 'linux'
+        run: |
+          clang-18 -std=c23 -Wall -Wextra -Werror -pedantic-errors -Iinclude tests/test_c23.c src/rd_protocol.c -o test-c23
+          ./test-c23
+          docker build --tag rd-relay:test .
+          docker run --rm --network none rd-relay:test --version | grep -F 'rd-relay 1.3.0 | VARNETH INTERACTIVE'
       - name: Build and verify optional Linux nodes
         if: matrix.system == 'linux'
         run: |
           cmake -S . -B nodes -DCMAKE_BUILD_TYPE=Release
           cmake --build nodes --parallel 2
+          ctest --test-dir nodes --output-on-failure
           python3 tests/test_stun.py ./nodes/rd-stun
           for node in rd-relay rd-stun; do
             ./nodes/$node --version | grep -F 'VARNETH INTERACTIVE | https://varneth.ru/'
           done
           mkdir -p server
           cp nodes/rd-stun nodes/rd-relay PUBLISHER.txt deploy/*.service server/
-          tar -czf Remote-Desktop-1.2.0-nodes-linux-x86_64.tar.gz -C server .
+          tar -czf Remote-Desktop-1.3.0-nodes-linux-x86_64.tar.gz -C server .
       - uses: actions/upload-artifact@v4
         if: matrix.system == 'linux'
         with:
@@ -103,7 +112,7 @@ jobs:
           if [[ '${{ matrix.system }}' == linux ]]; then
             ./build/RemoteDesktop --version | grep -F 'VARNETH INTERACTIVE | https://varneth.ru/'
             xvfb-run -a ./build/RemoteDesktop --self-test
-            cc -Iinclude src/relay_main.c -o build/test-relay
+            "$CC" -std=c23 -Iinclude src/relay_main.c -o build/test-relay
             cmake --build build --parallel 4 --target pair_test phone_test desktop_test dav_test health_test
             build/health_test
             python3 portable/test_webdav.py build/dav_test
@@ -117,7 +126,7 @@ jobs:
             strip build/RemoteDesktop
             cp portable/assets/desktop.png build/RemoteDesktop.png
             cp portable/RemoteDesktop.desktop PUBLISHER.txt build/
-            tar -C build -czf dist/Remote-Desktop-1.2.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop PUBLISHER.txt
+            tar -C build -czf dist/Remote-Desktop-1.3.0-${{ matrix.target }}.tar.gz RemoteDesktop RemoteDesktop.png RemoteDesktop.desktop PUBLISHER.txt
           else
             if [[ '${{ matrix.system }}' == macos ]]; then
               file build/RemoteDesktop.app/Contents/MacOS/RemoteDesktop
@@ -139,7 +148,7 @@ jobs:
               done
               lipo "$extension/ScreenBroadcast" -verify_arch arm64
             fi
-            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-1.2.0-${{ matrix.target }}.zip
+            ditto -c -k --keepParent build/RemoteDesktop.app dist/Remote-Desktop-1.3.0-${{ matrix.target }}.zip
           fi
       - uses: actions/setup-java@v4
         if: matrix.system == 'android'
@@ -159,7 +168,7 @@ jobs:
           echo "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b  sdl.tgz" | sha256sum -c
           tar xf sdl.tgz -C sdl --strip-components=1
           gradle -p portable/android assembleRelease --no-daemon
-          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-1.2.0-android-arm64-unsigned.apk
+          cp portable/android/build/outputs/apk/release/*unsigned.apk dist/Remote-Desktop-1.3.0-android-arm64-unsigned.apk
           unzip -l dist/*.apk | grep -E 'lib(SDL2|main).so'
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 dist/*.apk
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print dist/*.apk > apk-manifest.xml

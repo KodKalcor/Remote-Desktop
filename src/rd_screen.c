@@ -11,6 +11,7 @@
 #endif
 
 #include "rd_screen.h"
+#include "rd_size.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -290,7 +291,8 @@ static int dxgi_init(rd_screen_capture *capture) {
     ctx->tex_desc = tex_desc;
 
     /* Allocate frame buffer */
-    size_t buffer_size = (size_t)width * height * 4;  /* BGRA32 */
+    size_t buffer_size;
+    if (!rd_bgra_size(width, height, &buffer_size)) return -1;
     ctx->frame_buffer = malloc(buffer_size);
     if (!ctx->frame_buffer) {
         fprintf(stderr, "[SCREEN] Failed to allocate frame buffer\n");
@@ -367,9 +369,9 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
     /* Convert to output format */
     uint8_t *dst = buffer ? buffer : ctx->frame_buffer;
     size_t dst_size = buffer ? buffer_size : ctx->frame_buffer_size;
-    size_t required_size = ctx->tex_desc.Width * ctx->tex_desc.Height * 4;
+    const size_t required_size = ctx->frame_buffer_size;
 
-    if (dst_size < required_size) {
+    if (dst_size < required_size || mapped.RowPitch < ctx->tex_desc.Width * 4) {
         ctx->context->lpVtbl->Unmap(ctx->context, (ID3D11Resource *)ctx->staging_texture, 0);
         ctx->duplication->lpVtbl->ReleaseFrame(ctx->duplication);
         return -1;
@@ -381,7 +383,7 @@ static int dxgi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, v
     UINT dst_stride = ctx->tex_desc.Width * 4;
 
     for (UINT y = 0; y < ctx->tex_desc.Height; y++) {
-        memcpy(dst + y * dst_stride, src + y * src_stride, dst_stride);
+        memcpy(dst + (size_t)y * dst_stride, src + (size_t)y * src_stride, dst_stride);
     }
 
     ctx->context->lpVtbl->Unmap(ctx->context, (ID3D11Resource *)ctx->staging_texture, 0);
@@ -520,7 +522,8 @@ static int gdi_capture_frame(rd_screen_capture *capture, rd_frame_info *info, vo
         }
     }
     GdiFlush();
-    size_t required_size = (size_t)ctx->width * ctx->height * 4;
+    size_t required_size;
+    if (!rd_bgra_size(ctx->width, ctx->height, &required_size)) return -1;
     if (buffer && buffer_size < required_size) return -1;
     uint8_t *dst = buffer ? buffer : ctx->bits;
     if (buffer) memcpy(buffer, ctx->bits, required_size);

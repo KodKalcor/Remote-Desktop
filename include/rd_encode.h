@@ -125,7 +125,8 @@ rd_encoder *rd_encoder_create(const rd_encoder_config *config);
 void rd_encoder_destroy(rd_encoder *encoder);
 
 /* Encode a frame: returns encoded packet (NULL on failure/no codec) */
-rd_encoded_packet *rd_encoder_encode(rd_encoder *encoder, const void *frame_data, int width, int height, int stride);
+/* RD_CODEC_RAW takes BGRA32 rows. A zero stride selects tightly packed rows. */
+[[nodiscard]] rd_encoded_packet *rd_encoder_encode(rd_encoder *encoder, const void *frame_data, int width, int height, int stride);
 
 /* Free an encoded packet */
 void rd_encoder_packet_free(rd_encoded_packet *packet);

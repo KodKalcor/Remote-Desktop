@@ -25,7 +25,7 @@ static int record(rd_input_event *event) {
 
 int main(void) {
     rd_displays screens={.count=2,.active=2,.width={1280,1920},.height={800,1080}},roundtrip;
-    uint8_t list[66];
+    uint8_t list[RD_DISPLAYS_WIRE_SIZE];
     CHECK(rd_displays_pack(list,&screens)==10);
     CHECK(!rd_displays_unpack(&roundtrip,list,10) && roundtrip.active==2 && roundtrip.width[1]==1920);
     CHECK(rd_displays_unpack(&roundtrip,list,9)<0);

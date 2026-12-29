@@ -1,6 +1,6 @@
 # Remote Desktop на Linux, macOS, Android и iOS
 
-Клиенты используют один протокол RD2 и общий код на C11. Окно и ввод обслуживает SDL2, шифрование обеспечивает mbed TLS. Для захвата экрана на телефонах используются системные интерфейсы через Java и Objective-C.
+Клиенты используют один протокол RD2 и общий код на C23. Окно и ввод обслуживает SDL2, шифрование обеспечивает mbed TLS. Для захвата экрана на телефонах используются системные интерфейсы через Java и Objective-C.
 
 ## Настройки компьютера
 
@@ -86,11 +86,14 @@ install -Dm644 RemoteDesktop.desktop ~/.local/share/applications/RemoteDesktop.d
 
 ## Сборка
 
+Для сборки нужен CMake 3.22 или новее и компилятор с поддержкой ISO C23. Подойдут GCC 14+ и Clang 18+. В сборках Apple и Android CMake проверяет встроенный в SDK компилятор. SDL, mbed TLS и другие внешние библиотеки собираются со своими настройками.
+
 В GitHub Actions откройте **Portable builds → Run workflow** и выберите платформу. В переменной репозитория `RD_SERVERS` укажите два IPv4 через запятую, без пробелов. Оба ретранслятора используют TCP 21118. Адреса будут доступны в бинарных файлах.
 
 Пример локальной сборки для Linux с тестовыми адресами документации
 
 ```sh
+export CC=gcc-14
 cmake -S portable -B build -DCMAKE_BUILD_TYPE=Release -DRD_SERVERS=192.0.2.1,192.0.2.2
 cmake --build build --parallel 4 --target RemoteDesktop
 ```

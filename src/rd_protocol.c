@@ -1,13 +1,20 @@
 #include "rd_protocol.h"
+#include "rd_size.h"
 #include <string.h>
 
-int rd_displays_pack(uint8_t out[66],const rd_displays *s) {
+typedef uint32_t rd_wire_fields[10];
+static_assert(sizeof(rd_message_header) == 8, "Unexpected message header layout");
+static_assert(sizeof(rd_wire_fields) == RD_FRAME_WIRE_HEADER_SIZE);
+static_assert(RD_DISPLAY_LIMIT <= UINT8_MAX);
+static_assert(RD_DISPLAYS_WIRE_SIZE == 2 + RD_DISPLAY_LIMIT * 2 * sizeof(uint16_t));
+
+int rd_displays_pack(uint8_t out[RD_DISPLAYS_WIRE_SIZE],const rd_displays *s) {
     if(!out||!s||!s->count||s->count>RD_DISPLAY_LIMIT||!s->active||s->active>s->count)return -1;
     out[0]=s->count;out[1]=s->active;
     for(unsigned i=0;i<s->count;i++) {
         if(!s->width[i]||!s->height[i])return -1;
         uint16_t pair[]={htons(s->width[i]),htons(s->height[i])};
-        memcpy(out+2+4*i,pair,4);
+        memcpy(out+2+sizeof(pair)*i,pair,sizeof(pair));
     }
     return 2+4*s->count;
 }
@@ -17,7 +24,7 @@ int rd_displays_unpack(rd_displays *s,const void *payload,uint32_t len) {
     rd_displays next={.count=p[0],.active=p[1]};
     for(unsigned i=0;i<next.count;i++) {
         uint16_t pair[2];
-        memcpy(pair,p+2+4*i,4);
+        memcpy(pair,p+2+sizeof(pair)*i,sizeof(pair));
         next.width[i]=ntohs(pair[0]);next.height[i]=ntohs(pair[1]);
         if(!next.width[i]||!next.height[i])return -1;
     }
@@ -65,29 +72,24 @@ int rd_receive_message(int fd, rd_message_header *h, void *payload, uint32_t cap
 void rd_frame_wire_pack(uint8_t *out, uint32_t width, uint32_t height, uint32_t stride,
                         uint32_t format, uint32_t flags, uint32_t frame_number,
                         uint64_t timestamp_us, uint32_t data_size) {
-    uint32_t fields[10];
-    fields[0] = htonl(RD_FRAME_MAGIC);
-    fields[1] = htonl(width);
-    fields[2] = htonl(height);
-    fields[3] = htonl(stride);
-    fields[4] = htonl(format);
-    fields[5] = htonl(flags);
-    fields[6] = htonl(frame_number);
-    fields[7] = htonl(data_size);
-    fields[8] = htonl((uint32_t)(timestamp_us >> 32));
-    fields[9] = htonl((uint32_t)(timestamp_us & 0xFFFFFFFFu));
+    const rd_wire_fields fields = {
+        htonl(RD_FRAME_MAGIC), htonl(width), htonl(height), htonl(stride),
+        htonl(format), htonl(flags), htonl(frame_number), htonl(data_size),
+        htonl((uint32_t)(timestamp_us >> 32)), htonl((uint32_t)timestamp_us)
+    };
     memcpy(out, fields, sizeof(fields));
 }
 
 int rd_frame_wire_unpack(const void *payload, uint32_t payload_size, rd_frame_wire_info *out) {
     if (!payload || !out || payload_size < RD_FRAME_WIRE_HEADER_SIZE) return -1;
 
-    uint32_t fields[10];
+    rd_wire_fields fields;
     memcpy(fields, payload, sizeof(fields));
-    for (int i = 0; i < 10; i++) fields[i] = ntohl(fields[i]);
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) fields[i] = ntohl(fields[i]);
 
     if (fields[0] != RD_FRAME_MAGIC) return -1;
-    if (fields[1] == 0 || fields[2] == 0 || fields[1] > 16384 || fields[2] > 16384) return -1;
+    if (!fields[1] || !fields[2] || fields[1] > RD_FRAME_DIM_LIMIT ||
+        fields[2] > RD_FRAME_DIM_LIMIT) return -1;
     uint32_t data_size = fields[7];
     if (!data_size || data_size != payload_size - RD_FRAME_WIRE_HEADER_SIZE) return -1;
 

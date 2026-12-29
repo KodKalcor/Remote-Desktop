@@ -1,6 +1,7 @@
 /* The portable endpoints speak RD2 directly to the C Windows client.
  * A worker owns the socket until TLS has finished. The UI owns it thereafter. */
 #include "portable.h"
+#include "rd_size.h"
 #include "rd_pair.h"
 #include <errno.h>
 #ifdef _WIN32
@@ -267,21 +268,23 @@ int rd_open(App *a) {
 }
 int rd_send(App *a,int type,const void *data,unsigned len) {
     Link *l=a->link;
-    if(!l||l->worker||len>RD_MAX_PAYLOAD)return -1;
+    if(!l||l->worker||len>RD_MAX_PAYLOAD||(len&&!data))return -1;
     rd_message_header h={htonl(len),htons(type),htons(RD_PROTOCOL_VERSION)};
-    unsigned char *packet=malloc(len+8);
+    size_t bytes;
+    if(!rd_size_add(sizeof(h),len,&bytes))return -1;
+    unsigned char *packet=malloc(bytes);
     if(!packet)return -1;
-    memcpy(packet,&h,8);
-    if(len)memcpy(packet+8,data,len);
-    unsigned pos=0;
-    while(pos<len+8) {
-        int n=mbedtls_ssl_write(&l->ssl,packet+pos,len+8-pos);
+    memcpy(packet,&h,sizeof(h));
+    if(len)memcpy(packet+sizeof(h),data,len);
+    size_t pos=0;
+    while(pos<bytes) {
+        int n=mbedtls_ssl_write(&l->ssl,packet+pos,bytes-pos);
         if(n==MBEDTLS_ERR_SSL_WANT_WRITE && wait_io(l,POLLOUT,1000)>0)continue;
         if(n<=0)break;
         pos+=n;
     }
     free(packet);
-    if(pos!=len+8){a->state=ENDED;return -1;}
+    if(pos!=bytes){a->state=ENDED;return -1;}
     return 0;
 }
 int rd_poll(App *a) {
@@ -311,7 +314,7 @@ int rd_poll(App *a) {
     }
     for(int k=0;k<48;++k) {
         if(l->cap-l->have<16384) {
-            if(l->have>RD_MAX_PAYLOAD+8)return -1;
+            if(l->have>RD_MAX_PAYLOAD+sizeof(rd_message_header))return -1;
             unsigned cap=l->have+32768;
             void *p=realloc(l->buf,cap);if(!p)return -1;
             l->buf=p;l->cap=cap;
@@ -320,12 +323,13 @@ int rd_poll(App *a) {
         if(n==MBEDTLS_ERR_SSL_WANT_READ || n==MBEDTLS_ERR_SSL_WANT_WRITE)break;
         if(n<=0)return -1;
         l->have+=n;
-        while(l->have>=8) {
+        while(l->have>=sizeof(rd_message_header)) {
             rd_message_header h;
-            memcpy(&h,l->buf,8);
+            memcpy(&h,l->buf,sizeof(h));
             unsigned len=ntohl(h.payload_size);
             if(ntohs(h.version)!=RD_PROTOCOL_VERSION || len>RD_MAX_PAYLOAD)return -1;
-            if(l->have<len+8)break;
+            size_t bytes=sizeof(h)+len;
+            if(l->have<bytes)break;
             a->last=SDL_GetTicks();
             int type=ntohs(h.type);
             if(type==RD_MSG_SWITCH_LOGIN) {
@@ -346,9 +350,9 @@ int rd_poll(App *a) {
                 if(len||!a->hosting||a->password_login||a->state!=APPROVE||
                    (a->method!=RD_TEMPORARY&&a->method!=RD_PERSONAL))return -1;
                 a->password_login=1;
-            } else if(rd_receive(a,type,l->buf+8,len))return -1;
-            l->have-=len+8;
-            memmove(l->buf,l->buf+len+8,l->have);
+            } else if(rd_receive(a,type,l->buf+sizeof(h),len))return -1;
+            l->have-=(unsigned)bytes;
+            memmove(l->buf,l->buf+bytes,l->have);
         }
     }
     return SDL_GetTicks()-a->last>(a->state==ACTIVE?120000u:65000u)?-1:0;

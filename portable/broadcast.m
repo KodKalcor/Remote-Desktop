@@ -108,10 +108,11 @@ static void append_jpeg(void *ctx,void *buf,int n) {
     int w,h;
     NSData *rgb=rgb_frame(CMSampleBufferGetImageBuffer(sample),&w,&h);
     if(!rgb||w<=0||h<=0)return;
-    NSMutableData *data=[NSMutableData dataWithLength:40];
+    NSMutableData *data=[NSMutableData dataWithLength:RD_FRAME_WIRE_HEADER_SIZE];
     if(!stbi_write_jpg_to_func(append_jpeg,(__bridge void*)data,w,h,3,rgb.bytes,70))return;
+    if(data.length<=RD_FRAME_WIRE_HEADER_SIZE||data.length>RD_MAX_PAYLOAD)return;
     rd_frame_wire_pack(data.mutableBytes,w,h,w*4,0,RD_FRAME_FLAG_JPEG,++peer.seq,
-        (uint64_t)peer.last_frame*1000,(uint32_t)data.length-40);
+        (uint64_t)peer.last_frame*1000,(uint32_t)data.length-RD_FRAME_WIRE_HEADER_SIZE);
     if(rd_send(&peer,RD_MSG_SCREEN_FRAME,data.bytes,(unsigned)data.length))[self shutdown:YES];
 }
 - (void)processSampleBuffer:(CMSampleBufferRef)sample withType:(RPSampleBufferType)type {

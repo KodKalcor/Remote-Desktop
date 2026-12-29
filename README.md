@@ -12,11 +12,11 @@
 **Remote Desktop** позволяет показать экран через интернет, передать управление мышью и клавиатурой, обменяться файлами и сообщениями. Введите ID и запросите доступ у владельца или войдите по паролю.
 
 <p align="center">
-  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64-user.msi"><b>Установить для Windows x64 · 1.2.0</b></a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64.msi">MSI со службой</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64.zip">Windows ZIP</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-android-arm64.apk">Android APK</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.2.0">Linux, macOS и iOS</a>
+  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64-user.msi"><b>Установить для Windows x64 · 1.3.0</b></a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64.msi">MSI со службой</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-win64.zip">Windows ZIP</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.0/Remote-Desktop-1.3.0-android-arm64.apk">Android APK</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.3.0">Linux, macOS и iOS</a>
 </p>
 
 <p align="center"><img src="res/windows-home.png" alt="Главное окно Remote Desktop в Windows" width="900"></p>
@@ -102,7 +102,7 @@
 Для ручной проверки скачайте `RemoteDesktop.files` из того же выпуска. Из доверенной копии исходников выполните в PowerShell 7.2 или новее команду ниже, указав свои пути к файлам. Подойдут и архивы с GitHub, и отдельные EXE.
 
 ```powershell
-.\windows\Verify-Release.ps1 -Version 1.2.0 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
+.\windows\Verify-Release.ps1 -Version 1.3.0 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
 ```
 
 На Linux и macOS приложению нужен доступ на запись в папку установки. Android может запросить разрешение на установку. Для перехода со старого отладочного APK с другим ключом может потребоваться удаление прежней версии вместе с её данными. На iPhone доступна проверка версии с переходом на GitHub. Для установки на устройство нужна подпись Apple.
@@ -222,7 +222,7 @@ docker build -t rd-relay .
 docker run -d --name rd-relay --restart unless-stopped --read-only --cap-drop ALL -p 21118:21118/tcp rd-relay
 ```
 
-Без Docker в Linux выполните `cmake -S . -B build && cmake --build build`, затем запустите `./build/rd-relay`. На сервере Windows запустите `bin/rd-relay.exe`. Каждый ретранслятор допускает до 60 TCP-соединений, включая ожидающие и межсерверные. Регистрация ID открыта, поэтому при публичном размещении следите за расходом трафика.
+Для сборки узлов в Linux нужен компилятор C23. С установленным GCC 14 выполните `CC=gcc-14 cmake -S . -B build && cmake --build build`, затем запустите `./build/rd-relay`. На сервере Windows запустите `bin/rd-relay.exe`. Каждый ретранслятор допускает до 60 TCP-соединений, включая ожидающие и межсерверные. Регистрация ID открыта, поэтому при публичном размещении следите за расходом трафика.
 
 **Два сервера.** На каждом запустите `rd-relay --peer IPv4:21118`, подставив внешний IPv4 другого сервера. Оба узла должны видеть реальные адреса друг друга. Для автозапуска в Linux установите программу в `/usr/local/bin/rd-relay`, а [файл службы](deploy/rd-relay.service) в `/etc/systemd/system/`. В `/etc/rd-relay.conf` задайте `RD_PEER_ARGS="--peer 192.0.2.2:21118"`, заменив пример адресом второго узла. Выполните `systemctl daemon-reload` и `systemctl enable --now rd-relay`.
 
@@ -288,13 +288,13 @@ relay=one.example.org:21118,two.example.org:21118
 
 ## Сборка для Windows
 
-Для сборки нужны CMake 3.20 или новее, компилятор C11, Mbed TLS 3.6 и libjpeg-turbo 3. Установите зависимости в терминале **MSYS2 MINGW64**.
+Клиенты, серверы и тесты на C собираются в режиме **ISO C23**. Нужны CMake 3.21 или новее, GCC 14 или новее, Mbed TLS 3.6 и libjpeg-turbo 3. Установите зависимости в терминале **MSYS2 MINGW64**.
 
 ```bash
 pacman -S --needed mingw-w64-x86_64-{gcc,cmake,ninja,mbedtls,libjpeg-turbo}
 ```
 
-Откройте PowerShell в корне проекта. При первой сборке CMake скачает yyjson 0.13.0 и проверит контрольную сумму архива.
+Откройте PowerShell в корне проекта. Если вы меняли компилятор, выберите новую папку сборки. CMake проверит поддержку C23 и контрольные суммы загружаемых зависимостей. В журнале возможен флаг `-std=c2x`. Сборка требует `__STDC_VERSION__` не ниже `202311L` и проверяет возможности языка на коротком примере.
 
 ```powershell
 $env:Path = "C:\msys64\mingw64\bin;$env:Path"

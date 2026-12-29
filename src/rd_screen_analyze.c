@@ -1,7 +1,7 @@
 /*
  * rd_screen_analyze.c - Screen/window/process/UI analysis for the AI SDK.
  *
- * Pure C11, Windows. Provides:
+ * C23, Windows. Provides:
  *   - visible window enumeration (EnumWindows)
  *   - process enumeration (Toolhelp32 + PSAPI)
  *   - foreground window title

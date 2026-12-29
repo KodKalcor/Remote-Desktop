@@ -137,7 +137,7 @@ static void clean(const wchar_t *dir) {
     RemoveDirectoryW(dir);
 }
 static FILE *new_file(const wchar_t *path){
-    /* C11's "x" mode isn't implemented in every Windows CRT. */
+    /* Exclusive fopen mode ("x") isn't implemented in every Windows CRT. */
     int fd=-1;
     if(_wsopen_s(&fd,path,_O_CREAT|_O_EXCL|_O_BINARY|_O_RDWR|_O_NOINHERIT,_SH_DENYRW,
                  _S_IREAD|_S_IWRITE)||fd<0)return NULL;

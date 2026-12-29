@@ -1,4 +1,5 @@
 #include "rd_session.h"
+#include "rd_size.h"
 #include "rd_local.h"
 #include "rd_devices.h"
 #include "rd_audit.h"
@@ -458,7 +459,7 @@ static int send_displays(void) {
     for(int i=0;i<monitor_count;i++) {
         list.width[i]=monitors[i].width;list.height[i]=monitors[i].height;
     }
-    uint8_t bytes[66];
+    uint8_t bytes[RD_DISPLAYS_WIRE_SIZE];
     int n=rd_displays_pack(bytes,&list);
     return n<0?-1:rd_connection_send(session.peer,RD_MSG_DISPLAYS,bytes,n);
 }
@@ -927,7 +928,9 @@ static int swap_monitor(int index) {
     rd_screen_config cfg={.monitor_index=index,.preferred_backend=RD_SCREEN_GDI,
         .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor&&!rd_phone_peer(session.peer)};
     rd_screen_capture *capture=rd_screen_create(&cfg);
-    if(!capture || host_ensure_buffer(&session.pixels,&session.pixel_cap,(size_t)m->width*m->height*4)) {
+    size_t bytes;
+    if(!capture || !rd_bgra_size(m->width,m->height,&bytes) ||
+       host_ensure_buffer(&session.pixels,&session.pixel_cap,bytes)) {
         rd_screen_destroy(capture);return -1;
     }
     release_input();
@@ -1112,9 +1115,10 @@ static int prepare_view(void) {
                               .output_format=RD_FRAME_BGRA32,.capture_cursor=show_cursor&&!rd_phone_peer(session.peer)};
     session.capture=rd_screen_create(&capture);
     session.input=rd_input_create(NULL);
+    size_t bytes;
     if(!session.capture || !session.input || !same_monitor() ||
-       host_ensure_buffer(&session.pixels,&session.pixel_cap,
-                          (size_t)session.monitor.width*session.monitor.height*4))return -1;
+       !rd_bgra_size(session.monitor.width,session.monitor.height,&bytes) ||
+       host_ensure_buffer(&session.pixels,&session.pixel_cap,bytes))return -1;
     return 0;
 }
 

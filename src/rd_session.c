@@ -1,4 +1,5 @@
 #include "rd_session.h"
+#include "rd_size.h"
 #include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +123,9 @@ int rd_frame_encode(rd_image *im, const uint8_t *pixels, unsigned w, unsigned h,
         tj3Set(im->codec, TJPARAM_SUBSAMP, sampling) ||
         tj3Set(im->codec, TJPARAM_NOREALLOC, 1)) return -1;
     size_t n = tj3JPEGBufSize(w, h, sampling);
-    if (!n || n > 64*1024*1024 || resize_image(im, n + RD_FRAME_WIRE_HEADER_SIZE)) return -1;
+    size_t capacity;
+    if (!n || n > 64*1024*1024 || !rd_size_add(n, RD_FRAME_WIRE_HEADER_SIZE, &capacity) ||
+        resize_image(im, capacity)) return -1;
     unsigned char *jpeg = im->pixels + RD_FRAME_WIRE_HEADER_SIZE;
     if (tj3Compress8(im->codec, pixels, w, 0, h, TJPF_BGRA, &jpeg, &n) ||
         n > RD_MAX_PAYLOAD - RD_FRAME_WIRE_HEADER_SIZE) return -1;
@@ -137,7 +140,8 @@ int rd_frame_decode(rd_image *im, const void *payload, uint32_t size, rd_frame_i
     if (rd_frame_wire_unpack(payload, size, &w) || w.width > RD_MAX_DIM || w.height > RD_MAX_DIM ||
         w.stride != w.width*4 || w.format != RD_FRAME_BGRA32) return -1;
     const unsigned char *data = (const unsigned char *)payload + RD_FRAME_WIRE_HEADER_SIZE;
-    size_t n = (size_t)w.stride * w.height;
+    size_t n;
+    if (!rd_bgra_size((int)w.width, (int)w.height, &n)) return -1;
     if (w.flags == RD_FRAME_FLAG_RAW) {
         if (n != w.data_size || resize_image(im,n)) return -1;
         memcpy(im->pixels, data, n);

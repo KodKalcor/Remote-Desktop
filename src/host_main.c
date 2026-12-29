@@ -8,7 +8,7 @@
 #define SERVICE_NAME "RemoteDesktopHost"
 
 static int preview_loop(void) {
-    printf("Remote Desktop Host - C11\n");
+    printf("Remote Desktop Host - C23\n");
     printf("Local preview. No actions are executed.\n");
 
     char line[1024];

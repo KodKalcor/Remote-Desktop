@@ -1,4 +1,5 @@
 #include "portable.h"
+#include "rd_size.h"
 #include <signal.h>
 #include <ctype.h>
 #include <math.h>
@@ -171,7 +172,7 @@ static void approve(int control) {
     unsigned char access=app.access;
     if(rd_send(&app,RD_MSG_ACCESS,&access,1))return;
     if(app.displays.count&&rd_supports_displays(&app)) {
-        uint8_t list[66];
+        uint8_t list[RD_DISPLAYS_WIRE_SIZE];
         int n=rd_displays_pack(list,&app.displays);
         if(n<0||rd_send(&app,RD_MSG_DISPLAYS,list,n)){stop("Display list unavailable");return;}
     }
@@ -455,8 +456,10 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         rd_frame_wire_info f;
         int w,h,c;
         if(rd_frame_wire_unpack(p,n,&f)||f.width>4096||f.height>4096||f.flags!=RD_FRAME_FLAG_JPEG||
-           !stbi_info_from_memory(p+40,n-40,&w,&h,&c) || w!=(int)f.width || h!=(int)f.height)return -1;
-        unsigned char *pixels=stbi_load_from_memory(p+40,n-40,&w,&h,&c,4);
+           f.data_size>RD_MAX_PAYLOAD)return -1;
+        const unsigned char *jpeg=p+RD_FRAME_WIRE_HEADER_SIZE;
+        if(!stbi_info_from_memory(jpeg,f.data_size,&w,&h,&c) || w!=(int)f.width || h!=(int)f.height)return -1;
+        unsigned char *pixels=stbi_load_from_memory(jpeg,f.data_size,&w,&h,&c,4);
         if(!pixels)return -1;
         int first=!a->image;
         if(first || w!=a->w || h!=a->h) {
@@ -470,7 +473,7 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
         stbi_image_free(pixels);
 #ifdef RD_PHONE
         if(!err){
-            media_frame(p+40,n-40);
+            media_frame(jpeg,f.data_size);
             if(first&&!ph.panel&&ph.auto_keyboard&&can_drive())keypad(SOFT_KEYS);
         }
 #endif
@@ -486,17 +489,21 @@ int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     return 0;
 #endif
 }
-typedef struct {unsigned char *p;unsigned size,capacity;int bad;} Frame;
+typedef struct {unsigned char *p;size_t size,capacity;bool bad;} Frame;
 static void write_jpg(void *ctx,void *buf,int n) {
     Frame *f=ctx;
-    if(f->bad||n<0 || (unsigned)n>RD_MAX_PAYLOAD-f->size){f->bad=1;return;}
-    if(f->size+n>f->capacity) {
-        f->capacity=(f->size+n)*2+16384;
-        unsigned char *p=realloc(f->p,f->capacity);
-        if(!p){f->bad=1;return;}
+    if(f->bad||!n)return;
+    size_t end;
+    if(n<0||!rd_size_add(f->size,(size_t)n,&end)||end>RD_MAX_PAYLOAD){f->bad=true;return;}
+    if(end>f->capacity) {
+        size_t capacity=end*2+16384;
+        if(capacity>RD_MAX_PAYLOAD)capacity=RD_MAX_PAYLOAD;
+        unsigned char *p=realloc(f->p,capacity);
+        if(!p){f->bad=true;return;}
+        f->capacity=capacity;
         f->p=p;
     }
-    memcpy(f->p+f->size,buf,n);f->size+=n;
+    memcpy(f->p+f->size,buf,n);f->size=end;
 }
 static void capture(App *a) {
     int w,h;unsigned char *rgb=NULL;
@@ -510,13 +517,14 @@ static void capture(App *a) {
         strcpy(a->status,"Завершить сеанс можно в уведомлении");
     }
 #endif
-    Frame f={.size=40};
+    Frame f={.size=RD_FRAME_WIRE_HEADER_SIZE};
     int ok=stbi_write_jpg_to_func(write_jpg,&f,w,h,3,rgb,rd_pacing_quality(&a->pace,a->quality));
     free(rgb);
     if(!ok||f.bad||!f.p){free(f.p);stop("Cannot encode frame");return;}
-    rd_frame_wire_pack(f.p,w,h,w*4,0,RD_FRAME_FLAG_JPEG,++a->seq,(uint64_t)SDL_GetTicks()*1000,f.size-40);
+    rd_frame_wire_pack(f.p,w,h,w*4,0,RD_FRAME_FLAG_JPEG,++a->seq,(uint64_t)SDL_GetTicks()*1000,
+                       (uint32_t)(f.size-RD_FRAME_WIRE_HEADER_SIZE));
     rd_pacing_sent(&a->pace,a->seq,SDL_GetTicks64());
-    rd_send(a,RD_MSG_SCREEN_FRAME,f.p,f.size);free(f.p);
+    rd_send(a,RD_MSG_SCREEN_FRAME,f.p,(unsigned)f.size);free(f.p);
 }
 static int vk(SDL_Keycode k) {
     if(k>='a'&&k<='z')return k-32;
