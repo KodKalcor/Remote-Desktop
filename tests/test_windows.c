@@ -125,7 +125,14 @@ static int file_round_trip(int mode) {
     if (!dialog_file(from_host?prompt_for(client.dwProcessId,NULL):prompt_for(server.dwProcessId,panel),dst)) {
         fprintf(stderr,"Save dialog missing\n"); DeleteFileW(src); return 0;
     }
-    for (int i=0;i<400 && GetFileAttributesW(dst)==INVALID_FILE_ATTRIBUTES;++i) {
+    /* A completed transfer is renamed through its exclusive file handle.
+       The final name can be visible just before the receiver closes it. */
+    DWORD open_error=ERROR_FILE_NOT_FOUND;
+    for (int i=0;i<400;++i) {
+        f=CreateFileW(dst,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+        if (f!=INVALID_HANDLE_VALUE) break;
+        open_error=GetLastError();
+        if (open_error!=ERROR_FILE_NOT_FOUND && open_error!=ERROR_SHARING_VIOLATION) break;
         if (i%60==59) {
             char msg[512];
             wchar_t status[256]={0};
@@ -135,9 +142,8 @@ static int file_round_trip(int mode) {
         }
         Sleep(50);
     }
-    f=CreateFileW(dst,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
     if (f==INVALID_HANDLE_VALUE) {
-        fprintf(stderr,"File not delivered\n");
+        fprintf(stderr,"Cannot open delivered file (Windows error %lu)\n",open_error);
         DeleteFileW(src);
         return 0;
     }
