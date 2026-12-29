@@ -281,7 +281,14 @@ static void paint_button(HWND w,face *f) {
     int tab=selected||f->style==RD_TAB;
     COLORREF base=f->side?SIDE:PAPER,fg=INK,bg=base,border=bg;
     rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
-    if(f->style==RD_DEVICE) {
+    if(f->style==RD_NAV||f->style==RD_NAV_ACTIVE) {
+        int current=f->style==RD_NAV_ACTIVE;
+        COLORREF tint=current||hot?BRAND:INK;
+        if(current||hot)rd_box(&p,0,1,p.w,p.h-2,7,current?SOFT:SIDE,current?SOFT:SIDE);
+        if(current)rd_box(&p,0,8,3,p.h-16,1,BRAND,BRAND);
+        rd_glyph(&p,14,(p.h-16)/2,16,f->icon,current||hot?BRAND:MUTED);
+        rd_label(&p,42,0,p.w-46,p.h,text,15,current?600:400,tint,0);
+    }else if(f->style==RD_DEVICE) {
         int j=(GetDlgCtrlID(w)-3100)%3;
         COLORREF fill=j==0?RGB(16,91,174):j==1?RGB(18,112,119):RGB(89,79,167);
         COLORREF glow=j==0?RGB(49,135,222):j==1?RGB(32,152,145):RGB(122,111,203);
@@ -406,11 +413,11 @@ HWND rd_button(HWND w,int id,const wchar_t *title,enum rd_variant style,wchar_t 
     return h;
 }
 
-void rd_device_tile(HWND window,const char *id,int active,uint64_t last){
+void rd_device_tile(HWND window,const char *id,int active,uint64_t last,int preview){
     DWORD_PTR ptr=0;
     if(!GetWindowSubclass(window,face_handler,1,&ptr)||!ptr||strlen(id)!=9)return;
     face *f=(face *)ptr;
-    uint64_t stamp=rd_preview_stamp(id);
+    uint64_t stamp=preview?rd_preview_stamp(id):0;
     if(f->stamp!=stamp||strcmp(f->peer,id)){
         rd_preview_free(f->preview);
         f->preview=stamp?rd_preview_load(id):NULL;

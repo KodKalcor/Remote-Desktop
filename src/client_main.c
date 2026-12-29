@@ -53,6 +53,7 @@ static size_t snapshot_size;
 static int agent_limited;
 static rd_transfer file;
 static rd_sound *audio;
+static int session_volume=100;
 static uint8_t want_audio;
 static rd_record *recording;
 static int automatic_out,per_device,record_attempted;
@@ -126,6 +127,7 @@ static void settings(const rd_ui_config *config,void *ctx) {
     per_device=config->per_device;
     if(!dialing&&peer&&peer->authenticated)profile_quality(1);
     want_audio=!!config->enable_audio;
+    session_volume=config->volume;
     if (!want_audio) rd_sound_close(&audio);
     if (!dialing && peer && (access & RD_ACCESS_SOUND))
         rd_connection_send(peer,RD_MSG_SOUND_REQUEST,&want_audio,1);
@@ -239,7 +241,7 @@ static int receive_message(rd_connection *c,const rd_message_header *h,const voi
 
     switch (h->type) {
     case RD_MSG_SOUND:
-        if ((access & RD_ACCESS_SOUND) && want_audio && rd_sound_play(&audio,data,h->payload_size)) {
+        if ((access & RD_ACCESS_SOUND) && want_audio && rd_sound_play(&audio,data,h->payload_size,session_volume)) {
             rd_sound_close(&audio);
             want_audio=0;
             rd_connection_send(c,RD_MSG_SOUND_REQUEST,&want_audio,1);

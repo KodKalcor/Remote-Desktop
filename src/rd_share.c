@@ -1,4 +1,5 @@
 #include "rd_session.h"
+#include "rd_local.h"
 #include "rd_devices.h"
 #include "rd_audit.h"
 #include "rd_scope.h"
@@ -416,7 +417,8 @@ static void controls(void) {
     enable(1121,!session.peer && *device_id);
     enable(1125,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
     enable(1111,accepting);
-    enable(1112,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE));
+    enable(1112,paired && !session.files_only && (session.access & RD_ACCESS_EXCHANGE) &&
+           rd_desktop_flag(L"clipboard",1));
     enable(1113,paired && (session.access & RD_ACCESS_EXCHANGE));
     enable(1135,paired && (session.access & RD_ACCESS_EXCHANGE));
     enable(1114,paired);
@@ -1568,6 +1570,23 @@ HWND rd_share_create(HWND parent) {
     return CreateDialogParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(105),parent,host_proc,0);
 }
 int rd_share_has_peer(void){return session.peer!=NULL||ticking;}
+int rd_share_can_configure(void){
+    return panel&&!outgoing&&!suspended&&!closing&&!rd_share_has_peer();
+}
+int rd_share_change_requests(unsigned previous,unsigned next) {
+    if(next>2||!rd_share_can_configure())return -1;
+    /* A password or trusted-device choice may have changed in another
+       dialog. Only edit the one field that belongs to this page. */
+    rd_policy latest={0};
+    int ok=rd_policy_read(&latest)>=0 && latest.requests==previous;
+    if(ok){
+        latest.requests=next;
+        ok=!rd_policy_write(&latest);
+    }
+    SecureZeroMemory(&latest,sizeof(latest));
+    if(ok){retire(1);status(L"Настройки доступа сохранены.");}
+    return ok?0:-1;
+}
 int rd_share_stop(void) {
     closing=1;
     if(ticking && session.server) {

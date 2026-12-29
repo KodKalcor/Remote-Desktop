@@ -2,6 +2,7 @@
  * disposable GitHub runner and only tests its own per-user installation. */
 #define UNICODE
 #include <windows.h>
+#include <commctrl.h>
 #include <stdio.h>
 #include <wchar.h>
 #define CHECK(v) do{if(!(v)){fprintf(stderr,"%s failed at %d, OS error %lu\n",#v,__LINE__,GetLastError());return 1;}}while(0)
@@ -28,33 +29,78 @@ static int access_settings(HWND client,int save) {
         Sleep(25);
     }
     CHECK(dialog&&GetDlgItem(dialog,1814));
-    if(save) {
+    if(save>0) {
         for(int i=1811;i<=1812;i++)
             CHECK(SendDlgItemMessageW(dialog,i,WM_SETTEXT,0,(LPARAM)L"test-upgrade-policy"));
         CHECK(SendDlgItemMessageW(dialog,1814,CB_SETCURSEL,1,0)==1);
         CHECK(SendDlgItemMessageW(dialog,1815,CB_SETCURSEL,2,0)==2);
     }else{
         CHECK(SendDlgItemMessageW(dialog,1814,CB_GETCURSEL,0,0)==1);
-        CHECK(SendDlgItemMessageW(dialog,1815,CB_GETCURSEL,0,0)==2);
+        CHECK(SendDlgItemMessageW(dialog,1815,CB_GETCURSEL,0,0)==(save<0?1:2));
         CHECK(IsWindowEnabled(GetDlgItem(dialog,1813)));
         for(int i=1811;i<=1812;i++)CHECK(!SendDlgItemMessageW(dialog,i,WM_GETTEXTLENGTH,0,0));
     }
-    SendMessageW(dialog,WM_COMMAND,save?IDOK:IDCANCEL,0);
+    SendMessageW(dialog,WM_COMMAND,save>0?IDOK:IDCANCEL,0);
     for(int i=0;i<100&&IsWindow(dialog);i++)Sleep(20);
     CHECK(!IsWindow(dialog));
     return 0;
 }
+/* Run only against the tabbed desktop. The same driver also handles
+ * upgrades from releases which still use a modal settings window. */
+static int desktop_preferences(HWND client,const wchar_t *ini){
+    static const struct {int page,id;const wchar_t *key;int initial;} toggles[]={
+        {2100,2140,L"previews",1},{2052,2141,L"originalSize",0},{2052,2142,L"startFullscreen",0},
+        {2054,2146,L"downloads",0},{2054,2147,L"clipboard",1},{2101,2155,L"acceptPrint",1}
+    };
+    for(int pass=0;pass<3;pass++){
+        SendMessageW(client,WM_COMMAND,1004,0);
+        HWND tab=GetDlgItem(client,3400),body=GetDlgItem(tab,3401);
+        CHECK(tab&&body&&IsWindowVisible(body));
+        for(size_t n=0;n<ARRAYSIZE(toggles);n++){
+            int id=toggles[n].id,value=toggles[n].initial^(pass==2);
+            SendMessageW(tab,WM_COMMAND,toggles[n].page,0);
+            CHECK(IsWindowVisible(GetDlgItem(body,id))&&!!IsDlgButtonChecked(body,id)==value);
+            CHECK(GetPrivateProfileIntW(L"desktop",toggles[n].key,9,ini)==(UINT)value);
+            if(pass!=2){
+                SendDlgItemMessageW(body,id,BM_CLICK,0,0);
+                CHECK(!!IsDlgButtonChecked(body,id)!=value);
+            }
+        }
+        SendMessageW(tab,WM_COMMAND,2053,0);
+        CHECK(SendDlgItemMessageW(body,2143,TBM_GETPOS,0,0)==(pass==2?37:100));
+        if(pass!=2){
+            SendDlgItemMessageW(body,2143,TBM_SETPOS,TRUE,37);
+            SendMessageW(body,WM_HSCROLL,TB_ENDTRACK,(LPARAM)GetDlgItem(body,2143));
+        }
+        SendMessageW(tab,WM_COMMAND,2051,0);
+        CHECK(IsWindowVisible(GetDlgItem(body,2161))&&IsDlgButtonChecked(body,pass==2?2160:2161));
+        if(pass!=2)SendDlgItemMessageW(body,2160,BM_CLICK,0,0);
+        CHECK(IsDlgButtonChecked(body,2160));
+        SendMessageW(body,WM_VSCROLL,SB_BOTTOM,0);
+        CHECK(GetScrollPos(body,SB_VERT)>0);
+        SendMessageW(body,WM_VSCROLL,SB_TOP,0);
+        CHECK(!GetScrollPos(body,SB_VERT));
+        SendMessageW(tab,WM_COMMAND,pass==1?IDOK:IDCANCEL,0);
+        CHECK(!IsWindow(tab));
+    }
+    CHECK(GetPrivateProfileIntW(L"desktop",L"volume",0,ini)==37);
+    CHECK(GetPrivateProfileIntW(L"updates",L"mode",9,ini)==2&&!stage_created());
+    return 0;
+}
 static int settings_test(HWND client,const wchar_t *ini){
+    int modern=0;
     for(int pass=0;pass<2;pass++){
         CHECK(PostMessageW(client,WM_COMMAND,1004,0));
-        HWND dialog=NULL;
+        HWND dialog=NULL,tab=NULL;
         for(int i=0;i<200;i++){
-            dialog=visible(L"#32770");
-            if(dialog&&GetDlgItem(dialog,2074))break;
+            tab=GetDlgItem(client,3400);
+            dialog=tab?GetDlgItem(tab,3401):visible(L"#32770");
+            if(dialog&&GetDlgItem(dialog,2074)&&IsWindowVisible(dialog))break;
             Sleep(25);
         }
         CHECK(dialog&&GetDlgItem(dialog,2074));
-        SendMessageW(dialog,WM_COMMAND,2058,0);
+        modern=tab!=NULL;
+        SendMessageW(tab?tab:dialog,WM_COMMAND,2058,0);
         CHECK(IsDlgButtonChecked(dialog,2072)&&IsWindowVisible(GetDlgItem(dialog,2074))&&
               IsWindowEnabled(GetDlgItem(dialog,2074)));
         for(int id=2072;id>=2070;id--){
@@ -65,9 +111,11 @@ static int settings_test(HWND client,const wchar_t *ini){
             CHECK(wcsstr(help,id==2072?L"отключены":id==2071?L"перезапустим":L"согласие"));
         }
         if(pass)SendDlgItemMessageW(dialog,2072,BM_CLICK,0,0);
-        SendMessageW(dialog,WM_COMMAND,pass?IDOK:IDCANCEL,0);
+        SendMessageW(tab?tab:dialog,WM_COMMAND,pass?IDOK:IDCANCEL,0);
         CHECK(GetPrivateProfileIntW(L"updates",L"mode",9,ini)==2&&!stage_created());
     }
+    CHECK(!access_settings(client,1)&&!access_settings(client,0));
+    if(modern)CHECK(!desktop_preferences(client,ini)&&!access_settings(client,-1));
     return 0;
 }
 int main(int argc,char **argv){
@@ -121,14 +169,16 @@ int main(int argc,char **argv){
         int restarted=WaitForSingleObject(pi.hProcess,0)==WAIT_OBJECT_0;
         if(settings&&client){
             CHECK(!stage&&!restarted&&!settings_test(client,ini));
-            CHECK(!access_settings(client,1)&&!access_settings(client,0));
             success=1;break;
         }
+        HWND settings_tab=client?GetDlgItem(client,3400):NULL;
+        if(!popup&&manual&&clicked==1&&settings_tab&&IsWindowVisible(settings_tab))
+            popup=GetDlgItem(settings_tab,3401);
         if(popup){
             wchar_t caption[128]={0};
             GetWindowTextW(popup,caption,128);
             if(manual&&clicked==1&&GetDlgItem(popup,2074)){
-                SendMessageW(popup,WM_COMMAND,2058,0);
+                SendMessageW(settings_tab?settings_tab:popup,WM_COMMAND,2058,0);
                 CHECK(IsDlgButtonChecked(popup,2072)&&IsWindowVisible(GetDlgItem(popup,2074))&&
                       IsWindowEnabled(GetDlgItem(popup,2074)));
                 CHECK(!stage&&!restarted);

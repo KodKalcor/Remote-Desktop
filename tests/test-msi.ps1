@@ -61,6 +61,23 @@ foreach($version in $before,$after){
     if($exes.Name -notcontains 'rd-client.exe' -or $exes.Name -notcontains 'rd-mcp.exe' -or
        ($exes.Name -contains 'rd-service.exe') -eq $user){throw 'Wrong edition installed'}
     if($exes | Where-Object {$_.VersionInfo.ProductVersion -ne $version}){throw 'Wrong version installed'}
+    if([version]$version -ge [version]'1.2.0'){
+        foreach($file in $exes){
+            $info=$file.VersionInfo
+            if($info.CompanyName -ne 'VARNETH INTERACTIVE' -or
+               $info.Comments -notlike '*https://varneth.ru/*' -or $info.OriginalFilename -ne $file.Name){
+                throw "Incorrect publisher or filename on $($file.Name)"
+            }
+        }
+        $hive=if($user){'HKCU:'}else{'HKLM:'}
+        $key="$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        $record=@(Get-ItemProperty "$key\*" | Where-Object {
+            $_.DisplayName -like 'Remote Desktop*' -and $_.DisplayVersion -eq $version
+        })
+        if($record.Count -ne 1 -or $record[0].Publisher -ne 'VARNETH INTERACTIVE' -or
+            $record[0].URLInfoAbout -ne 'https://varneth.ru/'){throw 'Missing Windows Installer publisher metadata'}
+        "Checked publisher and website for $suffix and $($exes.Count) installed binaries"
+    }
     if(Get-Service KodKalcorRemoteDesktop -ErrorAction SilentlyContinue){throw 'Service installed without an opt-in'}
     "Checked $suffix version $version"
 }

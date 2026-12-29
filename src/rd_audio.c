@@ -111,7 +111,8 @@ int rd_sound_send(rd_sound *s,rd_connection *peer) {
     return 0;
 }
 
-int rd_sound_play(rd_sound **sink,const void *payload,size_t size) {
+int rd_sound_play(rd_sound **sink,const void *payload,size_t size,int volume) {
+    if(volume<0||volume>100)return -1;
     if (!payload || size<8 || (size%4) || size>4+AUDIO_FRAMES*4) return -1;
     uint32_t rate;
     memcpy(&rate,payload,4);
@@ -135,6 +136,9 @@ int rd_sound_play(rd_sound **sink,const void *payload,size_t size) {
         if (h->dwFlags&WHDR_INQUEUE) continue;
         if (h->dwFlags&WHDR_PREPARED) waveOutUnprepareHeader(s->player,h,sizeof(*h));
         memcpy(s->samples[i],(const BYTE*)payload+4,size-4);
+        /* Scale this connection's PCM. Never alter system or device volume. */
+        if(volume<100)for(size_t n=0;n<(size-4)/sizeof(int16_t);n++)
+            s->samples[i][n]=(int16_t)((int)s->samples[i][n]*volume/100);
         *h=(WAVEHDR){.lpData=(char*)s->samples[i],.dwBufferLength=(DWORD)size-4};
         if (waveOutPrepareHeader(s->player,h,sizeof(*h)) ||
             waveOutWrite(s->player,h,sizeof(*h))) return -1;

@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
-project(remote_desktop VERSION 1.1.0 LANGUAGES C)
+project(remote_desktop VERSION 1.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_executable(rd-relay src/relay_main.c)
 add_executable(rd-stun src/stun_main.c)
+foreach(node rd-relay rd-stun)
+    target_compile_definitions(${node} PRIVATE RD_VERSION="${PROJECT_VERSION}")
+endforeach()
 target_include_directories(rd-relay PRIVATE include)
 if(NOT WIN32)
     install(TARGETS rd-relay rd-stun RUNTIME DESTINATION bin)
@@ -99,6 +102,7 @@ add_library(rd_core
     src/rd_input.c
     src/rd_encode.c
     src/rd_ui.c
+    src/rd_settings.c
     src/rd_home.c
     src/rd_tabs.c
     src/rd_preview.c
@@ -125,7 +129,7 @@ foreach(address IN LISTS relay_addresses)
     endif()
 endforeach()
 target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
-set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_tabs.c src/rd_home.c
+set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_settings.c src/rd_tabs.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)
@@ -186,17 +190,25 @@ if(MINGW)
 endif()
 add_executable(rd-mcp src/mcp_main.c res/tool.rc)
 target_sources(rd-relay PRIVATE res/tool.rc)
+target_sources(rd-stun PRIVATE res/tool.rc)
 target_include_directories(rd-mcp PRIVATE res)
 target_include_directories(rd-relay PRIVATE res)
+target_include_directories(rd-stun PRIVATE res)
 set_source_files_properties(res/tool.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.ico")
 set_property(SOURCE res/desktop.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/desktop.ico")
 target_link_libraries(rd-mcp PRIVATE rd_core yyjson)
 target_compile_definitions(rd-mcp PRIVATE RD_VERSION="${PROJECT_VERSION}")
 
-configure_file(res/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
-foreach(app rd-client rd-host rd-relay rd-service rd-mcp)
-    target_sources(${app} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
-endforeach()
+function(rd_windows_version app description)
+    configure_file(res/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/${app}-version.rc" @ONLY)
+    target_sources(${app} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${app}-version.rc")
+endfunction()
+rd_windows_version(rd-client "Remote Desktop")
+rd_windows_version(rd-host "Remote Desktop Host")
+rd_windows_version(rd-relay "Remote Desktop Relay")
+rd_windows_version(rd-service "Remote Desktop Service")
+rd_windows_version(rd-mcp "Remote Desktop Agent Tools")
+rd_windows_version(rd-stun "Remote Desktop STUN")
 include(CTest)
 if (BUILD_TESTING)
     add_executable(rd_tests tests/test_core.c)
@@ -280,12 +292,12 @@ install(TARGETS rd-host rd-client rd-relay rd-mcp rd-service RUNTIME DESTINATION
 install(FILES res/rd-server.ini.example DESTINATION bin COMPONENT desktop)
 install(FILES deploy/rd-relay.service deploy/rd-stun.service deploy/STUN.md DESTINATION deploy COMPONENT desktop)
 install(FILES windows/Setup-RemoteDesktop.ps1 windows/README.md DESTINATION Windows COMPONENT desktop)
-install(FILES README.md CHANGELOG.md DESTINATION . COMPONENT desktop)
+install(FILES README.md CHANGELOG.md PUBLISHER.txt DESTINATION . COMPONENT desktop)
 install(FILES docs/README-EN.md DESTINATION docs COMPONENT desktop)
 install(FILES portable/README.md portable/RemoteDesktop.entitlements portable/CMakeLists.txt DESTINATION portable COMPONENT desktop)
 install(FILES res/logo-header.svg res/windows-home.png res/mobile-home.png res/mobile-menu.png res/mobile-access.png
     res/mobile-session.png res/mobile-screens.png res/mobile-keys.png res/windows-updates.png
-    res/mobile-updates.png res/windows-access.png res/mobile-request.png DESTINATION res COMPONENT desktop)
+    res/windows-settings.png res/desktop-security.png res/mobile-updates.png res/windows-access.png res/mobile-request.png DESTINATION res COMPONENT desktop)
 install(FILES "${juice_SOURCE_DIR}/LICENSE" DESTINATION licenses/libjuice COMPONENT desktop)
 install(FILES "${yyjson_SOURCE_DIR}/LICENSE" DESTINATION licenses/yyjson COMPONENT desktop)
 install(FILES "${qr_SOURCE_DIR}/c/qrcodegen.h" DESTINATION licenses/qrcodegen COMPONENT desktop)

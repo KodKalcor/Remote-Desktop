@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Remote Desktop" Language="1049" Codepage="1251"
-           Version="$(var.Version)" Manufacturer="KodKalcor" UpgradeCode="7C9B5179-09DD-4D0A-884A-17F246AAF8B9">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="1251"/>
+           Version="$(var.Version)" Manufacturer="VARNETH INTERACTIVE" UpgradeCode="7C9B5179-09DD-4D0A-884A-17F246AAF8B9">
+    <Package Manufacturer="VARNETH INTERACTIVE" Comments="Remote Desktop | https://varneth.ru/" InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="1251"/>
     <!-- Keep shared component references alive while replacing the previous MSI.
          The background service is installed only through an explicit local choice. -->
     <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Уже установлена более новая версия Remote Desktop."/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="desktop.ico" SourceFile="res\desktop.ico"/>
     <Property Id="ARPPRODUCTICON" Value="desktop.ico"/>
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/KodKalcor/Remote-Desktop"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://varneth.ru/"/>
+    <Property Id="ARPHELPLINK" Value="https://github.com/KodKalcor/Remote-Desktop/issues"/>
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/KodKalcor/Remote-Desktop/releases/latest"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramMenuFolder"/>

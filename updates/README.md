@@ -16,7 +16,7 @@
 Пример из корня проекта в PowerShell 7.2 или новее. Подставьте новую версию в переменную.
 
 ```powershell
-$v = '1.1.0'
+$v = '1.2.0'
 $dir = "out/release-$v"
 $bin = "out/Remote-Desktop-$v-win64/bin"
 ./windows/Sign-Release.ps1 -Version $v -Directory $dir -WindowsBinaries $bin

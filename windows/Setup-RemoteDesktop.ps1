@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+# Publisher: VARNETH INTERACTIVE · https://varneth.ru/
 [CmdletBinding(SupportsShouldProcess=$true,ConfirmImpact='High')]
 param(
     [ValidateSet('Status','InstallPrinter','RemovePrinter','Audit','Protect','ResetBlocks','AuditFolders','ProtectFolders','RestoreFolders')]

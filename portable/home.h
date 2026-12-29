@@ -28,6 +28,9 @@ static void paste_value(int field_id) {
     if(value){select_field(field_id);typed(value);SDL_free(value);}
 }
 static void header(int inner,const char *s) {
+#ifndef RD_PHONE
+    if(pane==6||pane==9||pane==12)return; /* Desktop navigation owns the title. */
+#endif
     box((SDL_Rect){0,0,400,62},PAPER);
     if(inner) {
         color(BLUE);
@@ -256,15 +259,20 @@ static void home(int h) {
         if(button(20,318,360,"Удалить постоянный пароль",TINT)){
             int rc=change_password(NULL);navigate(0);strcpy(app.status,rc?"Пароль не удалён":"Постоянный пароль удалён");
         }
-        if(option_switch(378,"Всегда спрашивать разрешение",&confirm_password)){
+#ifdef RD_PHONE
+        const int permission_y=378;
+#else
+        const int permission_y=392;
+#endif
+        if(option_switch(permission_y,"Всегда спрашивать разрешение",&confirm_password)){
             if(save_private("login.mode",confirm_password?"1":"0",1)){
                 confirm_password=!confirm_password;
                 strcpy(app.status,"Не удалось сохранить настройку");
             }else strcpy(app.status,"Настройка сохранена");
         }
-        label((SDL_Rect){17,431,366,30},confirm_password?"Для любого входа нужно ваше согласие.":
+        label((SDL_Rect){17,permission_y+53,366,30},confirm_password?"Для любого входа нужно ваше согласие.":
             "С любым из паролей вход автоматический.",MUTED,18,0);
-        label((SDL_Rect){17,461,366,30},"Одноразовый пароль тоже работает.",MUTED,18,0);
+        label((SDL_Rect){17,permission_y+83,366,30},"Одноразовый пароль тоже работает.",MUTED,18,0);
 #ifndef RD_PHONE_TEST
     } else if(pane==8){
         header(1,"Обновления");
@@ -300,6 +308,8 @@ static void home(int h) {
         label((SDL_Rect){20,218,360,38},"Remote Desktop " RD_VERSION,INK,27,0);
         label((SDL_Rect){20,274,360,40},"Для подключения нужны ID и разрешение.",MUTED,18,0);
         label((SDL_Rect){20,316,360,40},"Содержимое экрана видно участнику сеанса.",MUTED,17,0);
+        label((SDL_Rect){20,355,360,29},"VARNETH INTERACTIVE   ·   varneth.ru",BLUE,18,0);
+        if(hit((SDL_Rect){20,355,360,32}))SDL_OpenURL("https://varneth.ru/");
         if(button(18,390,364,"Как подключиться",BLUE))navigate(3);
         if(button(18,443,364,"Сеть и события",TINT))navigate(12);
     }

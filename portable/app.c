@@ -186,6 +186,9 @@ static void check_password_login(void){
     approve(-1);
 }
 #include "home.h"
+#ifndef RD_PHONE
+#include "desktop_settings.h"
+#endif
 #ifdef RD_PHONE
 static int vk(SDL_Keycode k);
 #include "phone.h"
@@ -253,6 +256,13 @@ static void screen(int w,int h) {
 #endif
         return;
     }
+#ifndef RD_PHONE
+    if(app.state==OFF){
+        int index=desktop_index();
+        if(index>=0){desktop_settings(w,h,index);return;}
+        if(!pane&&w>=744&&button(w-161,14,144,"Настройки",TINT)){navigate(2);return;}
+    }
+#endif
     int width=400,x=(w-width)/2,y=SDL_max(0,(h-834)/2);h=SDL_min(h,834);
     if(app.state==OFF&&slide_from){
         Uint32 elapsed=SDL_GetTicks()-page_change;
@@ -556,6 +566,13 @@ static void events(SDL_Event e) {
             if(k==SDLK_TAB&&pane==9&&!*current_dav.user&&!sync_thread)select_field(app.focus>=8&&app.focus<10?app.focus+1:8);
             if(k==SDLK_TAB&&pane==5)select_field(app.focus==4?7:4);
             if(k==SDLK_TAB&&pane==6)select_field(app.focus==5?6:5);
+#ifndef RD_PHONE
+            if(app.state==OFF){
+                desktop_key(k);
+                if(k==SDLK_COMMA&&(e.key.keysym.mod&(KMOD_CTRL|KMOD_GUI)))navigate(2);
+                if(k==SDLK_ESCAPE&&desktop_index()>=0){desktop_switch(-1);return;}
+            }
+#endif
             if((k==SDLK_ESCAPE||k==SDLK_AC_BACK)&&app.state==OFF){if(pane||app.focus)navigate(0);else running=0;}
             if(k==SDLK_RETURN&&((app.state==OFF&&(pane==0||pane==4))||
                (app.state==WAIT&&app.can_switch&&app.focus==2)))connect_now();
@@ -578,6 +595,12 @@ static void events(SDL_Event e) {
     }
 }
 int main(int argc,char **argv) {
+#ifdef RD_VERSION
+    if(argc==2&&!strcmp(argv[1],"--version")) {
+        puts("Remote Desktop " RD_VERSION " | VARNETH INTERACTIVE | https://varneth.ru/");
+        return 0;
+    }
+#endif
     (void)argc;(void)argv;
 #ifdef SIGPIPE
     signal(SIGPIPE,SIG_IGN);
@@ -631,7 +654,8 @@ int main(int argc,char **argv) {
 #ifdef RD_PHONE
         if(app.state==ACTIVE&&!app.hosting)ratio=SDL_min(w,h)/420.f;
 #endif
-        #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+#ifndef RD_PHONE
+        if(app.state==OFF&&desktop_index()>=0)ratio=SDL_min(w/720.f,h/620.f);
         if(ratio>1.5f&&w>=700)ratio=1.5f;
 #endif
         w=(int)(w/ratio);h=(int)(h/ratio);

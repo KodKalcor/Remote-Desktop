@@ -18,39 +18,55 @@ static int night;
 #define ACCENT_TEXT (night?0x0b1b2e:0xffffff)
 static SDL_Texture *atlas,*logo;
 static stbtt_packedchar glyph[256];
+#ifndef RD_PHONE
+static SDL_Texture *desk_atlas;
+static stbtt_packedchar desk_glyph[256];
+enum { DESK_FONT_PX=24 };
+#endif
 static int punctuation[]={0xab,0xbb,0xb7,0xd7,0x2014,0x2026,0x2190,0x2192,
                           0x2013,0x2022,0x2116,0x201c,0x201d,0x2019,0xa0,0xb0};
 static float baseline;
 enum { FONT_PX=96, ATLAS_SIZE=2048 };
+static SDL_Texture *font_texture(int size,int px,stbtt_packedchar *chars) {
+    unsigned char *alpha=calloc(size,size);
+    stbtt_pack_context pack;
+    if(!alpha)return NULL;
+    if(!stbtt_PackBegin(&pack,alpha,size,size,0,1,NULL)){free(alpha);return NULL;}
+    int ok=stbtt_PackFontRange(&pack,rd_typeface,0,px,32,96,chars)&&
+        stbtt_PackFontRange(&pack,rd_typeface,0,px,0x400,96,chars+96);
+    stbtt_pack_range extra={.font_size=px,.array_of_unicode_codepoints=punctuation,
+                            .num_chars=SDL_arraysize(punctuation),.chardata_for_range=chars+192};
+    if(ok)ok=stbtt_PackFontRanges(&pack,rd_typeface,0,&extra,1);
+    stbtt_PackEnd(&pack);
+    if(!ok){free(alpha);return NULL;}
+    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,size,size,32,SDL_PIXELFORMAT_RGBA32);
+    if(!s){free(alpha);return NULL;}
+    for(int i=0;i<size*size;i++){
+        unsigned char *p=(unsigned char*)s->pixels+4*i;
+        p[0]=p[1]=p[2]=255;p[3]=alpha[i];
+    }
+    free(alpha);
+    SDL_Texture *texture=SDL_CreateTextureFromSurface(app.render,s);
+    SDL_FreeSurface(s);
+    if(texture)SDL_SetTextureScaleMode(texture,SDL_ScaleModeLinear);
+    return texture;
+}
 static int prepare_fonts(void) {
     stbtt_fontinfo font;
     if(!stbtt_InitFont(&font,rd_typeface,0))return 0;
     int asc,desc,gap;
     stbtt_GetFontVMetrics(&font,&asc,&desc,&gap);
     baseline=(asc+desc)*stbtt_ScaleForPixelHeight(&font,FONT_PX)/2;
-    unsigned char *alpha=calloc(ATLAS_SIZE,ATLAS_SIZE);
-    stbtt_pack_context pack;
-    if(!alpha||!stbtt_PackBegin(&pack,alpha,ATLAS_SIZE,ATLAS_SIZE,0,1,NULL))return 0;
-    int ok=stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,32,96,glyph)&&
-        stbtt_PackFontRange(&pack,rd_typeface,0,FONT_PX,0x400,96,glyph+96);
-    stbtt_pack_range extra={.font_size=FONT_PX,.array_of_unicode_codepoints=punctuation,
-                            .num_chars=SDL_arraysize(punctuation),.chardata_for_range=glyph+192};
-    if(ok)ok=stbtt_PackFontRanges(&pack,rd_typeface,0,&extra,1);
-    stbtt_PackEnd(&pack);
-    if(!ok){free(alpha);return 0;}
-    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,ATLAS_SIZE,ATLAS_SIZE,32,SDL_PIXELFORMAT_RGBA32);
-    if(!s){free(alpha);return 0;}
-    for(int i=0;i<ATLAS_SIZE*ATLAS_SIZE;i++){
-        unsigned char *p=(unsigned char*)s->pixels+4*i;
-        p[0]=p[1]=p[2]=255;p[3]=alpha[i];
-    }
-    free(alpha);atlas=SDL_CreateTextureFromSurface(app.render,s);
-    SDL_FreeSurface(s);
+    atlas=font_texture(ATLAS_SIZE,FONT_PX,glyph);
+    if(!atlas)return 0;
+#ifndef RD_PHONE
+    /* Downsampling a 96px glyph with one bilinear sample loses thin strokes at 1x. */
+    desk_atlas=font_texture(768,DESK_FONT_PX,desk_glyph);
+#endif
     int w,h,c;
     unsigned char *rgb=stbi_load_from_memory(rd_icon,rd_icon_size,&w,&h,&c,4);
-    if(!rgb||!atlas)return 0;
-    SDL_SetTextureScaleMode(atlas,SDL_ScaleModeLinear);
-    s=SDL_CreateRGBSurfaceWithFormatFrom(rgb,w,h,32,w*4,SDL_PIXELFORMAT_RGBA32);
+    if(!rgb)return 0;
+    SDL_Surface *s=SDL_CreateRGBSurfaceWithFormatFrom(rgb,w,h,32,w*4,SDL_PIXELFORMAT_RGBA32);
     if(s){SDL_SetWindowIcon(app.window,s);logo=SDL_CreateTextureFromSurface(app.render,s);SDL_FreeSurface(s);}
     stbi_image_free(rgb);
     if(logo)SDL_SetTextureScaleMode(logo,SDL_ScaleModeLinear);
@@ -77,12 +93,21 @@ static void label(SDL_Rect r,const char *s,int fg,float size,int left) {
     if(width<=0)return;
     float k=SDL_min(size/(float)FONT_PX,(r.w-2)/width);
     float x=r.x+(left?0:(r.w-width*k)/2),y=r.y+r.h/2+baseline*k;
-    SDL_SetTextureColorMod(atlas,fg>>16,fg>>8,fg);
+    SDL_Texture *font=atlas;
+    const stbtt_packedchar *chars=glyph;
+#ifndef RD_PHONE
+    float scale;
+    SDL_RenderGetScale(app.render,&scale,NULL);
+    if(desk_atlas&&k*FONT_PX*scale<=35){
+        font=desk_atlas;chars=desk_glyph;k*=FONT_PX/(float)DESK_FONT_PX;
+    }
+#endif
+    SDL_SetTextureColorMod(font,fg>>16,fg>>8,fg);
     while(*s) {
-        stbtt_packedchar g=glyph[symbol(&s)];
+        stbtt_packedchar g=chars[symbol(&s)];
         SDL_Rect src={g.x0,g.y0,g.x1-g.x0,g.y1-g.y0};
         SDL_FRect dst={x+g.xoff*k,y+g.yoff*k,src.w*k,src.h*k};
-        if(src.w)SDL_RenderCopyF(app.render,atlas,&src,&dst);
+        if(src.w)SDL_RenderCopyF(app.render,font,&src,&dst);
         x+=g.xadvance*k;
     }
 }

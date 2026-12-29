@@ -7,6 +7,7 @@
 int rd_local_read(const wchar_t *file,void *data,size_t cap,size_t *used);
 int rd_local_write(const wchar_t *file,const void *data,size_t n);
 int rd_local_delete(const wchar_t *file);
+int rd_desktop_flag(const wchar_t *key,int fallback);
 int rd_secret_save(const wchar_t *file,const void *data,size_t n);
 int rd_secret_load(const wchar_t *file,void *data,size_t n);
 #endif

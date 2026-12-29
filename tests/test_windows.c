@@ -238,15 +238,25 @@ static int mcp(const char *tool,const char *expected,int deny) {
     return agent_request(LEGACY_MCP,tool,expected,deny);
 }
 static int agent_settings(void) {
-    PostMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
-    HWND settings=prompt_for(client.dwProcessId,NULL);
-    if(!settings||!GetDlgItem(settings,2024))return 0;
-    int first[]={1003,2025,2001,1004,2034,2031,2024,2061,2070};
-    for(int page=0;page<9;page++){
-        SendMessageW(settings,WM_COMMAND,2050+page,0);
-        for(int i=0;i<9;i++)if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
+    SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+    HWND tab=GetDlgItem(window,RD_SETTINGS_TAB),settings=GetDlgItem(tab,RD_SETTINGS_BODY);
+    if(!tab||!settings||!IsWindowVisible(tab)||IsWindowVisible(GetDlgItem(window,H_ADDRESS)))return 0;
+    const int pages[]={2050,2051,2100,2052,2053,2057,2054,2055,2101,2102,2056,2058,2103,2104};
+    const int first[]={1003,2025,2140,2001,1004,2061,2034,2031,2155,2156,2024,2070,2165,2167};
+    for(unsigned page=0;page<ARRAYSIZE(pages);page++){
+        if(!IsWindowVisible(GetDlgItem(tab,pages[page])))return 0;
+        SendDlgItemMessageW(tab,pages[page],BM_CLICK,0,0);
+        for(unsigned i=0;i<ARRAYSIZE(first);i++)
+            if(!!IsWindowVisible(GetDlgItem(settings,first[i]))!=(i==page))return 0;
     }
-    SendMessageW(settings,WM_COMMAND,2050,0);
+    SendMessageW(tab,WM_COMMAND,2050,0);
+    int compact=IsDlgButtonChecked(settings,2036);
+    SendDlgItemMessageW(settings,2036,BM_CLICK,0,0);
+    SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+    if(IsWindowVisible(tab)||!IsWindowVisible(GetDlgItem(window,H_ADDRESS)))return 0;
+    SendMessageW(window,WM_COMMAND,RD_UI_BTN_SETTINGS,0);
+    if(!IsWindowVisible(tab)||IsDlgButtonChecked(settings,2036)==compact)return 0;
+    puts("14 settings pages and a draft survived switching between settings and the connection");
     PostMessageW(settings,WM_COMMAND,2090,0);
     HWND profile=prompt_for(client.dwProcessId,settings);
     if(!profile||!GetDlgItem(profile,2101)||!GetDlgItem(profile,2111))return 0;
@@ -257,7 +267,7 @@ static int agent_settings(void) {
     SendMessageW(profile,WM_COMMAND,2106,0);
     if(GetWindowTextLengthW(GetDlgItem(profile,2103))||!IsWindowEnabled(GetDlgItem(profile,2106)))return 0;
     SendMessageW(profile,WM_COMMAND,IDCANCEL,0);
-    SendMessageW(settings,WM_COMMAND,2051,0);
+    SendMessageW(tab,WM_COMMAND,2051,0);
     PostMessageW(settings,WM_COMMAND,2092,0);
     HWND events=prompt_for(client.dwProcessId,settings);
     if(!events||!GetDlgItem(events,2223)||!IsDlgButtonChecked(events,2225))return 0;
@@ -275,7 +285,7 @@ static int agent_settings(void) {
     SendDlgItemMessageW(devices,2201,BM_CLICK,0,0);
     if(!IsDlgButtonChecked(devices,2201)||GetWindowTextLengthW(GetDlgItem(devices,2202))<39)return 0;
     SendMessageW(devices,WM_COMMAND,IDOK,0);
-    SendMessageW(settings,WM_COMMAND,2056,0);
+    SendMessageW(tab,WM_COMMAND,2056,0);
     PostMessageW(settings,WM_COMMAND,2024,0);
     HWND options=prompt_for(client.dwProcessId,settings);
     if(!options||!GetDlgItem(options,1801))return 0;
@@ -289,7 +299,8 @@ static int agent_settings(void) {
         if(!wcsstr(config,L"rd-mcp.exe")||!IsWindowEnabled(GetDlgItem(options,IDOK)))return 0;
     }
     SendMessageW(options,WM_COMMAND,IDCANCEL,0);
-    SendMessageW(settings,WM_COMMAND,IDCANCEL,0);
+    SendMessageW(tab,WM_COMMAND,IDCANCEL,0);
+    if(IsWindow(tab)||!IsWindowVisible(GetDlgItem(window,H_ADDRESS)))return 0;
     for(int i=0;i<100 && !IsWindowEnabled(window);i++)Sleep(20);
     return IsWindowEnabled(window);
 }
@@ -722,8 +733,12 @@ int main(int argc,char **argv) {
         }
         }
         if(run==3&&previous_host) {
-            CHECK(wait_flag(panel,1110,1)&&frame(0));
-            PostMessageW(panel,WM_COMMAND,1110,0);
+            /* Older hosts required explicit owner approval after the second
+             * factor. New hosts can enable the file-only session immediately. */
+            for(int i=0;i<400&&!IsWindowEnabled(GetDlgItem(panel,1110))&&
+                     !IsWindowEnabled(GetDlgItem(panel,1113));i++)Sleep(25);
+            CHECK(frame(0));
+            if(IsWindowEnabled(GetDlgItem(panel,1110)))PostMessageW(panel,WM_COMMAND,1110,0);
         }
         if (!run) {
             PostMessageW(panel,WM_COMMAND,1111,0);

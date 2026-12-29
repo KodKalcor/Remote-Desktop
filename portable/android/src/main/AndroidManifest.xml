@@ -12,6 +12,8 @@
         </intent>
     </queries>
     <application android:allowBackup="false" android:icon="@drawable/desktop" android:roundIcon="@drawable/desktop" android:label="Remote Desktop" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <meta-data android:name="dev.kodkalcor.remote.PUBLISHER" android:value="VARNETH INTERACTIVE"/>
+        <meta-data android:name="dev.kodkalcor.remote.PUBLISHER_URL" android:value="https://varneth.ru/"/>
         <activity android:name=".DesktopActivity" android:launchMode="singleTop" android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|screenLayout|uiMode|smallestScreenSize|density"
             android:exported="true">

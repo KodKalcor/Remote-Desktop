@@ -8,6 +8,8 @@ struct rd_ui {
     rd_ui_callbacks callbacks;
     HWND hwnd;
     HWND hwnd_video,share,password_prompt;
+    HWND settings;
+    int settings_page,settings_pending;
     HINSTANCE hinstance;
     int tab,sharing,page,rows,visible[9],show_code,editing,files_only;
     int visible_count,searching,recording;
@@ -70,4 +72,12 @@ void rd_tabs_activate(HWND frame,HWND target);
 void rd_tabs_resize(HWND frame);
 int rd_tabs_click(rd_ui *u,int x,int y,int width,int home);
 void rd_tabs_reload(HWND w);
+enum { RD_SETTINGS_TAB=3400, RD_SETTINGS_BODY=3401 };
+static inline int rd_settings_visible(const rd_ui *u){
+    return u->settings && (GetWindowLongPtrW(u->settings,GWL_STYLE)&WS_VISIBLE);
+}
+int rd_settings_route(rd_ui *u,MSG *msg);
+void rd_settings_layout(rd_ui *u,int width,int height);
+void rd_settings_return(rd_ui *u,int apply);
+void rd_settings_toggle(rd_ui *u);
 #endif

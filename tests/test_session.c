@@ -7,6 +7,8 @@
 #include "rd_agent.h"
 #include "rd_audio.h"
 #include "rd_record.h"
+#include "rd_wake.h"
+#include "rd_record.h"
 #include <vfw.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,6 +42,17 @@ int main(void) {
     CHECK(GetTempPathW(MAX_PATH,scratch) && GetTempFileNameW(scratch,L"otp",0,dir));
     CHECK(DeleteFileW(dir)&&CreateDirectoryW(dir,NULL)&&SetEnvironmentVariableW(L"LOCALAPPDATA",dir));
     rd_policy policy,loaded_policy;
+    uint8_t signal[102];
+    CHECK(!rd_wake_packet("02:1A:2b:3C:4D:5E",signal));
+    for(int k=0;k<6;k++)CHECK(signal[k]==255);
+    for(int k=1;k<=16;k++)CHECK(!memcmp(signal+k*6,"\x02\x1a\x2b\x3c\x4d\x5e",6));
+    CHECK(!rd_wake_packet("021A2B3C4D5E",signal)&&!rd_wake_packet("02-1A-2B-3C-4D-5E",signal));
+    CHECK(rd_wake_packet("00:00:00:00:00:00",signal)&&rd_wake_packet("ff:ff:ff:ff:ff:ff",signal));
+    CHECK(rd_wake_packet("02-1A:2B-3C-4D-5E",signal)&&rd_wake_packet("12 34",signal));
+    wchar_t saved_dir[MAX_PATH];
+    CHECK(rd_record_get_folder(saved_dir)==1&&!rd_record_save_folder(dir));
+    CHECK(!rd_record_folder(saved_dir)&&!wcscmp(saved_dir,dir));
+    CHECK(!rd_record_save_folder(NULL)&&rd_record_get_folder(saved_dir)==1);
     CHECK(rd_policy_read(&policy)==0&&policy.requests&&policy.automatic==RD_POLICY_FULL&&!policy.has_key);
     CHECK(!rd_personal_valid("1234567")&&!rd_personal_valid("  1234 567  "));
     CHECK(rd_personal_valid("12345678")&&rd_personal_valid("абвг дежз"));
@@ -200,8 +213,9 @@ int main(void) {
     rd_input_destroy(input);
     rd_sound *audio=NULL;
     uint8_t invalid[8]={0};
-    CHECK(rd_sound_play(&audio,invalid,sizeof(invalid))<0);
-    CHECK(rd_sound_play(&audio,invalid,7)<0 && !audio);
+    CHECK(rd_sound_play(&audio,invalid,sizeof(invalid),100)<0);
+    CHECK(rd_sound_play(&audio,invalid,7,50)<0 && !audio);
+    CHECK(rd_sound_play(&audio,invalid,sizeof(invalid),101)<0 && !audio);
     CHECK(CALL("{\"name\":\"type_text\",\"arguments\":{\"text\":\"a\\u0000b\"}}"));
     CHECK(CALL("{\"name\":\"click\",\"arguments\":{\"x\":1280,\"y\":0}}"));
     CHECK(CALL("{\"name\":\"click\",\"arguments\":{\"x\":3,\"x\":4,\"y\":0}}"));

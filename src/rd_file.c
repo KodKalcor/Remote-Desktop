@@ -1,4 +1,6 @@
 #include "rd_session.h"
+#include "rd_local.h"
+#include <shlobj.h>
 #include <commdlg.h>
 #include <mbedtls/sha256.h>
 #include <shellapi.h>
@@ -243,7 +245,13 @@ static int prepare(rd_transfer *t,HWND owner,const uint8_t *p,uint32_t n,int pri
     OPENFILENAMEW dlg={.lStructSize=sizeof(dlg),.hwndOwner=owner,.lpstrTitle=title,.lpstrFile=path,
         .lpstrFilter=printing?pdf_filter:NULL,.lpstrDefExt=printing?L"pdf":NULL,
         .nMaxFile=MAX_PATH,.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST};
-    if (!GetSaveFileNameW(&dlg)) return 0;
+    PWSTR downloads=NULL;
+    if(rd_desktop_flag(L"downloads",0)&&
+       SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads,0,NULL,&downloads)))
+        dlg.lpstrInitialDir=downloads;
+    BOOL chosen=GetSaveFileNameW(&dlg);
+    CoTaskMemFree(downloads);
+    if(!chosen)return 0;
     if(printing && (!pdf_name(path)||path[1]!=L':'||GetDriveTypeW((wchar_t[]){path[0],L':',L'\\',0})!=DRIVE_FIXED))return -1;
     if (wcslen(path)+8>=MAX_PATH || GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES) return -1;
     wcscpy(t->path,path);
@@ -263,6 +271,10 @@ int rd_file_message(rd_transfer *t,HWND owner,rd_connection *peer,rd_message_typ
                     const void *payload,uint32_t bytes,rd_report report) {
     const uint8_t *p=payload;
     if (type==RD_MSG_FILE_TRANSFER || type==RD_MSG_PRINT_JOB) {
+        if(type==RD_MSG_PRINT_JOB&&!rd_desktop_flag(L"acceptPrint",1)){
+            report(L"Приём заданий печати отключён в настройках.");
+            return respond(peer,REFUSED);
+        }
         if (t->file||t->folder) return respond(peer,REFUSED);
         int rc=prepare(t,owner,p,bytes,type==RD_MSG_PRINT_JOB,type==RD_MSG_FILE_TRANSFER&&rd_resume_peer(peer));
         if (rc<=0) {

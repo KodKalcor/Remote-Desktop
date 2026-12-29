@@ -1,10 +1,37 @@
 #include "rd_record.h"
+#include "rd_local.h"
 #include <vfw.h>
 #include <shlobj.h>
 #include <stdio.h>
 #include <wchar.h>
 
+static int valid_directory(const wchar_t *path){
+    if(!path||!*path||wcslen(path)>MAX_PATH-72||path[1]!=L':'||path[2]!=L'\\')return 0;
+    DWORD flags=GetFileAttributesW(path);
+    return flags!=INVALID_FILE_ATTRIBUTES && (flags&FILE_ATTRIBUTE_DIRECTORY);
+}
+int rd_record_get_folder(wchar_t path[MAX_PATH]){
+    wchar_t custom[MAX_PATH]={0};
+    int result=rd_secret_load(L"record-folder.dat",custom,sizeof(custom));
+    path[0]=0;
+    if(result)return result;
+    if(!wmemchr(custom,0,MAX_PATH)||!valid_directory(custom))return -1;
+    wcscpy(path,custom);
+    return 0;
+}
+int rd_record_save_folder(const wchar_t *path){
+    if(!path||!*path)return rd_local_delete(L"record-folder.dat");
+    if(!valid_directory(path))return -1;
+    wchar_t custom[MAX_PATH]={0};
+    wcscpy(custom,path);
+    return rd_secret_save(L"record-folder.dat",custom,sizeof(custom));
+}
 int rd_record_folder(wchar_t path[MAX_PATH]) {
+    int result=rd_record_get_folder(path);
+    if(result<=0)return result;
+    return rd_record_default_folder(path);
+}
+int rd_record_default_folder(wchar_t path[MAX_PATH]){
     if(FAILED(SHGetFolderPathW(NULL,CSIDL_MYVIDEO|CSIDL_FLAG_CREATE,NULL,0,path))||wcslen(path)>MAX_PATH-72)return -1;
     wcscat(path,L"\\Remote Desktop");
     return CreateDirectoryW(path,NULL)||GetLastError()==ERROR_ALREADY_EXISTS?0:-1;

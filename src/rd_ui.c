@@ -27,7 +27,6 @@ static const wchar_t *UI_CLASS_NAME=L"RemoteDesktopUI";
 static const wchar_t *VIDEO_CLASS_NAME=L"RemoteDesktopVideo";
 static LRESULT CALLBACK ui_wnd_proc(HWND,UINT,WPARAM,LPARAM);
 static LRESULT CALLBACK video_wnd_proc(HWND,UINT,WPARAM,LPARAM);
-static INT_PTR CALLBACK settings_dialog_proc(HWND,UINT,WPARAM,LPARAM);
 static void ui_layout(rd_ui *ui);
 static void ui_paint_video(HWND hwnd, rd_ui *ui);
 static void ui_convert_frame(rd_ui *ui);
@@ -49,7 +48,10 @@ static void prefs(rd_ui *u,int save) {
         {L"audio",&c->enable_audio,0,1},{L"dark",&c->dark,0,1},
         {L"compact",&c->compact_book,0,1},{L"recordIn",&c->automatic_in,0,1},
         {L"recordOut",&c->automatic_out,0,1},{L"showCursor",&c->show_cursor,0,1},
-        {L"perDevice",&c->per_device,0,1}
+        {L"perDevice",&c->per_device,0,1},{L"previews",&c->show_previews,0,1},
+        {L"originalSize",&c->original_size,0,1},{L"startFullscreen",&c->start_fullscreen,0,1},
+        {L"volume",&c->volume,0,100},{L"downloads",&c->prefer_downloads,0,1},
+        {L"acceptPrint",&c->accept_print,0,1},{L"clipboard",&c->enable_clipboard,0,1}
     };
     for(size_t i=0;i<ARRAYSIZE(entries);i++){
         if(save) {
@@ -64,7 +66,8 @@ static void prefs(rd_ui *u,int save) {
 void rd_ui_config_default(rd_ui_config *c) {
     if(!c) return;
     *c=(rd_ui_config){.width=1070,.height=750,.show_toolbar=1,.show_statusbar=0,.show_cursor=1,
-        .show_connection_bar=1,.quality=80,.fps_limit=30,.enable_audio=1,.enable_clipboard=1,.enable_file_transfer=1,.dpi_aware=1};
+        .show_connection_bar=1,.quality=80,.fps_limit=30,.enable_audio=1,.enable_clipboard=1,.enable_file_transfer=1,
+        .show_previews=1,.volume=100,.accept_print=1,.dpi_aware=1};
     strcpy(c->theme,"light");
 }
 
@@ -92,6 +95,10 @@ static void ui_layout(rd_ui *u) {
     if(!rc.right || !rc.bottom)return;
     int width=rd_units(w,rc.right),h=rd_units(w,rc.bottom);
     int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
+    if(rd_settings_visible(u)){
+        rd_settings_layout(u,width,h);
+        return;
+    }
     int files=on&&(u->files_only||u->board);
     rd_home_layout(u,width,h);
     int x=width-10;
@@ -110,7 +117,8 @@ static void ui_layout(rd_ui *u) {
             rd_style(b,(a->id==RD_UI_BTN_DISPLAY||files)?RD_SELECTED:RD_PLAIN,a->icon,PAPER);
         if(a->id==RD_UI_BTN_AI)EnableWindow(b,!!(u->access&RD_ACCESS_AI));
         if(a->id==RD_UI_BTN_FILE_XFER||a->id==RD_UI_BTN_CLIPBOARD)
-            EnableWindow(b,!!(u->access&RD_ACCESS_EXCHANGE));
+            EnableWindow(b,(u->access&RD_ACCESS_EXCHANGE)&&
+                         (a->id!=RD_UI_BTN_CLIPBOARD||u->config.enable_clipboard));
     }
     HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
     SetWindowTextW(settings,home?L"Настройки":L"");
@@ -129,6 +137,14 @@ static void paint_window(rd_ui *u) {
     rd_paint p;
     rd_begin(&p,u->hwnd);
     int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
+    if(rd_settings_visible(u)){
+        rd_box(&p,0,0,p.w+2,p.h+2,0,SIDE,SIDE);
+        rd_logo(&p,10,6);
+        rd_label(&p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
+        rd_tabs_paint(u,&p,1);
+        rd_end(&p);
+        return;
+    }
     if(home) rd_home_paint(u,&p);
     else {
         rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
@@ -265,7 +281,7 @@ int rd_ui_run(rd_ui *ui) {
 
     MSG msg;
     while (ui->running && GetMessage(&msg, NULL, 0, 0)>0) {
-        if(rd_chat_route(&msg))continue;
+        if(rd_chat_route(&msg)||rd_settings_route(ui,&msg))continue;
         if (idle(ui)) {
             int id=GetDlgCtrlID(msg.hwnd);
             if(msg.message==WM_KEYDOWN && msg.wParam==VK_RETURN && id==H_ADDRESS) {
@@ -335,6 +351,8 @@ void rd_ui_set_access(rd_ui *u,unsigned mode) {
 void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
     if(!u)return;
     if(state!=RD_UI_STATE_AUTHENTICATING)rd_ui_close_password(u,state==RD_UI_STATE_CONNECTED);
+    int was_connected=u->state==RD_UI_STATE_CONNECTED;
+    if(state!=u->state&&rd_settings_visible(u))ShowWindow(u->settings,SW_HIDE);
     u->state=state;
     rd_tabs_changed(u);
     rd_share_suspend(!idle(u));
@@ -349,6 +367,10 @@ void rd_ui_set_state(rd_ui *u,rd_ui_state state,const char *message) {
         u->mode=0;
         rd_style(GetDlgItem(u->hwnd,RD_UI_BTN_ZOOM),RD_PLAIN,0xe8a3,PAPER);
         InvalidateRect(u->hwnd_video,NULL,FALSE);
+    }else if(!was_connected&&!u->files_only){
+        u->mode=u->config.original_size;
+        rd_style(GetDlgItem(u->hwnd,RD_UI_BTN_ZOOM),u->mode?RD_TINT:RD_PLAIN,0xe8a3,PAPER);
+        if(u->config.start_fullscreen&&!u->config.fullscreen)fullscreen(u);
     }
     wchar_t text[256]={0};
     if(message)MultiByteToWideChar(CP_UTF8,0,message,-1,text,256);
@@ -473,11 +495,36 @@ void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data) 
     }
 }
 
-/* Show settings dialog */
-int rd_ui_show_settings_dialog(rd_ui *ui, rd_ui_config *config) {
-    if (!ui || !config) return -1;
-    return DialogBoxParamW(ui->hinstance, MAKEINTRESOURCEW(102), ui->hwnd,
-                           settings_dialog_proc, (LPARAM)config);
+/* Returning to the session never ends it. The draft stays alive when
+ * the user switches tabs or an incoming request needs the foreground. */
+void rd_settings_return(rd_ui *u,int apply) {
+    if(apply){
+        prefs(u,1);
+        rd_share_preferences(u->config.automatic_in,u->config.show_cursor);
+        rd_dark=u->config.dark;
+        rd_update_palette(u->hwnd);
+        if(u->callbacks.on_settings_changed)
+            u->callbacks.on_settings_changed(&u->config,u->callbacks.user_data);
+    }
+    ui_layout(u);
+    if(u->sharing)SetFocus(GetDlgItem(u->share,1111));
+    else if(idle(u))SetFocus(GetDlgItem(u->hwnd,H_ADDRESS));
+    else if(u->state==RD_UI_STATE_CONNECTED&&!u->files_only&&!u->board)SetFocus(u->hwnd_video);
+    else SetFocus(GetDlgItem(u->hwnd,RD_UI_BTN_SETTINGS));
+}
+void rd_settings_toggle(rd_ui *u) {
+    if(rd_settings_visible(u)){
+        ShowWindow(u->settings,SW_HIDE);
+        rd_settings_return(u,0);
+        return;
+    }
+    if(u->state==RD_UI_STATE_CONNECTED&&u->callbacks.on_action)
+        u->callbacks.on_action(RD_UI_RELEASE,u->callbacks.user_data);
+    if(rd_ui_show_settings_dialog(u,&u->config)<0){
+        rd_ui_status(u,L"Не удалось открыть настройки.");
+        return;
+    }
+    ui_layout(u);
 }
 
 /* Add connection to list */
@@ -595,7 +642,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     switch(m) {
     case WM_LBUTTONDOWN:{
         RECT area;GetClientRect(w,&area);
-        if(!u->busy&&rd_tabs_click(u,rd_units(w,GET_X_LPARAM(b)),rd_units(w,GET_Y_LPARAM(b)),rd_units(w,area.right),idle(u)))return 0;
+        if(!u->busy&&rd_tabs_click(u,rd_units(w,GET_X_LPARAM(b)),rd_units(w,GET_Y_LPARAM(b)),rd_units(w,area.right),idle(u)||rd_settings_visible(u)))return 0;
         break;
     }
     case RD_TAB_ATTACH:rd_tabs_attach(w,(HWND)a);return 0;
@@ -603,7 +650,8 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     case RD_TAB_SWITCH:rd_tabs_activate(w,(HWND)a);return 0;
     case RD_TAB_REFRESH:ui_layout(u);return 0;
     case RD_TAB_FOCUS:
-        SetFocus(idle(u)?GetDlgItem(w,H_ADDRESS):u->hwnd_video);
+        if(rd_settings_visible(u))SetFocus(GetDlgItem(w,RD_UI_BTN_SETTINGS));
+        else SetFocus(idle(u)?GetDlgItem(w,H_ADDRESS):u->hwnd_video);
         return 0;
     case RD_TAB_FULLSCREEN:
         if(!rd_tabs_parent()&&GetParent((HWND)a)==w&&GetPropW((HWND)a,L"RD.TabRank"))fullscreen(u);
@@ -617,7 +665,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         unsigned n=DragQueryFileW(drop,0xffffffff,NULL,0);
         if(n==1&&DragQueryFileW(drop,0,NULL,0)<MAX_PATH)DragQueryFileW(drop,0,path,MAX_PATH);
         DragFinish(drop);
-        if(u->busy)return 0;
+        if(u->busy||rd_settings_visible(u))return 0;
         if(!*path){rd_ui_status(u,L"Перетащите один файл или одну папку с коротким путём.");return 0;}
         u->busy=1;
         if(u->sharing)rd_share_drop(path);
@@ -641,7 +689,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         if(m==WM_TIMER&&a==211){KillTimer(w,211);PostMessageW(w,RD_TAB_BOOK,0,0);return 0;}
         if(m==WM_TIMER&&a==RD_UPDATE_TIMER&&!u->busy&&!rd_tabs_busy(w)){
             u->busy=1;
-            int available=idle(u)&&!u->sharing&&!rd_share_has_peer();
+            int available=idle(u)&&!u->sharing&&!rd_share_has_peer()&&!rd_settings_visible(u)&&!u->settings_pending;
             int syncing=rd_account_tick(u,available);
             rd_updates_tick(w,available&&!syncing);
             u->busy=0;
@@ -653,6 +701,7 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return 0;
     case RD_SHARING:
         if(u->sharing!=(int)a) {
+            if(a&&rd_settings_visible(u))ShowWindow(u->settings,SW_HIDE);
             u->sharing=(int)a;
             rd_tabs_changed(u);
             ui_layout(u);
@@ -694,16 +743,8 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
             rd_style(GetDlgItem(w,id),u->mode?RD_TINT:RD_PLAIN,0xe8a3,PAPER);
             scrollbars(u);InvalidateRect(u->hwnd_video,NULL,FALSE);break;
         case RD_UI_BTN_SETTINGS:
-            u->busy=1;
-            if(rd_ui_show_settings_dialog(u,&u->config)==IDOK) {
-                prefs(u,1);
-                rd_share_preferences(u->config.automatic_in,u->config.show_cursor);
-                rd_dark=u->config.dark;
-                rd_update_palette(w);
-                ui_layout(u);
-                if(u->callbacks.on_settings_changed)u->callbacks.on_settings_changed(&u->config,u->callbacks.user_data);
-            }
-            u->busy=0;break;
+            if(!u->busy)rd_settings_toggle(u);
+            break;
         case RD_UI_BTN_FILE_XFER:case BOARD_BACK:
             if(!u->busy && u->state==RD_UI_STATE_CONNECTED && !u->files_only && (u->access&RD_ACCESS_EXCHANGE)){
                 if(u->callbacks.on_action)u->callbacks.on_action(RD_UI_RELEASE,u->callbacks.user_data);
@@ -864,202 +905,6 @@ static LRESULT CALLBACK video_wnd_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
     } else return DefWindowProcW(hwnd,msg,w,l);
     ui->callbacks.on_input(&event,ui->callbacks.user_data);
     return 0;
-}
-
-static LRESULT CALLBACK slider_skin(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR id,DWORD_PTR context) {
-    (void)context;
-    if(msg==WM_NCDESTROY)RemoveWindowSubclass(w,slider_skin,id);
-    if(msg==WM_PAINT){
-        RECT thumb={0},track={0};
-        SendMessageW(w,TBM_GETTHUMBRECT,0,(LPARAM)&thumb);
-        SendMessageW(w,TBM_GETCHANNELRECT,0,(LPARAM)&track);
-        rd_paint p;
-        rd_begin(&p,w);
-        int x=rd_units(w,(thumb.left+thumb.right)/2),y=p.h/2;
-        int left=rd_units(w,track.left),right=rd_units(w,track.right);
-        rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
-        rd_box(&p,left,y-2,right-left,4,2,LINE,LINE);
-        rd_box(&p,left,y-2,x-left,4,2,BRAND,BRAND);
-        rd_box(&p,x-8,y-8,16,16,8,BRAND,BRAND);
-        if(GetFocus()==w)rd_box(&p,x-4,y-4,8,8,4,PAPER,PAPER);
-        rd_end(&p);
-        return 0;
-    }
-    return DefSubclassProc(w,msg,a,b);
-}
-
-static void update_help(HWND hwnd) {
-    const wchar_t *help=IsDlgButtonChecked(hwnd,2072)?
-        L"Фоновые проверки отключены. Нажмите «Проверить сейчас», чтобы узнать о новой версии и решить, устанавливать ли её.":
-        IsDlgButtonChecked(hwnd,2071)?
-        L"Проверяем GitHub при запуске и каждые 6 часов. После завершения сеанса установим обновление, перезапустим программу и сообщим номер версии.":
-        L"Проверяем GitHub при запуске и каждые 6 часов. Перед загрузкой покажем номер версии и размер пакета. Для установки нужно ваше согласие.";
-    SetDlgItemTextW(hwnd,1502,help);
-}
-static void settings_page(HWND hwnd,unsigned page) {
-    static const struct {wchar_t icon;const wchar_t *help;int controls[12];} sections[]={
-        {0xe771,L"Выберите вид главного окна и панели сеанса.",{1003,2036,1002,1005,2039,2090}},
-        {0xe72e,L"Настройте входящие подключения в главном окне, когда сеанс завершён. Пароль и служба сохраняются отдельно.",{2025,2060,2026,2091,2092}},
-        {0xe7f4,L"Вы задаёте верхний предел. При задержках программа временно снижает качество и частоту кадров.",{2021,2022,2023,1503,1504,2011,2012,2001,2002,2037,2038}},
-        {0xe767,L"Звук передаётся, если владелец второго компьютера разрешил его в сеансе.",{1004}},
-        {0xe8b7,L"Откройте файлы на панели сеанса. Получатель выбирает место сохранения каждого файла.",{2034}},
-        {0xe7c8,L"Автоматические записи сохраняются без звука в папке «Видео» текущего пользователя.",{2031,2032,2033}},
-        {0xe943,L"Выберите, какие действия сможет запрашивать ИИ-агент. Доступ включается отдельно для каждого сеанса.",{2024}},
-        {0xe774,L"По умолчанию соединение идёт через сервер. Настройки прямой передачи и повторного запроса действуют со следующего сеанса.",{2061,2080,2081,2082,2083}},
-        {0xe895,NULL,{2070,2071,2072,2073,2074}}
-    };
-    if(page>=ARRAYSIZE(sections))return;
-    wchar_t heading[64];
-    GetDlgItemTextW(hwnd,2050+page,heading,ARRAYSIZE(heading));
-    SetDlgItemTextW(hwnd,1500,heading);
-    if(page==8)update_help(hwnd);
-    else SetDlgItemTextW(hwnd,1502,sections[page].help);
-    for(unsigned i=0;i<ARRAYSIZE(sections);i++){
-        rd_style(GetDlgItem(hwnd,2050+i),i==page?RD_TINT:RD_QUIET,sections[i].icon,PAPER);
-        for(unsigned j=0;j<ARRAYSIZE(sections[i].controls)&&sections[i].controls[j];j++)
-            ShowWindow(GetDlgItem(hwnd,sections[i].controls[j]),i==page?SW_SHOWNA:SW_HIDE);
-    }
-    RedrawWindow(hwnd,NULL,NULL,RDW_ERASE|RDW_INVALIDATE|RDW_ALLCHILDREN);
-}
-
-static INT_PTR CALLBACK settings_dialog_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    INT_PTR color=rd_colors(msg,w,l,PAPER);
-    if(color)return color;
-    if (msg==WM_INITDIALOG) {
-        rd_brand_window(hwnd);
-        for(int i=1500;i<=1501;i++)rd_textfont(GetDlgItem(hwnd,i),19,600);
-        rd_style(GetDlgItem(hwnd,2092),RD_SECONDARY,0xe9d9,PAPER);
-        rd_style(GetDlgItem(hwnd,2091),RD_SECONDARY,0xe72e,PAPER);
-        EnableWindow(GetDlgItem(hwnd,2091),!rd_tabs_parent()&&!rd_share_has_peer());
-        rd_style(GetDlgItem(hwnd,2090),RD_SECONDARY,0xe77b,PAPER);
-        EnableWindow(GetDlgItem(hwnd,2090),!rd_tabs_parent());
-        rd_style(GetDlgItem(hwnd,2060),RD_SECONDARY,0,PAPER);
-        rd_style(GetDlgItem(hwnd,2061),RD_SECONDARY,0,PAPER);
-        HWND host=GetDlgItem(GetParent(hwnd),H_HOST);
-        EnableWindow(GetDlgItem(hwnd,2060),IsWindowEnabled(GetDlgItem(host,1121)));
-        EnableWindow(GetDlgItem(hwnd,2061),IsWindowEnabled(GetDlgItem(host,1116)));
-        for(int i=2031;i<=2039;i++)if(i!=2035)
-            rd_style(GetDlgItem(hwnd,i),i==2033||i==2034||i==2039?RD_SECONDARY:RD_PLAIN,0,PAPER);
-        for(int i=2024;i<=2026;i++)rd_style(GetDlgItem(hwnd,i),RD_SECONDARY,0,PAPER);
-        for(int i=1002;i<=1005;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
-        rd_style(GetDlgItem(hwnd,IDOK),RD_PRIMARY,0,PAPER);
-        rd_style(GetDlgItem(hwnd,IDCANCEL),RD_SECONDARY,0,PAPER);
-        rd_ui_config *c=(rd_ui_config *)l;
-        SetWindowLongPtrW(hwnd,GWLP_USERDATA,l);
-        CheckDlgButton(hwnd,1002,c->show_statusbar);
-        CheckDlgButton(hwnd,1003,c->show_connection_bar);
-        CheckDlgButton(hwnd,1004,c->enable_audio);
-        CheckDlgButton(hwnd,1005,c->dark);
-        CheckDlgButton(hwnd,2031,c->automatic_in);
-        CheckDlgButton(hwnd,2032,c->automatic_out);
-        CheckDlgButton(hwnd,2036,c->compact_book);
-        CheckDlgButton(hwnd,2037,c->per_device);
-        CheckDlgButton(hwnd,2038,c->show_cursor);
-        rd_network_options(hwnd,0);
-        SendDlgItemMessageW(hwnd,2001,TBM_SETRANGE,TRUE,MAKELONG(20,95));
-        SendDlgItemMessageW(hwnd,2001,TBM_SETPOS,TRUE,c->quality);
-        SendDlgItemMessageW(hwnd,2002,TBM_SETRANGE,TRUE,MAKELONG(1,60));
-        SendDlgItemMessageW(hwnd,2002,TBM_SETPOS,TRUE,c->fps_limit);
-        for(int i=2001;i<=2002;i++)SetWindowSubclass(GetDlgItem(hwnd,i),slider_skin,1,0);
-        for(int i=2070;i<=2072;i++)rd_style(GetDlgItem(hwnd,i),RD_PLAIN,0,PAPER);
-        rd_textfont(GetDlgItem(hwnd,2073),14,500);
-        rd_style(GetDlgItem(hwnd,2074),RD_SECONDARY,0xe72c,PAPER);
-        rd_updates_controls(hwnd);
-        settings_page(hwnd,0);
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)>=2050&&LOWORD(w)<=2058){
-        settings_page(hwnd,LOWORD(w)-2050);return TRUE;
-    }
-    if(msg==WM_COMMAND&&(LOWORD(w)==2060||LOWORD(w)==2061)){
-        SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,LOWORD(w)==2060?1131:1132,(LPARAM)hwnd);
-        return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)>=2070&&LOWORD(w)<=2072&&HIWORD(w)==BN_CLICKED){
-        update_help(hwnd);return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)==2074){
-        if(rd_updates_save(hwnd,1))EndDialog(hwnd,IDCANCEL);
-        return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)==2092){
-        rd_audit_dialog(hwnd);return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)==2091){
-        if(!rd_tabs_parent()&&!rd_share_has_peer())rd_devices_dialog(hwnd,NULL);
-        return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)==2090){
-        rd_account_show(hwnd,(rd_ui *)GetWindowLongPtrW(GetParent(hwnd),GWLP_USERDATA));
-        return TRUE;
-    }
-    if(msg==WM_COMMAND&&LOWORD(w)==2039) {
-        MessageBoxW(hwnd,L"1. Введите ID и нажмите «Подключиться». Сверьте код с владельцем, прежде чем он нажмёт «Разрешить».\n\n2. Пока ждёте ответа, нажмите «Войти по паролю». Подойдёт одноразовый или постоянный пароль. По умолчанию дополнительное разрешение не требуется. Права можно изменить в разделе «Пароль и доступ».\n\n3. На Android откройте «Принять сеанс», разрешите касания и выберите приложения. Управляйте левой кнопкой, перетаскиванием и колёсиком. Правая кнопка возвращает назад.",
-            L"Remote Desktop · Как подключиться",MB_OK|MB_ICONINFORMATION);return TRUE;
-    }
-    if(msg==WM_COMMAND&&(LOWORD(w)==2033||LOWORD(w)==2034)) {
-        wchar_t path[MAX_PATH]={0};
-        if(LOWORD(w)==2033) {
-            if(rd_record_folder(path))path[0]=0;
-        }else {
-            PWSTR dir=NULL;
-            if(SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads,0,NULL,&dir))){
-                if(wcslen(dir)<MAX_PATH)wcscpy(path,dir);
-                CoTaskMemFree(dir);
-            }
-        }
-        if(!path[0]||(INT_PTR)ShellExecuteW(hwnd,L"open",path,NULL,NULL,SW_SHOWNORMAL)<=32)
-            MessageBoxW(hwnd,L"Не удалось открыть папку.",L"Remote Desktop",MB_ICONWARNING);
-        return TRUE;
-    }
-    if(msg==WM_COMMAND && LOWORD(w)==2026) {
-        rd_background_settings(hwnd);return TRUE;
-    }
-    if(msg==WM_COMMAND && LOWORD(w)==2025) {
-        SendMessageW(GetDlgItem(GetParent(hwnd),H_HOST),WM_COMMAND,1130,(LPARAM)hwnd);
-        return TRUE;
-    }
-    if(msg==WM_COMMAND && LOWORD(w)==2024) {
-        rd_agent_settings(hwnd);
-        return TRUE;
-    }
-    const int presets[][2]={{52,60},{80,30},{95,30}};
-    if(msg==WM_COMMAND && LOWORD(w)>=2021 && LOWORD(w)<=2023) {
-        for(int j=0;j<2;j++)SendDlgItemMessageW(hwnd,2001+j,TBM_SETPOS,TRUE,presets[LOWORD(w)-2021][j]);
-        msg=WM_HSCROLL;
-    }
-    if (msg==WM_INITDIALOG || msg==WM_HSCROLL) {
-        int values[2];
-        for (int i=0;i<2;++i) {
-            values[i]=(int)SendDlgItemMessageW(hwnd,2001+i,TBM_GETPOS,0,0);
-            wchar_t s[24];
-            swprintf(s,24,i?L"%d кадр/с":L"%d %%",values[i]);
-            SetDlgItemTextW(hwnd,2011+i,s);
-        }
-        for(int i=0;i<3;i++)rd_style(GetDlgItem(hwnd,2021+i),
-           presets[i][0]==values[0]&&presets[i][1]==values[1]?RD_TINT:RD_SECONDARY,0,PAPER);
-        return TRUE;
-    }
-    if (msg==WM_COMMAND && (LOWORD(w)==IDOK || LOWORD(w)==IDCANCEL)) {
-        rd_ui_config *c=(rd_ui_config *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
-        if (LOWORD(w)==IDOK) {
-            if(!rd_updates_save(hwnd,0))return TRUE;
-            rd_network_options(hwnd,1);
-            c->show_statusbar=IsDlgButtonChecked(hwnd,1002);
-            c->show_connection_bar=IsDlgButtonChecked(hwnd,1003);
-            c->enable_audio=IsDlgButtonChecked(hwnd,1004);
-            c->dark=IsDlgButtonChecked(hwnd,1005);
-            c->automatic_in=IsDlgButtonChecked(hwnd,2031);
-            c->automatic_out=IsDlgButtonChecked(hwnd,2032);
-            c->compact_book=IsDlgButtonChecked(hwnd,2036);
-            c->per_device=IsDlgButtonChecked(hwnd,2037);
-            c->show_cursor=IsDlgButtonChecked(hwnd,2038);
-            c->quality=(int)SendDlgItemMessageW(hwnd,2001,TBM_GETPOS,0,0);
-            c->fps_limit=(int)SendDlgItemMessageW(hwnd,2002,TBM_GETPOS,0,0);
-        }
-        EndDialog(hwnd,LOWORD(w));
-        return TRUE;
-    }
-    return FALSE;
 }
 
 /* Paint video frame */

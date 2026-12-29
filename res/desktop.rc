@@ -6,63 +6,19 @@ LANGUAGE LANG_RUSSIAN, SUBLANG_DEFAULT
 1 24 "desktop.manifest"
 101 ICON "desktop.ico"
 
-102 DIALOGEX 0,0,490,298
-STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
-CAPTION "Remote Desktop   ·   Настройки"
-FONT 10, "Segoe UI"
+// Settings live in their own tab. The child viewport scrolls independently.
+102 DIALOGEX 0,0,500,330
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+EXSTYLE WS_EX_CONTROLPARENT
+FONT 9, "Segoe UI"
 BEGIN
- LTEXT "Настройки",1501,16,14,124,19
- PUSHBUTTON "Интерфейс",2050,10,42,128,24
- PUSHBUTTON "Безопасность",2051,10,69,128,24
- PUSHBUTTON "Отображение",2052,10,96,128,24
- PUSHBUTTON "Звук",2053,10,123,128,24
- PUSHBUTTON "Передача файлов",2054,10,150,128,24
- PUSHBUTTON "Запись",2055,10,177,128,24
- PUSHBUTTON "ИИ-агенты",2056,10,204,128,24
- PUSHBUTTON "Соединение",2057,10,231,128,24
- PUSHBUTTON "Обновления",2058,10,258,128,24
- LTEXT "",1500,158,14,310,20
- LTEXT "",1502,158,41,313,39
- AUTOCHECKBOX "Показывать адресную книгу",1003,158,86,310,16
- AUTOCHECKBOX "Список вместо карточек",2036,158,111,310,16
- AUTOCHECKBOX "Показывать статистику подключения",1002,158,136,310,16
- AUTOCHECKBOX "Тёмная тема",1005,158,161,310,16
- PUSHBUTTON "Как подключиться",2039,158,201,143,24
- PUSHBUTTON "Профиль и история",2090,307,201,164,24
- PUSHBUTTON "Пароль и доступ",2025,158,86,205,24
- PUSHBUTTON "Двухфакторная аутентификация",2060,158,119,205,24
- PUSHBUTTON "Фоновая служба",2026,158,152,205,24
- PUSHBUTTON "Доверенные устройства",2091,158,185,205,24
- PUSHBUTTON "Сеть и события",2092,158,218,205,24
- PUSHBUTTON "Скорость",2021,158,82,99,21
- PUSHBUTTON "Баланс",2022,265,82,99,21
- PUSHBUTTON "Качество",2023,372,82,99,21
- LTEXT "Качество изображения",1503,158,112,210,12
- LTEXT "",2011,406,112,65,12,SS_RIGHT
- CONTROL "",2001,"msctls_trackbar32",TBS_NOTICKS | WS_TABSTOP | TBS_TRANSPARENTBKGND,154,127,322,17
- LTEXT "Частота кадров",1504,158,151,210,12
- LTEXT "",2012,406,151,65,12,SS_RIGHT
- CONTROL "",2002,"msctls_trackbar32",TBS_NOTICKS | WS_TABSTOP | TBS_TRANSPARENTBKGND,154,166,322,17
- AUTOCHECKBOX "Запоминать качество для каждого ID",2037,158,197,310,16
- AUTOCHECKBOX "Показывать мой курсор при трансляции",2038,158,222,310,16
- AUTOCHECKBOX "Воспроизводить звук с удалённого ПК",1004,158,86,310,16
- PUSHBUTTON "Открыть загрузки",2034,158,86,164,24
- AUTOCHECKBOX "Записывать входящие сеансы",2031,158,86,310,16
- AUTOCHECKBOX "Записывать исходящие сеансы",2032,158,111,310,16
- PUSHBUTTON "Открыть записи",2033,158,149,164,24
- PUSHBUTTON "Настроить ИИ-агентов",2024,158,86,176,24
- PUSHBUTTON "Параметры сети",2061,158,86,164,24
- AUTOCHECKBOX "Разрешить прямую передачу видео (P2P)",2080,158,123,315,17
- LTEXT "Если оба участника включат P2P, их устройства узнают сетевые адреса друг друга. При потере связи видео вернётся на сервер.",2082,169,143,300,42
- AUTOCHECKBOX "Повторить запрос после обрыва связи",2081,158,189,315,17
- LTEXT "До трёх попыток. Для входа снова потребуется разрешение или пароль.",2083,169,209,300,30
- AUTORADIOBUTTON "Спрашивать перед скачиванием и установкой",2070,158,83,320,18,WS_GROUP | WS_TABSTOP
- AUTORADIOBUTTON "Устанавливать автоматически",2071,158,110,320,18
- AUTORADIOBUTTON "Никогда не проверять автоматически",2072,158,137,320,18
- LTEXT "",2073,158,169,318,35,WS_GROUP
- PUSHBUTTON "Проверить сейчас",2074,158,211,162,24,WS_GROUP
- PUSHBUTTON "Отмена",IDCANCEL,263,262,99,23
- DEFPUSHBUTTON "Применить",IDOK,371,262,100,23
+END
+
+117 DIALOGEX 0,0,340,265
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+EXSTYLE WS_EX_CONTROLPARENT
+FONT 9, "Segoe UI"
+BEGIN
 END
 
 112 DIALOGEX 0,0,322,322

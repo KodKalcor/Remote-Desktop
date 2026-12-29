@@ -128,6 +128,11 @@ static int tab_width(int width,int n,int home){
 void rd_tabs_layout(rd_ui *u,int w,int home){
     HWND group[TAB_MAX];int n=members(root(u->hwnd),group);
     int left=187+n*tab_width(w,n,home)+5,full=n==1&&home&&left+146<w-305;
+    if(rd_settings_visible(u)){
+        rd_place(u->hwnd,RD_UI_BTN_SETTINGS,left,3,155,34);
+        left+=161;
+        full=0;
+    }
     HWND b=GetDlgItem(u->hwnd,H_NEW);
     SetWindowTextW(b,full?L"Новая вкладка":L"");
     rd_place(u->hwnd,H_NEW,left,3,full?141:32,31);
@@ -137,7 +142,7 @@ void rd_tabs_paint(rd_ui *u,rd_paint *p,int home){
     HWND group[TAB_MAX];int n=members(root(u->hwnd),group);
     int span=tab_width(p->w,n,home);
     for(int i=0;i<n;i++){
-        int x=187+i*span,selected=group[i]==u->hwnd;
+        int x=187+i*span,selected=group[i]==u->hwnd&&!rd_settings_visible(u);
         UINT_PTR peer=(UINT_PTR)GetPropW(group[i],L"RD.TabPeer");
         UINT_PTR state=(UINT_PTR)GetPropW(group[i],L"RD.TabState");
         wchar_t label[48];
@@ -165,6 +170,7 @@ int rd_tabs_click(rd_ui *u,int x,int y,int width,int home){
     int n=members(frame,group),span=tab_width(width,n,home),index=(x-187)/span;
     if(index>=n)return 0;
     if(index&&(x-187)%span>=span-26)PostMessageW(group[index],WM_CLOSE,0,0);
+    else if(group[index]==u->hwnd&&rd_settings_visible(u))rd_settings_toggle(u);
     else PostMessageW(frame,RD_TAB_SWITCH,(WPARAM)group[index],0);
     return 1;
 }

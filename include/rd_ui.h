@@ -72,6 +72,7 @@ typedef struct rd_ui_config {
     int dpi_aware;
     int remember_window_pos;
     int compact_book,automatic_in,automatic_out,show_cursor,per_device;
+    int show_previews,original_size,start_fullscreen,volume,prefer_downloads,accept_print;
 } rd_ui_config;
 
 /* UI callbacks */
@@ -122,7 +123,7 @@ void rd_ui_close_password(rd_ui *ui,int accepted);
 /* Update frame (called from decoder thread) */
 void rd_ui_update_frame(rd_ui *ui, const rd_frame_info *info, const void *data);
 
-/* Show settings dialog */
+/* Show the embedded settings tab. Its draft is committed on Apply. */
 int rd_ui_show_settings_dialog(rd_ui *ui, rd_ui_config *config);
 
 /* Add connection to list */

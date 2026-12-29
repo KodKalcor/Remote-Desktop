@@ -327,7 +327,7 @@ static void position_rows(rd_ui *u,int w,int h) {
         int x=LEFT+(j%cols)*tw,top=y+(j/cols)*row;
         SetDlgItemTextW(win,H_ITEM+j,label);
         rd_style(part(u,H_ITEM+j),u->config.compact_book?RD_SECONDARY:RD_DEVICE,c->favorite?0xe735:0xe7f4,PAPER);
-        rd_device_tile(part(u,H_ITEM+j),c->id,rd_tabs_online(win,c->id),c->last_connected);
+        rd_device_tile(part(u,H_ITEM+j),c->id,rd_tabs_online(win,c->id),c->last_connected,u->config.show_previews);
         rd_place(win,H_ITEM+j,x,top,tw-(u->config.compact_book?58:12),u->config.compact_book?43:112);
         rd_place(win,H_MORE+j,x+tw-49,top+(u->config.compact_book?7:113),36,28);
     }
@@ -370,6 +370,7 @@ void rd_home_layout(rd_ui *u,int w,int h) {
     position_rows(u,w,h);
 }
 void rd_home_refresh(rd_ui *u) {
+    if(rd_settings_visible(u))return;
     RECT rc;
     GetClientRect(u->hwnd,&rc);
     rd_home_layout(u,rd_units(u->hwnd,rc.right),rd_units(u->hwnd,rc.bottom));

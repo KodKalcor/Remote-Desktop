@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Remote Desktop
+Comment=Remote Desktop by VARNETH INTERACTIVE
+X-Publisher=VARNETH INTERACTIVE
+X-Website=https://varneth.ru/
 Exec=RemoteDesktop
 Icon=RemoteDesktop
 Terminal=false

@@ -15,7 +15,7 @@ extern int rd_dark;
 #define DANGER (rd_dark?RGB(255,150,155):RGB(197,50,62))
 #define GREEN (rd_dark?RGB(57,208,161):RGB(13,139,102))
 
-enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT, RD_DEVICE };
+enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT, RD_DEVICE, RD_NAV, RD_NAV_ACTIVE };
 typedef struct rd_paint {
     HWND window;
     PAINTSTRUCT ps;
@@ -43,7 +43,7 @@ int rd_preview_save(const char *id,HBITMAP src);
 void *rd_preview_load(const char *id);
 void rd_preview_free(void *data);
 void rd_preview_paint(rd_paint *p,const void *data);
-void rd_device_tile(HWND window,const char *id,int active,uint64_t last);
+void rd_device_tile(HWND window,const char *id,int active,uint64_t last,int preview);
 void rd_brand_window(HWND w);
 void rd_update_palette(HWND w);
 void rd_read_palette(void);
@@ -60,6 +60,8 @@ int rd_share_run(int loopback,uint16_t port);
 int rd_share_stop(void);
 void rd_share_drop(const wchar_t *path);
 int rd_share_has_peer(void);
+int rd_share_can_configure(void);
+int rd_share_change_requests(unsigned previous,unsigned next);
 void rd_share_suspend(int pause);
 void rd_share_preferences(int record,int cursor);
 void rd_share_options(int loopback,int outgoing);

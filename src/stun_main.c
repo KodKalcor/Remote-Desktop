@@ -73,6 +73,12 @@ static int allowed(uint32_t address){
     return 1;
 }
 int main(int argc,char **argv){
+#ifdef RD_VERSION
+    if(argc==2&&!strcmp(argv[1],"--version")) {
+        puts("rd-stun " RD_VERSION " | VARNETH INTERACTIVE | https://varneth.ru/");
+        return 0;
+    }
+#endif
     if(argc>3||(argc>1&&!strcmp(argv[1],"--help"))){
         puts("rd-stun [bind-ipv4 [port]]   default 127.0.0.1 21118");
         return argc>3?2:0;

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-29
+
+- Organize Windows preferences into a separate tab with 14 sections, a scrollable content area, keyboard navigation and a persistent action bar.
+- Add an eight-section sidebar to Linux and macOS. Keep phones on their compact layout.
+- Set session volume, initial zoom and fullscreen mode, thumbnail visibility, clipboard sharing, PDF print requests and the recording folder on Windows.
+- Choose when to accept ID requests without changing the saved password, second factor or device restrictions. Send a Wake-on-LAN packet by MAC address on the local network.
+- Add VARNETH INTERACTIVE publisher and website metadata to desktop binaries, installers and platform packages. Keep existing application identities and update verification keys.
+- Test preference persistence, cancel, navigation and installer metadata, including upgrades from 1.1.0.
+
 ## [1.1.0] - 2026-12-29
 
 - Send an owner request as soon as the viewer connects by ID. Viewers can enter a password while waiting on Windows, Linux, macOS, Android and iOS.

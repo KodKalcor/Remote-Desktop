@@ -4,6 +4,12 @@
 #include <stddef.h>
 #include <stdio.h>
 
+int rd_desktop_flag(const wchar_t *key,int fallback){
+    wchar_t file[MAX_PATH];
+    if(rd_profile_path(file,L"settings.ini"))return fallback;
+    return GetPrivateProfileIntW(L"desktop",key,fallback,file)==1;
+}
+
 int rd_local_read(const wchar_t *file,void *data,size_t cap,size_t *used){
     wchar_t path[MAX_PATH];
     if(!data||!used||!cap||cap>MAXDWORD||rd_profile_path(path,file))return -1;

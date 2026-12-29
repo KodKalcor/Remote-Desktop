@@ -8,11 +8,23 @@
   <a href="../README.md" lang="ru">Русский</a> | <b>English</b>
 </p>
 
-**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.1.0/Remote-Desktop-1.1.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.1.0/Remote-Desktop-1.1.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.1.0/Remote-Desktop-1.1.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.1.0/Remote-Desktop-1.1.0-android-arm64.apk) · [All 1.1.0 downloads](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.1.0).
+**Remote Desktop** lets you share a screen, give someone control of your mouse and keyboard, and exchange files and messages. [Windows x64 installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64-user.msi) · [Machine installer](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64.msi) · [Windows ZIP](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-win64.zip) · [Android APK](https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.2.0/Remote-Desktop-1.2.0-android-arm64.apk) · [All 1.2.0 downloads](https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.2.0).
 
 The Windows x64 client includes chat, file transfers, audio and AI agent tools. The Linux and macOS clients can view, share and control a desktop. Hosting on Linux requires X11. Android supports viewing and controlling another desktop, screen sharing and optional touch assistance in apps selected by the owner. On iOS you can control a desktop and share the Remote Desktop app window. Full screen sharing requires the ReplayKit extension and App Groups. Installing on an iPhone requires Apple signing. [Platform details](../portable/README.md).
 
 <p align="center"><img src="../res/windows-home.png" alt="Remote Desktop on Windows" width="900"></p>
+
+## Desktop settings
+
+Open the **Settings** tab and select a category in the sidebar. On Windows, switch back to your session without losing your edits. **Apply** saves changes across pages. **Cancel** or **Esc** closes the tab. Separate dialogs, including password and two-factor setup, have their own save buttons.
+
+<p align="center"><img src="../res/windows-settings.png" alt="Display settings on Windows" width="900"></p>
+
+**Security** controls incoming requests by ID. **Display** sets the initial zoom and fullscreen mode. **Audio** changes the session volume independently of Windows. **File transfer** controls clipboard sharing and the initial save folder. **Recording** selects a folder for future sessions. **Printer** can decline incoming PDF jobs. To wake a PC on your local network, enter its MAC address in **Wake-on-LAN** and click **Send**.
+
+Linux and macOS have eight sections for the features available on those clients. Press **Ctrl + ,** or **Command + ,** to open the sidebar. Changes take effect immediately.
+
+Remote Desktop is published by [VARNETH INTERACTIVE](https://varneth.ru/). The **About** page links to the publisher. Windows installer and file metadata are separate from Authenticode. These builds do not have a Windows code signing certificate.
 
 ## Connect
 
@@ -26,7 +38,7 @@ Open up to five independent sessions in Windows tabs. Drag a file or a folder in
 
 **Network and events** shows connection times to both relays on request. The session toolbar shows the end-to-end delay. Up to 128 events stay on the device. Windows logs session permissions and agent tool names and outcomes without storing the contents of actions. You can block an individual device key. Enable trusted-only mode to reject unknown or anonymous clients.
 
-For a manual check, download `RemoteDesktop.files` with the release. From a trusted source tree use PowerShell 7.2 or newer to run `./windows/Verify-Release.ps1 -Version 1.1.0 -Catalog ./RemoteDesktop.files -Path ./bin/rd-client.exe`. The catalog also covers release archives and installers.
+For a manual check, download `RemoteDesktop.files` with the release. From a trusted source tree use PowerShell 7.2 or newer to run `./windows/Verify-Release.ps1 -Version 1.2.0 -Catalog ./RemoteDesktop.files -Path ./bin/rd-client.exe`. The catalog also covers release archives and installers.
 
 Open **Settings → Updates** to choose how to install new releases. By default the app checks the signed GitHub channel on startup and every six hours. It installs updates between sessions and reports the new version after restart. Choose approval mode to confirm before downloading or manual mode to turn off background checks. To upgrade from 0.5.0 or earlier, download a new release once. Use the per-user MSI or a writable folder for unattended Windows updates. System installations may require UAC. Android may request installation permission. On iOS, check for releases and sign the app with your Apple identity.
 
@@ -85,7 +97,7 @@ The owner can change session permissions or disconnect at any time. A file-only 
 | --- | --- |
 | **Управление** (Control) | Mouse movement, clicks, scrolling, dragging and keyboard input. |
 | **Файлы и текст** (Files and text) | Send files and clipboard text in either direction. The recipient chooses a new file name or declines the transfer. Copying text requires confirmation. |
-| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки** (Settings) and enable **Воспроизводить звук с удалённого ПК** (Remote audio). The microphone stays off. |
+| **Звук ПК** (Computer audio) | Share Windows playback audio. In the client, open **Настройки → Аудио** (Settings → Audio) and enable **Воспроизводить звук с удалённого компьютера** (Remote audio). The microphone stays off. |
 | **AI agents** | Share screenshots and receive individual action requests. Requires Control. |
 
 - **Запомнить ID** saves the computer to the recent list. You can rename computers and add favorites in the address book. Passwords are never saved there.

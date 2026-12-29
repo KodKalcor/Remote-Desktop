@@ -6,8 +6,11 @@
 <key>CFBundleName</key><string>ScreenBroadcast</string>
 <key>CFBundleIdentifier</key><string>dev.kodkalcor.remote.broadcast</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>1.1.0</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>1.2.0</string>
+<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleGetInfoString</key><string>Remote Desktop · VARNETH INTERACTIVE · https://varneth.ru/</string>
+<key>RDPublisher</key><string>VARNETH INTERACTIVE</string>
+<key>RDPublisherURL</key><string>https://varneth.ru/</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>NSExtension</key><dict>
   <key>NSExtensionPointIdentifier</key><string>com.apple.broadcast-services-upload</string>

@@ -1,4 +1,5 @@
 #include "rd_design.h"
+#include "rd_local.h"
 #include <commdlg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,6 +201,7 @@ static int show_chat(HWND owner,rd_connection *peer,const wchar_t *line) {
 int rd_exchange_send(HWND owner, rd_connection *peer, rd_message_type type) {
     if (!peer || !peer->authenticated) return -1;
     if(type==RD_MSG_CHAT)return show_chat(owner,peer,NULL);
+    if(type==RD_MSG_CLIPBOARD&&!rd_desktop_flag(L"clipboard",1))return -1;
     char *utf8 = malloc(MAX_TEXT+1);
     if (!utf8) return -1;
     int n = 0;
@@ -220,6 +222,7 @@ int rd_exchange_send(HWND owner, rd_connection *peer, rd_message_type type) {
 }
 
 int rd_exchange_receive(HWND owner, rd_connection *peer, rd_message_type type, const void *payload, uint32_t size) {
+    if(type==RD_MSG_CLIPBOARD&&!rd_desktop_flag(L"clipboard",1))return 0;
     if (!size) return -1;
     if (size>MAX_TEXT || memchr(payload,0,size)) return -1;
     wchar_t *text = calloc(size+1,sizeof(*text));

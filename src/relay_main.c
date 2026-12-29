@@ -201,6 +201,12 @@ static int pump(endpoint *a,fd_set *reads,fd_set *writes,fd_set *errors) {
 }
 
 int main(int argc,char **argv) {
+#ifdef RD_VERSION
+    if(argc==2&&!strcmp(argv[1],"--version")) {
+        puts("rd-relay " RD_VERSION " | VARNETH INTERACTIVE | https://varneth.ru/");
+        return 0;
+    }
+#endif
     uint16_t port=RD_RELAY_PORT;
     const char *bind_ip="0.0.0.0";
     for (int i=1;i<argc;++i) {

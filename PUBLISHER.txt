@@ -1,0 +1,7 @@
+Remote Desktop
+Publisher: VARNETH INTERACTIVE
+Website: https://varneth.ru/
+Source and releases: https://github.com/KodKalcor/Remote-Desktop
+
+This information identifies the project publisher. Third-party components
+retain their original copyrights, authors and license terms.
