@@ -59,8 +59,17 @@ app=dev.kodkalcor.remote
 adb shell am start -W -n "$app/.DesktopActivity"
 sleep 10
 check_app(){
-    adb shell pidof "$app" || { adb logcat -d -b crash | tail -40; exit 1; }
-    adb shell dumpsys activity activities | grep -F "$app/.DesktopActivity" | sed -n '1,2p'
+    for _ in {1..15}; do
+        if adb shell pidof "$app" >/dev/null &&
+           adb shell dumpsys activity activities | grep -F "$app/.DesktopActivity" | grep -i resumed; then
+            return
+        fi
+        sleep 1
+    done
+    adb exec-out screencap -p > screens/android-failure.png
+    adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+    adb logcat -d -b crash | tail -40
+    exit 1
 }
 check_app
 for n in {1..40}; do
@@ -95,16 +104,18 @@ adb logcat -d -s RDUpdate:I
 test "$(adb logcat -d -s RDUpdate:I | grep -cE 'Channel result [01]')" -ge 2
 check_app
 adb shell am force-stop "$app"
-adb shell am start -W -n "$app/.DesktopActivity"
-sleep 4
-check_app
-# Exercise both notch positions and the transition back to portrait on the
-# disposable emulator. The C renderer tests check the actual protected pixels.
+# A display cutout overlay replaces Android resources. Apply it while the
+# app is stopped so it cannot interrupt a session by recreating the Activity.
 cutout=com.android.internal.display.cutout.emulation.tall
 if adb shell cmd overlay list | grep -F "$cutout" >/dev/null; then
     adb shell cmd overlay enable-exclusive --category "$cutout"
     sleep 3
 fi
+adb shell am start -W -n "$app/.DesktopActivity"
+check_app
+sleep 5
+adb exec-out screencap -p > screens/android-cutout.png
+# Keep the same activity alive across landscape left, right and portrait.
 for rotation in 1 3 0; do
     adb shell wm user-rotation lock "$rotation"
     sleep 3
