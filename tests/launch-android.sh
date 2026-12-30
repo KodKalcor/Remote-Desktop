@@ -68,13 +68,17 @@ for n in {1..40}; do
     sleep 2
 done
 adb exec-out screencap -p > screens/android-home.png
-width=$(adb shell wm size | tail -1 | awk '{print $NF}' | cut -dx -f1)
+read -r width top < <(java -Djava.awt.headless=true tests/AndroidLayout.java screens/android-home.png)
 tap(){
-    adb shell input tap "$(($1*width/400))" "$((($2+8)*width/400+width/18))"
+    adb shell input tap "$(($1*width/400))" "$(($2*width/400+top))"
     sleep 1
 }
 tap 29 31
 adb exec-out screencap -p > screens/android-menu.png
+if cmp -s screens/android-home.png screens/android-menu.png; then
+    echo "The tap on the menu left the home screen unchanged"
+    exit 1
+fi
 tap 122 372
 adb exec-out screencap -p > screens/android-settings.png
 tap 111 330
