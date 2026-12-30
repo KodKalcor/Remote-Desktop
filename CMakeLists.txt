@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(remote_desktop VERSION 1.3.1 LANGUAGES C)
+project(remote_desktop VERSION 1.4.0 LANGUAGES C)
 include(cmake/RemoteC23.cmake)
 
 add_executable(rd-relay src/relay_main.c)
@@ -113,6 +113,7 @@ add_library(rd_core
     src/rd_settings.c
     src/rd_home.c
     src/rd_tabs.c
+    src/rd_caption.c
     src/rd_preview.c
     src/rd_design.c
     src/rd_share.c
@@ -137,7 +138,7 @@ foreach(address IN LISTS relay_addresses)
     endif()
 endforeach()
 target_compile_definitions(rd_core PRIVATE RD_DEFAULT_RELAY="${RD_DEFAULT_RELAY}")
-set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_settings.c src/rd_tabs.c src/rd_home.c
+set_source_files_properties(src/rd_updates.c src/rd_background.c src/rd_access.c src/rd_design.c src/rd_share.c src/rd_ui.c src/rd_settings.c src/rd_tabs.c src/rd_caption.c src/rd_home.c
     PROPERTIES COMPILE_DEFINITIONS "WINVER=0x0A00;_WIN32_WINNT=0x0A00")
 if(TARGET MbedTLS::mbedtls_static AND TARGET libjpeg-turbo::turbojpeg-static)
     target_link_libraries(rd_core PRIVATE MbedTLS::mbedtls_static libjpeg-turbo::turbojpeg-static)

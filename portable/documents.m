@@ -42,8 +42,9 @@ static UIWindow *currentWindow(void) {
 int phone_document(int op,const char *path,const char *name,char result[256]) {
     if(op==4){
         UIView *v=currentWindow().rootViewController.view;
-        CGFloat h=v.bounds.size.height;
-        CGFloat ime=v.keyboardLayoutGuide.layoutFrame.size.height;
+        CGRect area=UIEdgeInsetsInsetRect(v.bounds,v.safeAreaInsets);
+        CGFloat h=area.size.height;
+        CGFloat ime=CGRectGetHeight(CGRectIntersection(area,v.keyboardLayoutGuide.layoutFrame));
         return h>1&&ime>h/6?(int)(1000*ime/h):0;
     }
     if(!op){

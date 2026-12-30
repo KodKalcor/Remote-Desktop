@@ -302,10 +302,15 @@ static void phone_back(void) {
     else if(ph.panel==ACCEPT||ph.panel==PASTE)panel(FILES);
     else panel(ph.panel?BASE:LEAVE);
 }
+static void cancel_contacts(void){
+    all_up();
+    ph.gesture=BLOCKED;ph.overlay=ph.hover=ph.tap_at=0;
+    memset(ph.fingers,0,sizeof(ph.fingers));
+}
 static void phone_events(SDL_Event e) {
     if(e.type==SDL_WINDOWEVENT&&(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||
        e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED)){
-        all_up();ph.gesture=BLOCKED;ph.overlay=0;memset(ph.fingers,0,sizeof(ph.fingers));return;
+        cancel_contacts();return;
     }
     if(e.type==SDL_FINGERDOWN||e.type==SDL_FINGERUP||e.type==SDL_FINGERMOTION){fingers(&e.tfinger);return;}
     if(e.type==SDL_MOUSEWHEEL&&e.wheel.which!=SDL_TOUCH_MOUSEID&&!ph.opened&&!ph.panel)wheel_delta(e.wheel.y);
@@ -334,7 +339,8 @@ static void phone_events(SDL_Event e) {
     int down=e.type==SDL_KEYDOWN;
     SDL_Keycode k=e.key.keysym.sym;
     if(k==SDLK_AC_BACK||(k==SDLK_ESCAPE&&(ph.panel||ph.keyboard||ph.opened))){
-        if(down&&!e.key.repeat)phone_back();return;
+        if(down&&!e.key.repeat)phone_back();
+        return;
     }
     if(ph.keyboard==CHAT_KEYS||ph.keyboard==LINE_KEYS) {
         if(down&&k==SDLK_RETURN)send_line();

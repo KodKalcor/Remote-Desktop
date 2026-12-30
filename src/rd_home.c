@@ -10,7 +10,7 @@
 #include <time.h>
 
 #define LEFT 24
-#define TOP 88
+#define TOP (RD_TITLE_HEIGHT+56)
 static HWND part(rd_ui *u,int id) { return GetDlgItem(u->hwnd,id); }
 static void visible(rd_ui *u,int id,int yes) {
     ShowWindow(part(u,id),yes?SW_SHOWNA:SW_HIDE);
@@ -251,19 +251,16 @@ static int match(rd_ui *u,const rd_connection_info *c,const wchar_t *needle) {
     swprintf(text,416,L"%ls %hs %ls",name,c->id,group);
     return FindNLSStringEx(LOCALE_NAME_USER_DEFAULT,FIND_FROMSTART|NORM_IGNORECASE,text,-1,needle,-1,NULL,NULL,NULL,0)>=0;
 }
-static int list_top(int height) { return height<640?340:364; }
+static int list_top(int height) { return TOP+(height<698?252:276); }
 static int tiles(int w) {return min(6,max(1,(w-36)/234));}
 void rd_home_paint(rd_ui *u,rd_paint *p) {
     int w=p->w,h=p->h,y=list_top(h);
     rd_box(p,0,0,w+1,h+1,0,PAPER,PAPER);
-    rd_box(p,0,0,w,38,0,SIDE,SIDE);
-    rd_logo(p,10,6);
-    rd_label(p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
-    rd_tabs_paint(u,p,1);
+    rd_tabs_paint(u,p);
     if(u->sharing)return;
     COLORREF state=IsWindowEnabled(GetDlgItem(u->share,1118))?GREEN:MUTED;
-    rd_box(p,16,57,12,12,6,state,state);
-    rd_field(p,H_ADDRESS,39,44,w-560,38);
+    rd_box(p,16,RD_TITLE_HEIGHT+22,12,12,6,state,state);
+    rd_field(p,H_ADDRESS,39,RD_TITLE_HEIGHT+9,w-560,38);
     if(!u->config.show_connection_bar)return;
     rd_box(p,LEFT,y-16,w-48,1,0,LINE,LINE);
     rd_field(p,H_FILTER,w-452,y-59,245,34);
@@ -343,23 +340,21 @@ void rd_home_layout(rd_ui *u,int w,int h) {
     for(int id=H_ADDRESS;id<H_LAST;id++)if(part(u,id))visible(u,id,on);
     visible(u,RD_UI_BTN_CONNECT,on);
     visible(u,H_NEW,1);
-    rd_tabs_layout(u,w,home);
+    rd_tabs_layout(u,w);
     ShowWindow(u->share,home?SW_SHOWNA:SW_HIDE);
     if(home) {
-        rd_place(win,H_HOST,0,u->sharing?39:TOP,w,u->sharing?h-72:183);
-        rd_place(win,RD_UI_BTN_SETTINGS,w-141,3,125,31);
+        rd_place(win,H_HOST,0,u->sharing?RD_TITLE_HEIGHT:TOP,w,u->sharing?h-RD_TITLE_HEIGHT-32:183);
     }
     if(!on) {
         for(int i=0;i<9;i++) {visible(u,H_ITEM+i,0);visible(u,H_MORE+i,0);}
         return;
     }
     int y=list_top(h);
-    rd_place(win,H_ADDRESS,50,51,w-582,24);
-    rd_place(win,H_PASTE,w-515,45,104,36);
-    rd_place(win,H_FILES,w-406,45,96,36);
-    rd_place(win,H_PASSWORD,w-304,45,127,36);
-    rd_place(win,RD_UI_BTN_CONNECT,w-171,45,148,36);
-    rd_place(win,H_REMEMBER,w-305,5,148,27);
+    rd_place(win,H_ADDRESS,50,RD_TITLE_HEIGHT+16,w-582,24);
+    rd_place(win,H_PASTE,w-515,RD_TITLE_HEIGHT+10,104,36);
+    rd_place(win,H_FILES,w-406,RD_TITLE_HEIGHT+10,96,36);
+    rd_place(win,H_PASSWORD,w-304,RD_TITLE_HEIGHT+10,127,36);
+    rd_place(win,RD_UI_BTN_CONNECT,w-171,RD_TITLE_HEIGHT+10,148,36);
     rd_place(win,H_RECENT,17,y-66,120,49);
     rd_place(win,H_STARS,140,y-66,124,49);
     rd_place(win,H_BOOK,265,y-66,152,49);

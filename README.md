@@ -12,11 +12,11 @@
 **Remote Desktop** позволяет показать экран через интернет, передать управление мышью и клавиатурой, обменяться файлами и сообщениями. Введите ID и запросите доступ у владельца или войдите по паролю.
 
 <p align="center">
-  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64-user.msi"><b>Установить для Windows x64 · 1.3.1</b></a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64.msi">MSI со службой</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-win64.zip">Windows ZIP</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.3.1/Remote-Desktop-1.3.1-android-arm64.apk">Android APK</a>
-  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.3.1">Linux, macOS и iOS</a>
+  <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.4.0/Remote-Desktop-1.4.0-win64-user.msi"><b>Установить для Windows x64 · 1.4.0</b></a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.4.0/Remote-Desktop-1.4.0-win64.msi">MSI со службой</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.4.0/Remote-Desktop-1.4.0-win64.zip">Windows ZIP</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/download/v1.4.0/Remote-Desktop-1.4.0-android-arm64.apk">Android APK</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KodKalcor/Remote-Desktop/releases/tag/v1.4.0">Linux, macOS и iOS</a>
 </p>
 
 <p align="center"><img src="res/windows-home.png" alt="Главное окно Remote Desktop в Windows" width="900"></p>
@@ -29,9 +29,11 @@
 | Android ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ экрана, по отдельному разрешению касания и жесты в выбранных приложениях |
 | iOS ARM64 | Сенсорная панель, прямые касания, клавиатура, мониторы | Показ через ReplayKit. Для всего экрана нужны подписанное расширение и App Groups. Управление iPhone извне не поддерживается |
 
-Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
+На телефоне изображение компьютера остаётся между системными панелями при повороте и увеличении. Для всех функций управления с телефона обновите оба устройства. [Инструкция для Linux, macOS, Android и iOS](portable/README.md).
 
 ## Настройки компьютера
+
+В Windows вкладки, настройки и кнопки окна находятся в одной строке. Потяните за название программы или свободное место, чтобы переместить окно. Двойной щелчок разворачивает его или возвращает прежний размер. Кнопка **+** открывает ещё одно подключение.
 
 Откройте **Настройки** в верхней части окна и выберите раздел слева. В Windows можно вернуться к подключению и продолжить настройку позже. **Применить** сохраняет изменения на всех страницах, **Отмена** или **Esc** закрывает вкладку. У пароля, двухфакторной защиты и профиля WebDAV есть отдельные окна с собственным сохранением.
 
@@ -102,7 +104,7 @@
 Для ручной проверки скачайте `RemoteDesktop.files` из того же выпуска. Из доверенной копии исходников выполните в PowerShell 7.2 или новее команду ниже, указав свои пути к файлам. Подойдут и архивы с GitHub, и отдельные EXE.
 
 ```powershell
-.\windows\Verify-Release.ps1 -Version 1.3.1 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
+.\windows\Verify-Release.ps1 -Version 1.4.0 -Catalog .\RemoteDesktop.files -Path .\bin\rd-client.exe
 ```
 
 На Linux и macOS приложению нужен доступ на запись в папку установки. Android может запросить разрешение на установку. Для перехода со старого отладочного APK с другим ключом может потребоваться удаление прежней версии вместе с её данными. На iPhone доступна проверка версии с переходом на GitHub. Для установки на устройство нужна подпись Apple.

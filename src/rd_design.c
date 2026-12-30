@@ -193,8 +193,8 @@ void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color) {
     wchar_t s[2]={ch,0};
     draw(p,x-3,y-3,size+6,size+6,s,fixed_font(p->dpi,size,400,1),color,DT_CENTER);
 }
-void rd_logo(rd_paint *p,int x,int y) {
-    int size=rd_px(p->window,26);
+void rd_logo(rd_paint *p,int x,int y,int units) {
+    int size=rd_px(p->window,units);
     HICON icon=LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED);
     DrawIconEx(p->dc,rd_px(p->window,x),rd_px(p->window,y),icon,size,size,0,NULL,DI_NORMAL);
 }
@@ -281,7 +281,17 @@ static void paint_button(HWND w,face *f) {
     int tab=selected||f->style==RD_TAB;
     COLORREF base=f->side?SIDE:PAPER,fg=INK,bg=base,border=bg;
     rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
-    if(f->style==RD_NAV||f->style==RD_NAV_ACTIVE) {
+    if(f->style==RD_CAPTION) {
+        int state=(int)(INT_PTR)GetPropW(w,L"RD.CaptionState");
+        int close=f->icon==0xe8bb;
+        if(state||hot||pressed){
+            int down=state==2||pressed;
+            bg=close?(down?RGB(187,21,35):RGB(218,32,49)):(down?SOFT:SIDE);
+            rd_box(&p,0,0,p.w+2,p.h+2,0,bg,bg);
+            if(close)fg=RGB(255,255,255);
+        }
+        rd_glyph(&p,(p.w-12)/2,(p.h-12)/2,12,f->icon,fg);
+    }else if(f->style==RD_NAV||f->style==RD_NAV_ACTIVE) {
         int current=f->style==RD_NAV_ACTIVE;
         COLORREF tint=current||hot?BRAND:INK;
         if(current||hot)rd_box(&p,0,1,p.w,p.h-2,7,current?SOFT:SIDE,current?SOFT:SIDE);
@@ -343,7 +353,9 @@ static void paint_button(HWND w,face *f) {
         default: bg=border=hot?SOFT:base;fg=hot?BRAND:f->style==RD_QUIET?MUTED:INK;break;
         }
         if (!enabled) {fg=RGB(147,161,182);bg=border=f->style==RD_PRIMARY?LINE:base;}
-        if(enabled&&!pressed&&(f->style==RD_PLAIN||f->style==RD_QUIET))bg=border=blend(base,SOFT,f->fade);
+        if(tab&&p.w<60&&f->icon)text[0]=0;
+        if(f->style==RD_ICON){text[0]=0;fg=hot?BRAND:enabled?MUTED:fg;}
+        if(enabled&&!pressed&&(f->style==RD_PLAIN||f->style==RD_QUIET||f->style==RD_ICON))bg=border=blend(base,SOFT,f->fade);
         if(!tab)rd_box(&p,0,0,p.w,p.h,7,bg,border);
         if(selected) rd_box(&p,1,p.h-3,p.w-2,3,1,BRAND,BRAND);
         int sz=f->style==RD_PRIMARY?15:14,wt=tab||f->style==RD_PRIMARY?600:500;
@@ -382,7 +394,7 @@ static LRESULT CALLBACK face_handler(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR id
             InvalidateRect(w,NULL,FALSE);return 0;
         }
         break;
-    case WM_SETCURSOR:SetCursor(LoadCursorW(NULL,MAKEINTRESOURCEW(32649)));return TRUE;
+    case WM_SETCURSOR:SetCursor(LoadCursorW(NULL,f->style==RD_CAPTION?MAKEINTRESOURCEW(32512):MAKEINTRESOURCEW(32649)));return TRUE;
     case WM_NCDESTROY:
         KillTimer(w,421);rd_preview_free(f->preview);
         RemoveWindowSubclass(w,face_handler,id);

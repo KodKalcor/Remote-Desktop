@@ -6,6 +6,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
 import android.media.projection.MediaProjectionConfig;
 import android.os.Build;
+import android.view.View;
+import android.view.WindowInsets;
 import java.util.ArrayList;
 import android.media.projection.MediaProjectionManager;
 import org.libsdl.app.SDLActivity;
@@ -17,6 +19,53 @@ public final class DesktopActivity extends SDLActivity {
     }
     private final Documents documents=new Documents(this);
     private volatile int keyboardPortion;
+    /* Publish a complete snapshot to SDL. The rendering thread must never
+       query Views, and a rotation must not mix two different layouts. */
+    private volatile int[] safeArea;
+    public int[] safeArea(){return safeArea;}
+    private void measureSurface(){
+        View surface=mSurface,decor=getWindow().getDecorView();
+        if(surface==null||surface.getWidth()<=0||surface.getHeight()<=0)return;
+        WindowInsets root=decor.getRootWindowInsets();
+        if(root==null)return;
+        int left,top,right,bottom,ime;
+        if(Build.VERSION.SDK_INT>=30){
+            int types=WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|
+                      WindowInsets.Type.mandatorySystemGestures();
+            android.graphics.Insets edges=root.getInsetsIgnoringVisibility(types);
+            left=edges.left;top=edges.top;right=edges.right;bottom=edges.bottom;
+            ime=root.getInsets(WindowInsets.Type.ime()).bottom;
+        }else{
+            left=root.getStableInsetLeft();top=root.getStableInsetTop();
+            right=root.getStableInsetRight();bottom=root.getStableInsetBottom();
+            if(Build.VERSION.SDK_INT>=28&&root.getDisplayCutout()!=null){
+                android.view.DisplayCutout cutout=root.getDisplayCutout();
+                left=Math.max(left,cutout.getSafeInsetLeft());
+                top=Math.max(top,cutout.getSafeInsetTop());
+                right=Math.max(right,cutout.getSafeInsetRight());
+                bottom=Math.max(bottom,cutout.getSafeInsetBottom());
+            }
+            if(Build.VERSION.SDK_INT>=29){
+                android.graphics.Insets edges=root.getMandatorySystemGestureInsets();
+                left=Math.max(left,edges.left);top=Math.max(top,edges.top);
+                right=Math.max(right,edges.right);bottom=Math.max(bottom,edges.bottom);
+            }
+            android.graphics.Rect visible=new android.graphics.Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            int[] origin=new int[2];decor.getLocationOnScreen(origin);
+            ime=origin[1]+decor.getHeight()-visible.bottom;
+        }
+        // On older Android the OS may already have inset the SDL SurfaceView.
+        int[] pos=new int[2];surface.getLocationInWindow(pos);
+        int width=surface.getWidth(),height=surface.getHeight();
+        int x=Math.max(0,left-pos[0]),y=Math.max(0,top-pos[1]);
+        int endX=Math.min(width,decor.getWidth()-right-pos[0]);
+        int endY=Math.min(height,decor.getHeight()-bottom-pos[1]);
+        if(endX<=x||endY<=y)return;
+        int covered=endY-(decor.getHeight()-ime-pos[1]);
+        keyboardPortion=covered>height/6?Math.min(1000,covered*1000/(endY-y)):0;
+        safeArea=new int[]{width,height,x,y,endX,endY};
+    }
     private boolean darkBars;
     private void refreshBars(){
         android.view.Window window=getWindow();
@@ -41,18 +90,19 @@ public final class DesktopActivity extends SDLActivity {
     }
     @Override public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);
-        if(focused)refreshBars();
+        if(focused){refreshBars();measureSurface();}
     }
     @Override protected void onCreate(android.os.Bundle state){
         super.onCreate(state);
         refreshBars();
-        android.view.View v=getWindow().getDecorView();
-        v.getViewTreeObserver().addOnGlobalLayoutListener(()->{
-            android.graphics.Rect r=new android.graphics.Rect();
-            v.getWindowVisibleDisplayFrame(r);
-            int height=v.getHeight(),delta=height-r.bottom;
-            keyboardPortion=height>0&&delta>height/6?delta*1000/height:0;
+        View surface=mSurface;
+        if(surface==null)return;
+        surface.getViewTreeObserver().addOnGlobalLayoutListener(this::measureSurface);
+        surface.setOnApplyWindowInsetsListener((view,insets)->{
+            measureSurface();
+            return view.onApplyWindowInsets(insets);
         });
+        surface.requestApplyInsets();
     }
     public int updatePackage(int action,String url,String path,int limit){
         return UpdateReceiver.process(this,action,url,path,limit);

@@ -35,6 +35,8 @@ struct rd_ui {
     unsigned access;
     int mouse_buttons;
     int busy;
+    HWND caption_hot;
+    int caption_down;
     CRITICAL_SECTION frame_lock;
     uint8_t *frame_buffer;
     size_t frame_buffer_size;
@@ -47,6 +49,10 @@ enum {
     H_ADDRESS=3001,H_CODE=3003,H_REMEMBER,H_EYE,H_PASTE,H_FILES,H_RECENT,H_STARS,H_BOOK,
     H_FILTER,H_ADD,H_BACK,H_NEXT,H_NEW,H_PASSWORD,H_LAST,H_ITEM=3100,H_MORE=3200,H_HOST=3300
 };
+enum { H_MINIMIZE=3500, H_MAXIMIZE, H_CLOSE };
+void rd_caption_init(rd_ui *u,HWND tips);
+void rd_caption_layout(rd_ui *u,int width);
+bool rd_caption_message(rd_ui *u,UINT msg,WPARAM wp,LPARAM lp,LRESULT *result);
 void rd_home_init(rd_ui *ui);
 void rd_home_layout(rd_ui *ui,int w,int h);
 int rd_home_command(rd_ui *ui,int id,int event);
@@ -62,15 +68,17 @@ void rd_tabs_attach(HWND frame,HWND child);
 void rd_tabs_destroy(HWND w);
 void rd_tabs_detach(HWND frame,HWND child);
 void rd_tabs_changed(rd_ui *u);
-void rd_tabs_layout(rd_ui *u,int width,int home);
-void rd_tabs_paint(rd_ui *u,rd_paint *p,int home);
+HWND rd_tabs_surface(HWND frame);
+void rd_tabs_layout(rd_ui *u,int width);
+void rd_tabs_paint(rd_ui *u,rd_paint *p);
+int rd_tabs_hit(HWND surface,int x,int y,int width);
 void rd_tabs_new(rd_ui *u);
 int rd_tabs_busy(HWND frame);
 int rd_tabs_online(HWND w,const char *id);
 int rd_tabs_close_current(HWND w);
 void rd_tabs_activate(HWND frame,HWND target);
 void rd_tabs_resize(HWND frame);
-int rd_tabs_click(rd_ui *u,int x,int y,int width,int home);
+int rd_tabs_click(rd_ui *u,int x,int y,int width);
 void rd_tabs_reload(HWND w);
 enum { RD_SETTINGS_TAB=3400, RD_SETTINGS_BODY=3401 };
 static inline int rd_settings_visible(const rd_ui *u){

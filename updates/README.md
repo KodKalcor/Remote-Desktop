@@ -13,7 +13,7 @@
 
 ## Установщики Windows и Authenticode
 
-Для подтверждения издателя Windows нужен доверенный сертификат подписи кода на имя **VARNETH INTERACTIVE**. Версия 1.3.1 выпущена без Authenticode. Имя в свойствах файлов, логотип и подпись списка обновлений сами по себе не подтверждают издателя в Windows. [SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) может предупредить и о подписанном файле с недостаточной репутацией.
+Для подтверждения издателя Windows нужен доверенный сертификат подписи кода на имя **VARNETH INTERACTIVE**. Выпуски до 1.4.0 включительно поставляются без Authenticode. Имя в свойствах файлов, логотип и подпись списка обновлений сами по себе не подтверждают издателя в Windows. [SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) может предупредить и о подписанном файле с недостаточной репутацией.
 
 Откройте PowerShell 7.2 или новее в корне проекта. Нужны компилированные файлы в `out/desktop`, лицензии в `out/THIRD-PARTY-NOTICES.txt` и WiX 3 в `out/wix` с Candle, Light, Dark, WixUI и WixUtil. Для подписи требуется также SignTool из Windows SDK. Проверьте, что сертификат и его закрытый ключ доступны в хранилище «Личное» нужной учётной записи.
 
@@ -47,7 +47,7 @@ $catalogIdentity = @{}
 Пример из корня проекта в PowerShell 7.2 или новее. Подставьте новую версию в переменную.
 
 ```powershell
-$v = '1.3.1'
+$v = '1.4.0'
 $dir = "out/release-$v"
 $bin = "out/Remote-Desktop-$v-win64/bin"
 ./windows/Sign-Release.ps1 -Version $v -Directory $dir -WindowsBinaries $bin @catalogIdentity

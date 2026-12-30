@@ -12,23 +12,28 @@ static Uint32 lastCheck;
 /* UIKit reports points for the current view, SDL renders into backing pixels.
  * The view can move to another display or change shape while sharing. */
 SDL_Rect ios_safe_area(SDL_Window *handle,int width,int height,int dark){
-    SDL_Rect all={0,0,width,height};
+    SDL_Rect pending={0};
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
-    if(!SDL_GetWindowWMInfo(handle,&info))return all;
+    if(!SDL_GetWindowWMInfo(handle,&info))return pending;
     UIWindow *window=info.info.uikit.window;
     UIView *view=window.rootViewController.view;
     CGSize size=view.bounds.size;
-    if(size.width<=0||size.height<=0)return all;
+    if(size.width<=0||size.height<=0)return pending;
     UIUserInterfaceStyle style=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
     if(window.overrideUserInterfaceStyle!=style)window.overrideUserInterfaceStyle=style;
-    UIEdgeInsets insets=view.safeAreaInsets;
-    int left=(int)ceil(insets.left*width/size.width);
-    int right=(int)ceil(insets.right*width/size.width);
-    int top=(int)ceil(insets.top*height/size.height);
-    int bottom=(int)ceil(insets.bottom*height/size.height);
-    if(left+right>=width||top+bottom>=height)return all;
-    return (SDL_Rect){left,top,width-left-right,height-top-bottom};
+    if((size.width>size.height&&width<height)||(size.width<size.height&&width>height))return pending;
+    /* A fullscreen SDL controller may hide the status bar. Intersect with
+       the window guide in view coordinates, including in iPad split view. */
+    CGRect safeWindow=UIEdgeInsetsInsetRect(window.bounds,window.safeAreaInsets);
+    CGRect area=[view convertRect:safeWindow fromView:window];
+    area=CGRectIntersection(UIEdgeInsetsInsetRect(view.bounds,view.safeAreaInsets),area);
+    if(CGRectIsEmpty(area))return pending;
+    int x=(int)ceil((CGRectGetMinX(area)-CGRectGetMinX(view.bounds))*width/size.width);
+    int y=(int)ceil((CGRectGetMinY(area)-CGRectGetMinY(view.bounds))*height/size.height);
+    int right=(int)floor((CGRectGetMaxX(area)-CGRectGetMinX(view.bounds))*width/size.width);
+    int bottom=(int)floor((CGRectGetMaxY(area)-CGRectGetMinY(view.bounds))*height/size.height);
+    return (SDL_Rect){x,y,right-x,bottom-y};
 }
 
 void broadcast_stop(void) {

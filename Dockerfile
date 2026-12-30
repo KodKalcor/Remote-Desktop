@@ -2,7 +2,7 @@ FROM alpine:3.23 AS build
 RUN apk add --no-cache build-base
 WORKDIR /src
 COPY include/rd_port.h src/relay_main.c ./
-ARG RD_VERSION=1.3.1
+ARG RD_VERSION=1.4.0
 RUN cc -std=c23 -O2 -Wall -Wextra -Werror -static -s -DRD_VERSION=\"$RD_VERSION\" relay_main.c -o /rd-relay
 
 FROM scratch

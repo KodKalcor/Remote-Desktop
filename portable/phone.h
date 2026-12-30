@@ -116,7 +116,7 @@ static void layout_frame(void) {
     ph.fit=SDL_min(w/(float)app.w,h/(float)app.h);
     int sw=SDL_max(1,(int)roundf(app.w*ph.fit*ph.zoom));
     int sh=SDL_max(1,(int)roundf(app.h*ph.fit*ph.zoom));
-    float x=(w-sw)*.5f,y=w<h?0:(h-sh)*.5f;
+    float x=(w-sw)*.5f,y=(h-sh)*.5f;
     ph.ox=sw<=w?0:SDL_clamp(ph.ox,-x+w-sw,-x);
     ph.oy=sh<=h?0:SDL_clamp(ph.oy,-y+h-sh,-y);
     app.frame=(SDL_Rect){(int)roundf(x+ph.ox),(int)roundf(y+ph.oy),sw,sh};

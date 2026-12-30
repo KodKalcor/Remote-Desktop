@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>ScreenBroadcast</string>
 <key>CFBundleIdentifier</key><string>dev.kodkalcor.remote.broadcast</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>1.3.1</string>
-<key>CFBundleVersion</key><string>14</string>
+<key>CFBundleShortVersionString</key><string>1.4.0</string>
+<key>CFBundleVersion</key><string>15</string>
 <key>CFBundleGetInfoString</key><string>Remote Desktop · VARNETH INTERACTIVE · https://varneth.ru/</string>
 <key>RDPublisher</key><string>VARNETH INTERACTIVE</string>
 <key>RDPublisherURL</key><string>https://varneth.ru/</string>

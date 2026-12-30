@@ -3,6 +3,42 @@ static void finger(Uint32 action,int id,float x,float y) {
     SDL_TouchFingerEvent e={.type=action,.fingerId=id,.x=x/ph.width,.y=y/ph.height};
     fingers(&e);
 }
+static int check_margins(SDL_Surface *s,int w,int h,SDL_Rect safe){
+    safe_layout=make_safe_layout(w,h,safe,1);
+    SDL_Rect r=safe_layout.content;
+    CHECK(r.y>safe.y&&r.y+r.h<safe.y+safe.h&&r.x>=safe.x&&r.x+r.w<=safe.x+safe.w);
+    /* Even a magnified solid frame may not draw under the camera, gesture
+       handle, or side navigation. Check the actual renderer, not just math. */
+    reset_view();ph.zoom=6;ph.ox=ph.oy=20000;
+    screen(safe_layout.w,safe_layout.h);SDL_RenderPresent(app.render);
+    CHECK(app.frame.x<=0&&app.frame.y<=0&&app.frame.w>=safe_layout.w&&app.frame.h>=safe_layout.h);
+    Uint32 bg=SDL_MapRGBA(s->format,4,6,9,255),ink=SDL_MapRGBA(s->format,17,110,211,255);
+    CHECK(!SDL_LockSurface(s));
+    int colored=0;
+    for(int y=0;y<h;y++){
+        Uint32 *row=(Uint32 *)((Uint8*)s->pixels+y*s->pitch);
+        for(int x=0;x<w;x++){
+            if(y<r.y||y>=r.y+r.h||x<r.x||x>=r.x+r.w)CHECK(row[x]==bg);
+            else if(row[x]==ink)colored++;
+        }
+    }
+    SDL_UnlockSurface(s);
+    CHECK(colored>r.w*r.h/2);
+    int input=messages[RD_MSG_INPUT],released=messages[RD_MSG_RELEASE];
+    SDL_Event e={.tfinger={.type=SDL_FINGERDOWN,.fingerId=9,.x=.5f,.y=.001f}};
+    events(e);e.type=SDL_FINGERUP;events(e);
+    CHECK(!ph.fingers[0].down&&messages[RD_MSG_INPUT]==input);
+    e.type=SDL_FINGERDOWN;e.tfinger.y=.5f;events(e);CHECK(ph.fingers[0].down);
+    e.type=SDL_FINGERUP;e.tfinger.y=.999f;events(e);
+    CHECK(!ph.fingers[0].down&&messages[RD_MSG_INPUT]==input&&messages[RD_MSG_RELEASE]==released+1);
+    e.type=SDL_FINGERDOWN;e.tfinger.y=.5f;events(e);
+    e.type=SDL_FINGERMOTION;e.tfinger.x=.61f;events(e);CHECK(ph.dragging);
+    e.tfinger.y=0;events(e);
+    CHECK(!ph.dragging&&!ph.fingers[0].down&&messages[RD_MSG_RELEASE]==released+2);
+    e.type=SDL_FINGERUP;e.tfinger.y=.5f;input=messages[RD_MSG_INPUT];events(e);
+    CHECK(messages[RD_MSG_INPUT]==input);
+    return 0;
+}
 int main(void){
     if(SDL_Init(SDL_INIT_TIMER|SDL_INIT_VIDEO))return 1;
     SDL_Surface *s=SDL_CreateRGBSurfaceWithFormat(0,1080,2250,32,SDL_PIXELFORMAT_RGBA32);
@@ -14,23 +50,25 @@ int main(void){
     }
     CHECK(!*check);
     SafeLayout portrait=make_safe_layout(1206,2622,(SDL_Rect){0,186,1206,2334},0);
-    CHECK(portrait.content.y>=61&&portrait.content.w==400&&portrait.content.h>770);
+    CHECK(portrait.content.y>186&&portrait.w==400&&portrait.h>750);
+    portrait.window_w=402;portrait.window_h=874; /* UIKit points, 3x backing */
     SDL_Event point={.type=SDL_MOUSEBUTTONDOWN};
-    point.button.x=29;point.button.y=28;
+    point.button.x=30;point.button.y=28;
     CHECK(!content_event(&portrait,&point));
-    point.button.y=portrait.content.y+31;
-    CHECK(content_event(&portrait,&point)&&point.button.x==29&&point.button.y==31);
+    point.button.y=(portrait.content.y+95)/3;
+    CHECK(content_event(&portrait,&point)&&point.button.x==29&&abs(point.button.y-31)<=1);
     SafeLayout landscape=make_safe_layout(2622,1206,(SDL_Rect){186,0,2250,1143},1);
-    CHECK(landscape.content.h==420&&landscape.content.x>=68&&landscape.content.w>820);
+    CHECK(landscape.h==420&&landscape.content.x>=186&&landscape.w>820);
     point.type=SDL_FINGERDOWN;point.tfinger.x=.01f;point.tfinger.y=.5f;
     CHECK(!content_event(&landscape,&point));
-    point.tfinger.x=.5f;point.tfinger.y=.5f*landscape.content.h/landscape.height;
+    point.tfinger.x=.5f;point.tfinger.y=(landscape.content.y+.5f*landscape.content.h)/landscape.height;
     CHECK(content_event(&landscape,&point)&&fabs(point.tfinger.x-.5f)<.002f&&fabs(point.tfinger.y-.5f)<.002f);
     point.type=SDL_FINGERUP;point.tfinger.x=1;point.tfinger.y=1;
-    CHECK(content_event(&landscape,&point));
-    safe_layout=portrait;
-    SDL_RenderSetLogicalSize(app.render,portrait.width,portrait.height);
-    app.state=OFF;click=1;mx=29;my=31;screen(portrait.content.w,portrait.content.h);
+    CHECK(!content_event(&landscape,&point));
+    SafeLayout pending=make_safe_layout(1080,2250,(SDL_Rect){0},1);
+    CHECK(!pending.w&&!content_event(&pending,&point));
+    safe_layout=make_safe_layout(1080,2250,(SDL_Rect){0,98,1080,2090},0);
+    app.state=OFF;click=1;mx=29;my=31;screen(safe_layout.w,safe_layout.h);
     CHECK(pane==1);
     navigate(0);click=slide_from=0;safe_layout=(SafeLayout){0};
     SDL_RenderSetLogicalSize(app.render,432,900);
@@ -118,7 +156,7 @@ int main(void){
     pane=0;click=0;app.window=NULL;app.image=logo;app.w=1920;app.h=1080;app.phone_protocol=1;
     app.state=ACTIVE;app.access=27;app.displays.count=3;app.displays.active=2;
     book.touch_prefs=8;phone_begin(1);screen(432,900);
-    CHECK(app.frame.x==0&&app.frame.y==0&&app.frame.w==432&&app.frame.h==243);
+    CHECK(app.frame.x==0&&app.frame.y==329&&app.frame.w==432&&app.frame.h==243);
     finger(SDL_FINGERDOWN,1,ph.cx,ph.cy);
     finger(SDL_FINGERUP,1,ph.cx,ph.cy);
     CHECK(ph.opened&&!messages[RD_MSG_INPUT]);
@@ -144,10 +182,10 @@ int main(void){
     CHECK(which_screen(1)==1&&which_screen(3)==3);
     choose_sector(13);CHECK(ph.pending==3&&selected==3&&!can_drive());
     ph.pending=0;ph.mode=1;
-    touch_start(215,121);touch_end(215,121);
+    touch_start(215,450);touch_end(215,450);
     CHECK(last_action==2&&last_button==0&&last_x>32500&&last_x<33000);
-    touch_start(212,124);ph.press_at-=550;touch_end(212,124);CHECK(last_button==1);
-    touch_start(120,134);touch_move(165,178);CHECK(ph.dragging);touch_end(165,178);CHECK(!ph.dragging);
+    touch_start(212,453);ph.press_at-=550;touch_end(212,453);CHECK(last_button==1);
+    touch_start(120,463);touch_move(165,507);CHECK(ph.dragging);touch_end(165,507);CHECK(!ph.dragging);
     ph.mode=0;ph.tap_at=0;
     touch_start(85,680);touch_move(121,700);touch_end(121,700);CHECK(last_action==0);
     int before=messages[RD_MSG_INPUT];
@@ -166,7 +204,17 @@ int main(void){
     for(night=0;night<2;night++)for(int i=SETTINGS;i<=LEAVE;i++){panel(i);screen(432,900);}
     night=0;
     panel(BASE);screen(900,432);CHECK(ph.outer*2<=ph.bottom);
-    app.image=NULL;phone_stop();SDL_DestroyRenderer(app.render);SDL_FreeSurface(s);SDL_Quit();
+    CHECK(!SDL_RenderSetLogicalSize(app.render,0,0));
+    Uint32 solid[64*36];
+    for(int i=0;i<64*36;i++)solid[i]=SDL_MapRGBA(s->format,17,110,211,255);
+    app.image=SDL_CreateTexture(app.render,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,64,36);
+    CHECK(app.image&&!SDL_UpdateTexture(app.image,NULL,solid,64*4));
+    app.access=27;ph.mode=1;ph.notice_until=0;
+    CHECK(!check_margins(s,1080,2250,(SDL_Rect){0,109,1080,2023}));
+    CHECK(!check_margins(s,1080,505,(SDL_Rect){93,0,954,449}));
+    CHECK(!check_margins(s,987,461,(SDL_Rect){0,0,941,461}));
+    CHECK(!check_margins(s,720,1280,(SDL_Rect){0,0,720,1280}));
+    SDL_DestroyTexture(app.image);app.image=NULL;phone_stop();SDL_DestroyRenderer(app.render);SDL_FreeSurface(s);SDL_Quit();
     puts("Mobile wheel, keyboard, monitors, gestures, zoom, chat and revocation passed");
     return 0;
 }

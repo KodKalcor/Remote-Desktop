@@ -70,7 +70,7 @@ done
 adb exec-out screencap -p > screens/android-home.png
 width=$(adb shell wm size | tail -1 | awk '{print $NF}' | cut -dx -f1)
 tap(){
-    adb shell input tap "$(($1*width/400))" "$(($2*width/400+width/18))"
+    adb shell input tap "$(($1*width/400))" "$((($2+8)*width/400+width/18))"
     sleep 1
 }
 tap 29 31
@@ -94,4 +94,24 @@ adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.DesktopActivity"
 sleep 4
 check_app
+# Exercise both notch positions and the transition back to portrait on the
+# disposable emulator. The C renderer tests check the actual protected pixels.
+cutout=com.android.internal.display.cutout.emulation.tall
+if adb shell cmd overlay list | grep -F "$cutout" >/dev/null; then
+    adb shell cmd overlay enable-exclusive --category "$cutout"
+    sleep 3
+fi
+for rotation in 1 3 0; do
+    adb shell wm user-rotation lock "$rotation"
+    sleep 3
+    check_app
+    shot="screens/android-rotation-$rotation.png"
+    adb exec-out screencap -p > "$shot"
+    python3 - "$shot" "$rotation" <<'PY'
+import struct, sys
+with open(sys.argv[1], 'rb') as image:
+    width, height = struct.unpack('>II', image.read(24)[16:])
+assert (width > height) == (sys.argv[2] != '0'), (width, height)
+PY
+done
 adb shell am force-stop "$app"

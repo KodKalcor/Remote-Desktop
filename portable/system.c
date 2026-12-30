@@ -1,6 +1,31 @@
 #include "portable.h"
 #if defined(__ANDROID__)
 #include <jni.h>
+SDL_Rect android_safe_area(int width,int height){
+    JNIEnv *env=SDL_AndroidGetJNIEnv();
+    jobject a=SDL_AndroidGetActivity();
+    SDL_Rect empty={0};
+    if(!env||!a)return empty;
+    static jmethodID method;
+    if(!method){
+        jclass cls=(*env)->GetObjectClass(env,a);
+        if(cls)method=(*env)->GetMethodID(env,cls,"safeArea","()[I");
+        if(cls)(*env)->DeleteLocalRef(env,cls);
+    }
+    jint bounds[6]={0};
+    jintArray data=method?(jintArray)(*env)->CallObjectMethod(env,a,method):NULL;
+    if(data&&(*env)->GetArrayLength(env,data)==6)(*env)->GetIntArrayRegion(env,data,0,6,bounds);
+    if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);
+    if(data)(*env)->DeleteLocalRef(env,data);
+    (*env)->DeleteLocalRef(env,a);
+    int w=bounds[0],h=bounds[1];
+    if(w<=0||h<=0||(w>h&&height>width)||(w<h&&height<width))return empty;
+    /* The backing buffer may have a different density from the SurfaceView.
+       Round both edges inward, including during a surface resize. */
+    int x=((int64_t)bounds[2]*width+w-1)/w,y=((int64_t)bounds[3]*height+h-1)/h;
+    int right=(int64_t)bounds[4]*width/w,bottom=(int64_t)bounds[5]*height/h;
+    return (SDL_Rect){x,y,right-x,bottom-y};
+}
 void system_bars(int dark){
     JNIEnv *env=SDL_AndroidGetJNIEnv();
     jobject activity=SDL_AndroidGetActivity();

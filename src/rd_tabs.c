@@ -122,54 +122,89 @@ void rd_tabs_new(rd_ui *u){
         CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
     }else rd_ui_status(u,L"Не удалось открыть вкладку.");
 }
-static int tab_width(int width,int n,int home){
-    return min(202,max(62,(width-186-(home?315:48)-42)/n));
+HWND rd_tabs_surface(HWND frame){
+    return active&&GetParent(active)==frame?active:frame;
 }
-void rd_tabs_layout(rd_ui *u,int w,int home){
-    HWND group[TAB_MAX];int n=members(root(u->hwnd),group);
-    int left=187+n*tab_width(w,n,home)+5,full=n==1&&home&&left+146<w-305;
-    if(rd_settings_visible(u)){
-        rd_place(u->hwnd,RD_UI_BTN_SETTINGS,left,3,155,34);
-        left+=161;
-        full=0;
-    }
-    HWND b=GetDlgItem(u->hwnd,H_NEW);
-    SetWindowTextW(b,full?L"Новая вкладка":L"");
-    rd_place(u->hwnd,H_NEW,left,3,full?141:32,31);
-    EnableWindow(b,n<TAB_MAX);
+
+/* One calculation for drawing, clicks and non-client hit tests. Leave a
+   draggable gap even with five sessions at the minimum window width. */
+typedef struct {
+    int first,span,settings,gear,remember,divider;
+} header;
+static header header_layout(int width,int n){
+    header h={.first=214,.divider=width-3*RD_CAPTION_WIDTH-9};
+    h.gear=width<780+60*n?42:135;
+    h.settings=h.divider-12-h.gear;
+    h.remember=h.settings-146;
+    if(h.remember-h.first-90<n*98)h.first=67;
+    h.span=min(204,max(48,(h.remember-h.first-90)/n));
+    return h;
 }
-void rd_tabs_paint(rd_ui *u,rd_paint *p,int home){
-    HWND group[TAB_MAX];int n=members(root(u->hwnd),group);
-    int span=tab_width(p->w,n,home);
+void rd_tabs_layout(rd_ui *u,int width){
+    HWND w=u->hwnd,group[TAB_MAX];
+    int n=members(root(w),group);
+    header h=header_layout(width,n);
+    int left=h.first+n*h.span+7;
+    bool full=n==1&&left+178<=h.remember;
+    HWND add=GetDlgItem(w,H_NEW);
+    rd_style(add,full?RD_QUIET:RD_ICON,0xe710,PAPER);
+    rd_place(w,H_NEW,left,12,full?144:36,36);
+    EnableWindow(add,n<TAB_MAX);
+    rd_place(w,H_REMEMBER,h.remember,15,139,30);
+    HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
+    bool selected=rd_settings_visible(u);
+    /* Preserve the accessible name when the tab only has room for a gear. */
+    SetWindowTextW(settings,L"Настройки");
+    rd_style(settings,selected?RD_SELECTED:RD_TAB,0xe713,PAPER);
+    rd_place(w,RD_UI_BTN_SETTINGS,h.settings,1,h.gear,RD_TITLE_HEIGHT-(selected?1:2));
+    rd_caption_layout(u,width);
+}
+void rd_tabs_paint(rd_ui *u,rd_paint *p){
+    HWND group[TAB_MAX];
+    int n=members(root(u->hwnd),group);
+    header h=header_layout(p->w,n);
+    int span=h.span;
+    rd_box(p,0,0,p->w+1,RD_TITLE_HEIGHT,0,PAPER,PAPER);
+    rd_box(p,0,RD_TITLE_HEIGHT-1,p->w+1,1,0,LINE,LINE);
+    rd_logo(p,21,15,30);
+    if(h.first>67)rd_label(p,62,0,148,RD_TITLE_HEIGHT,L"Remote Desktop",18,600,INK,0);
+    rd_box(p,h.divider,18,1,24,0,LINE,LINE);
     for(int i=0;i<n;i++){
-        int x=187+i*span,selected=group[i]==u->hwnd&&!rd_settings_visible(u);
+        int x=h.first+i*span,selected=group[i]==u->hwnd&&!rd_settings_visible(u);
         UINT_PTR peer=(UINT_PTR)GetPropW(group[i],L"RD.TabPeer");
         UINT_PTR state=(UINT_PTR)GetPropW(group[i],L"RD.TabState");
         wchar_t label[48];
         if(peer){
             unsigned value=(unsigned)peer-1;
-            if(span<132)swprintf(label,48,L"…%03u",value%1000);
+            if(span<150)swprintf(label,48,L"…%03u",value%1000);
             else swprintf(label,48,L"%03u %03u %03u",value/1000000,value/1000%1000,value%1000);
-        }else wcscpy(label,state==3?L"Входящий сеанс":span>=176?L"Новое подключение":L"Новая");
-        if(selected){
-            rd_box(p,x,4,span-3,34,6,PAPER,LINE);
-            rd_box(p,x+7,35,span-17,3,1,BRAND,BRAND);
-        }
-        int left=x+9;
+        }else if(span<112)swprintf(label,48,L"№ %d",i+1);
+        else if(state==3)wcscpy(label,span<175?L"Входящий":L"Входящий сеанс");
+        else if(span>=(i?199:184))wcscpy(label,L"Новое подключение");
+        else wcscpy(label,span>=(i?160:145)?L"Подключение":L"Новая");
+        if(selected)rd_box(p,x+4,RD_TITLE_HEIGHT-3,span-8,3,1,BRAND,BRAND);
+        int left=x+10;
         if(span>=112){
-            rd_glyph(p,x+10,13,16,0xe7f4,state>=2?GREEN:selected?BRAND:MUTED);
-            left=x+32;
+            rd_glyph(p,x+12,22,16,0xe7f4,state>=2?GREEN:selected?BRAND:MUTED);
+            left=x+36;
         }
-        rd_label(p,left,4,x+span-left-(i?26:9),32,label,14,selected?600:400,selected?INK:MUTED,0);
-        if(i)rd_glyph(p,x+span-21,15,11,0xe711,MUTED);
+        rd_label(p,left,0,x+span-left-(i?26:9),RD_TITLE_HEIGHT,label,14,600,selected?BRAND:MUTED,0);
+        if(i)rd_glyph(p,x+span-21,25,11,0xe711,MUTED);
     }
 }
-int rd_tabs_click(rd_ui *u,int x,int y,int width,int home){
-    if(y<3||y>38||x<187)return 0;
+int rd_tabs_hit(HWND surface,int x,int y,int width){
+    HWND group[TAB_MAX];
+    int n=members(GetAncestor(surface,GA_ROOT),group);
+    header h=header_layout(width,n);
+    return y>=6&&y<RD_TITLE_HEIGHT&&x>=h.first&&x<h.first+n*h.span;
+}
+int rd_tabs_click(rd_ui *u,int x,int y,int width){
     HWND group[TAB_MAX],frame=root(u->hwnd);
-    int n=members(frame,group),span=tab_width(width,n,home),index=(x-187)/span;
-    if(index>=n)return 0;
-    if(index&&(x-187)%span>=span-26)PostMessageW(group[index],WM_CLOSE,0,0);
+    int n=members(frame,group);
+    header h=header_layout(width,n);
+    if(y<6||y>=RD_TITLE_HEIGHT||x<h.first||x>=h.first+n*h.span)return 0;
+    int index=(x-h.first)/h.span;
+    if(index&&(x-h.first)%h.span>=h.span-26)PostMessageW(group[index],WM_CLOSE,0,0);
     else if(group[index]==u->hwnd&&rd_settings_visible(u))rd_settings_toggle(u);
     else PostMessageW(frame,RD_TAB_SWITCH,(WPARAM)group[index],0);
     return 1;

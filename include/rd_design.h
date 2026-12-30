@@ -15,7 +15,8 @@ extern int rd_dark;
 #define DANGER (rd_dark?RGB(255,150,155):RGB(197,50,62))
 #define GREEN (rd_dark?RGB(57,208,161):RGB(13,139,102))
 
-enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT, RD_DEVICE, RD_NAV, RD_NAV_ACTIVE };
+enum rd_variant { RD_PLAIN, RD_PRIMARY, RD_SECONDARY, RD_DANGER, RD_TAB, RD_SELECTED, RD_QUIET, RD_TINT, RD_DEVICE, RD_NAV, RD_NAV_ACTIVE, RD_ICON, RD_CAPTION };
+enum { RD_TITLE_HEIGHT=60, RD_VIEW_TOP=RD_TITLE_HEIGHT+40, RD_CAPTION_WIDTH=46 };
 typedef struct rd_paint {
     HWND window;
     PAINTSTRUCT ps;
@@ -36,7 +37,7 @@ void rd_end(rd_paint *p);
 void rd_box(rd_paint *p,int x,int y,int width,int height,int radius,COLORREF bg,COLORREF edge);
 void rd_label(rd_paint *p,int x,int y,int width,int height,const wchar_t *s,int size,int weight,COLORREF color,UINT align);
 void rd_glyph(rd_paint *p,int x,int y,int size,wchar_t ch,COLORREF color);
-void rd_logo(rd_paint *p,int x,int y);
+void rd_logo(rd_paint *p,int x,int y,int units);
 void rd_preview_remove(const char *id);
 uint64_t rd_preview_stamp(const char *id);
 int rd_preview_save(const char *id,HBITMAP src);

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-30
+
+- Combine Windows session tabs, settings and window controls in one title bar. Keep edge resizing, dragging, the system menu, double-click to maximize and a separate disconnect action.
+- Center the remote desktop within the usable screen on Android and iOS. Account for the camera cutout, status bar, navigation and gesture area in either orientation, including at 6× zoom.
+- Map touch and mouse input to the visible area. Release a drag when it leaves that area and skip stale frames during rotation.
+- Test Windows caption controls on an isolated desktop and check the rendered mobile margins and input boundaries with a simulated session.
+
 ## [1.3.1] - 2026-12-29
 
 - Show the Remote Desktop logo in both Windows installers, including the files-in-use dialogs. Shorten the Russian instructions so the full text fits.

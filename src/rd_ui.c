@@ -110,7 +110,7 @@ static void ui_layout(rd_ui *u) {
         ShowWindow(b,show?SW_SHOWNA:SW_HIDE);
         if(!show) continue;
         x-=a->width;
-        rd_place(w,a->id,x,41,a->width,32);
+        rd_place(w,a->id,x,RD_TITLE_HEIGHT+4,a->width,32);
         x-=2;
         if(a->id==RD_UI_BTN_KEYBOARD)EnableWindow(b,!!(u->access&RD_ACCESS_CONTROL));
         if(a->id==RD_UI_BTN_DISPLAY||a->id==RD_UI_BTN_FILE_XFER)
@@ -120,17 +120,13 @@ static void ui_layout(rd_ui *u) {
             EnableWindow(b,(u->access&RD_ACCESS_EXCHANGE)&&
                          (a->id!=RD_UI_BTN_CLIPBOARD||u->config.enable_clipboard));
     }
-    HWND settings=GetDlgItem(w,RD_UI_BTN_SETTINGS);
-    SetWindowTextW(settings,home?L"Настройки":L"");
-    rd_style(settings,RD_PLAIN,home?0xe713:0xe700,SIDE);
-    if(!home)rd_place(w,RD_UI_BTN_SETTINGS,width-44,3,34,31);
     int waiting=u->state==RD_UI_STATE_AUTHENTICATING&&GetPropW(w,L"RD.OfferPassword");
     ShowWindow(GetDlgItem(w,RD_UI_BTN_LOGIN),waiting?SW_SHOWNA:SW_HIDE);
     if(waiting)rd_place(w,RD_UI_BTN_LOGIN,(width-226)/2,h/2+57,226,43);
     rd_board_layout(w,files,u->files_only,width,h);
     int bottom=u->config.show_statusbar?32:0;
     ShowWindow(u->hwnd_video,on&&!files?SW_SHOWNA:SW_HIDE);
-    if(on&&!files)rd_place(w,1090,0,76,width,h-76-bottom);
+    if(on&&!files)rd_place(w,1090,0,RD_VIEW_TOP,width,max(1,h-RD_VIEW_TOP-bottom));
     InvalidateRect(w,NULL,FALSE);
 }
 static void paint_window(rd_ui *u) {
@@ -139,24 +135,20 @@ static void paint_window(rd_ui *u) {
     int home=idle(u),on=u->state==RD_UI_STATE_CONNECTED;
     if(rd_settings_visible(u)){
         rd_box(&p,0,0,p.w+2,p.h+2,0,SIDE,SIDE);
-        rd_logo(&p,10,6);
-        rd_label(&p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
-        rd_tabs_paint(u,&p,1);
+        rd_tabs_paint(u,&p);
         rd_end(&p);
         return;
     }
     if(home) rd_home_paint(u,&p);
     else {
         rd_box(&p,0,0,p.w+2,p.h+2,0,PAPER,PAPER);
-        rd_box(&p,0,0,p.w,38,0,SIDE,SIDE);
-        rd_logo(&p,10,6);
-        rd_label(&p,50,0,140,37,L"Remote Desktop",15,600,INK,0);
-        rd_tabs_paint(u,&p,0);
-        rd_box(&p,12,48,18,18,9,on?GREEN:MUTED,on?GREEN:MUTED);
-        rd_glyph(&p,15,51,12,0xe73e,RGB(255,255,255));
-        rd_glyph(&p,42,49,16,0xe72e,on?GREEN:MUTED);
-        rd_box(&p,66,48,1,18,0,LINE,LINE);
-        rd_label(&p,77,38,148,37,u->target,15,600,INK,0);
+        rd_tabs_paint(u,&p);
+        const int row=RD_TITLE_HEIGHT;
+        rd_box(&p,12,row+11,18,18,9,on?GREEN:MUTED,on?GREEN:MUTED);
+        rd_glyph(&p,15,row+14,12,0xe73e,RGB(255,255,255));
+        rd_glyph(&p,42,row+12,16,0xe72e,on?GREEN:MUTED);
+        rd_box(&p,66,row+11,1,18,0,LINE,LINE);
+        rd_label(&p,77,row,148,39,u->target,15,600,INK,0);
         const wchar_t *mode=!on?L"Подключение…":(u->files_only||u->board)?L"Передача файлов":
             (u->access&RD_ACCESS_CONTROL)?L"Управление":L"Просмотр";
         int span=p.w-724;
@@ -164,13 +156,13 @@ static void paint_window(rd_ui *u) {
             wchar_t stat[60];
             swprintf(stat,ARRAYSIZE(stat),L"%d мс",u->current_latency);
             if(u->current_latency>0&&span>228) {
-                rd_label(&p,226+span-68,38,64,37,stat,13,400,MUTED,DT_RIGHT);
+                rd_label(&p,226+span-68,row,64,39,stat,13,400,MUTED,DT_RIGHT);
                 span-=78;
             }
             if(*u->notice)mode=u->notice;
         }
-        rd_label(&p,226,38,span,37,mode,14,400,MUTED,0);
-        rd_box(&p,0,75,p.w,1,0,LINE,LINE);
+        if(span>0)rd_label(&p,226,row,span,39,mode,14,400,MUTED,0);
+        rd_box(&p,0,RD_VIEW_TOP-1,p.w,1,0,LINE,LINE);
         if(on&&(u->files_only||u->board))rd_board_paint(&p,u->target);
         else if(!on) {
             int y=p.h/2;
@@ -237,6 +229,7 @@ rd_ui *rd_ui_create(const rd_ui_config *config,const rd_ui_callbacks *callbacks)
     if(!ui->share){rd_ui_destroy(ui);return NULL;}
     HWND tips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
         CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,w,NULL,ui->hinstance,NULL);
+    rd_caption_init(ui,tips);
     for(size_t i=0;i<ARRAYSIZE(actions);i++){
         const action_button *a=&actions[i];
         HWND child=rd_button(w,a->id,L"",a->id==RD_UI_BTN_DISCONNECT?RD_DANGER:RD_PLAIN,a->icon);
@@ -314,7 +307,7 @@ HWND rd_ui_get_window(rd_ui *ui) {
 
 static void invalidate_footer(rd_ui *u) {
     if(u->state==RD_UI_STATE_CONNECTED&&!u->config.show_statusbar&&!u->board&&!u->files_only){
-        RECT header={rd_px(u->hwnd,220),rd_px(u->hwnd,38),rd_px(u->hwnd,980),rd_px(u->hwnd,75)};
+        RECT header={rd_px(u->hwnd,220),rd_px(u->hwnd,RD_TITLE_HEIGHT),rd_px(u->hwnd,980),rd_px(u->hwnd,RD_VIEW_TOP-1)};
         InvalidateRect(u->hwnd,&header,FALSE);
         return;
     }
@@ -626,6 +619,17 @@ int rd_ui_load_settings(rd_ui *ui, const char *path) {
 
 static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
     rd_ui *u=(rd_ui*)GetWindowLongPtrW(w,GWLP_USERDATA);
+    if(m==WM_NCCALCSIZE&&!rd_tabs_parent()){
+        /* This arrives before WM_CREATE. Preserve the shell's resize frame,
+           but constrain the maximized client to this monitor's work area. */
+        if(a&&IsZoomed(w)&&!(GetWindowLongPtrW(w,GWL_STYLE)&WS_POPUP)){
+            RECT *area=&((NCCALCSIZE_PARAMS*)b)->rgrc[0];
+            MONITORINFO mi={.cbSize=sizeof(mi)};
+            if(GetMonitorInfoW(MonitorFromRect(area,MONITOR_DEFAULTTONEAREST),&mi))
+                *area=mi.rcWork;
+        }
+        return 0;
+    }
     if(m==WM_CREATE) {
         u=((CREATESTRUCTW *)b)->lpCreateParams;
         u->hwnd=w;
@@ -637,12 +641,17 @@ static LRESULT CALLBACK ui_wnd_proc(HWND w,UINT m,WPARAM a,LPARAM b) {
         return 0;
     }
     if(!u) return DefWindowProcW(w,m,a,b);
+    LRESULT result;
+    if(rd_caption_message(u,m,a,b,&result))return result;
+    if(m==WM_SYSCOMMAND&&(a&0xfff0)==SC_RESTORE&&u->config.fullscreen&&!IsIconic(w)){
+        fullscreen(u);return 0;
+    }
     if(m==WM_CLOSE&&rd_tabs_close_current(w))return 0;
     if(rd_background_events(w,m,a,b,u->sharing,idle(u)))return 0;
     switch(m) {
     case WM_LBUTTONDOWN:{
         RECT area;GetClientRect(w,&area);
-        if(!u->busy&&rd_tabs_click(u,rd_units(w,GET_X_LPARAM(b)),rd_units(w,GET_Y_LPARAM(b)),rd_units(w,area.right),idle(u)||rd_settings_visible(u)))return 0;
+        if(!u->busy&&rd_tabs_click(u,rd_units(w,GET_X_LPARAM(b)),rd_units(w,GET_Y_LPARAM(b)),rd_units(w,area.right)))return 0;
         break;
     }
     case RD_TAB_ATTACH:rd_tabs_attach(w,(HWND)a);return 0;

@@ -594,7 +594,7 @@ static int content(options *s,rd_paint *p,int position){
             if(p){
                 rd_box(p,s->left,y,s->content,93,11,BLUE,BLUE);
                 rd_box(p,x,y+21,51,51,12,RGB(255,255,255),RGB(255,255,255));
-                rd_logo(p,x+12,y+12+21);
+                rd_logo(p,x+12,y+12+21,26);
                 rd_label(p,x+69,y+14,width-72,36,L"Remote Desktop",24,600,RGB(255,255,255),0);
                 rd_label(p,x+70,y+48,width-72,26,L"VARNETH INTERACTIVE",13,500,RGB(227,239,255),0);
             }
@@ -871,24 +871,22 @@ int rd_ui_show_settings_dialog(rd_ui *u,rd_ui_config *config){
     options *s=(options*)GetWindowLongPtrW(u->settings,GWLP_USERDATA);
     if(!s)return -1;
     for(HWND w=GetWindow(u->hwnd,GW_CHILD);w;w=GetWindow(w,GW_HWNDNEXT)){
-        if(w==u->settings||GetDlgCtrlID(w)==H_NEW||GetDlgCtrlID(w)==RD_UI_BTN_SETTINGS||
+        int id=GetDlgCtrlID(w);
+        if(w==u->settings||id==H_NEW||id==RD_UI_BTN_SETTINGS||(id>=H_MINIMIZE&&id<=H_CLOSE)||
            GetPropW(w,L"RD.TabRank"))continue;
         if(GetWindowLongPtrW(w,GWL_STYLE)&WS_VISIBLE)ShowWindow(w,SW_HIDE);
     }
     select_section(s,s->index);
     RECT r;GetClientRect(u->hwnd,&r);
-    int top=rd_px(u->hwnd,38);
+    int top=rd_px(u->hwnd,RD_TITLE_HEIGHT);
     SetWindowPos(u->settings,HWND_TOP,0,top,r.right,max(1,r.bottom-top),SWP_SHOWWINDOW|SWP_NOACTIVATE);
     SetFocus(GetDlgItem(u->settings,sections[s->index].id));
     return 1;
 }
 void rd_settings_layout(rd_ui *u,int width,int height){
     HWND w=u->hwnd;
-    HWND button=GetDlgItem(w,RD_UI_BTN_SETTINGS);
-    SetWindowTextW(button,L"Настройки");
-    rd_style(button,RD_SELECTED,0xe713,SIDE);
-    rd_tabs_layout(u,width,1);
-    rd_place(w,RD_SETTINGS_TAB,0,38,width,max(1,height-38));
+    rd_tabs_layout(u,width);
+    rd_place(w,RD_SETTINGS_TAB,0,RD_TITLE_HEIGHT,width,max(1,height-RD_TITLE_HEIGHT));
     InvalidateRect(w,NULL,FALSE);
 }
 int rd_settings_route(rd_ui *u,MSG *msg){

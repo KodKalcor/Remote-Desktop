@@ -61,18 +61,18 @@ void rd_board_layout(HWND owner,int active,int only,int w,int h) {
         ShowWindow(GetDlgItem(owner,i),active&&(i!=BOARD_BACK||!only)?SW_SHOWNA:SW_HIDE);
     ShowWindow(GetDlgItem(owner,RD_UI_BTN_OFFER),active?SW_SHOWNA:SW_HIDE);
     if(!active)return;
-    int half=w/2;
-    rd_place(owner,BOARD_SEND_FOLDER,half-164,82,148,34);
-    rd_place(owner,BOARD_FOLDER,14,124,159,34);
-    rd_place(owner,BOARD_REFRESH,177,124,36,34);
-    rd_place(owner,RD_UI_BTN_OFFER,half-199,124,183,34);
-    rd_place(owner,BOARD_ACCEPT,half+16,124,122,34);
-    rd_place(owner,BOARD_DECLINE,half+141,124,127,34);
-    rd_place(owner,BOARD_BACK,w-150,124,136,34);
+    int half=w/2,top=RD_VIEW_TOP;
+    rd_place(owner,BOARD_SEND_FOLDER,half-164,top+6,148,34);
+    rd_place(owner,BOARD_FOLDER,14,top+48,159,34);
+    rd_place(owner,BOARD_REFRESH,177,top+48,36,34);
+    rd_place(owner,RD_UI_BTN_OFFER,half-199,top+48,183,34);
+    rd_place(owner,BOARD_ACCEPT,half+16,top+48,122,34);
+    rd_place(owner,BOARD_DECLINE,half+141,top+48,127,34);
+    rd_place(owner,BOARD_BACK,w-150,top+48,136,34);
     for(int id=BOARD_LEFT;id<=BOARD_RIGHT;id++) {
         HWND list=GetDlgItem(owner,id);
         int width=half-27;
-        rd_place(owner,id,(id==BOARD_LEFT?0:half)+14,201,width,max(30,h-245));
+        rd_place(owner,id,(id==BOARD_LEFT?0:half)+14,top+125,width,max(30,h-top-169));
         ListView_SetBkColor(list,PAPER);ListView_SetTextBkColor(list,PAPER);ListView_SetTextColor(list,INK);
         ListView_SetColumnWidth(list,0,rd_px(owner,width-224));
         ListView_SetColumnWidth(list,1,rd_px(owner,82));ListView_SetColumnWidth(list,2,rd_px(owner,119));
@@ -80,15 +80,15 @@ void rd_board_layout(HWND owner,int active,int only,int w,int h) {
     pending(owner);
 }
 void rd_board_paint(rd_paint *p,const wchar_t *peer) {
-    int half=p->w/2;
-    rd_box(p,0,76,p->w,92,0,SIDE,SIDE);
-    rd_box(p,half,76,1,p->h-108,0,LINE,LINE);
-    rd_glyph(p,19,91,20,0xe770,BRAND);
-    rd_label(p,53,80,half-222,39,L"Этот компьютер",17,600,INK,0);
-    rd_glyph(p,half+19,91,20,0xe7f4,BRAND);
-    rd_label(p,half+53,80,half-65,39,peer,17,600,INK,0);
-    rd_label(p,16,165,half-26,33,*board.folder?board.folder:L"Перетащите сюда файл или папку для отправки.",14,400,MUTED,0);
-    rd_label(p,half+16,165,half-26,33,L"Файлы, предложенные владельцем в этом сеансе",14,400,MUTED,0);
+    int half=p->w/2,top=RD_VIEW_TOP;
+    rd_box(p,0,top,p->w,92,0,SIDE,SIDE);
+    rd_box(p,half,top,1,p->h-top-32,0,LINE,LINE);
+    rd_glyph(p,19,top+15,20,0xe770,BRAND);
+    rd_label(p,53,top+4,half-222,39,L"Этот компьютер",17,600,INK,0);
+    rd_glyph(p,half+19,top+15,20,0xe7f4,BRAND);
+    rd_label(p,half+53,top+4,half-65,39,peer,17,600,INK,0);
+    rd_label(p,16,top+89,half-26,33,*board.folder?board.folder:L"Перетащите сюда файл или папку для отправки.",14,400,MUTED,0);
+    rd_label(p,half+16,top+89,half-26,33,L"Файлы, предложенные владельцем в этом сеансе",14,400,MUTED,0);
 }
 void rd_board_reset(HWND owner) {
     ListView_DeleteAllItems(GetDlgItem(owner,BOARD_LEFT));

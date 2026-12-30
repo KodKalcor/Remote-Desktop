@@ -347,6 +347,24 @@ static void learn(void) {
         if(ph.auto_keyboard&&can_drive())keypad(SOFT_KEYS);
     }
 }
+/* Crop in texture coordinates before scaling. A software renderer may
+ * otherwise allocate a six-times zoomed surface, then round the clip outward.
+ * Keep app.frame intact for accurate touch and pointer mapping. */
+static void draw_desktop(SDL_Rect clip){
+    SDL_Rect frame=app.frame,visible;
+    if(!SDL_IntersectRect(&clip,&frame,&visible))return;
+    if(SDL_RectEquals(&visible,&frame)){
+        SDL_RenderCopy(app.render,app.image,NULL,&frame);
+        return;
+    }
+    SDL_Vertex corners[4];
+    for(int i=0;i<4;i++){
+        float x=visible.x+((i&1)?visible.w:0),y=visible.y+((i&2)?visible.h:0);
+        corners[i]=(SDL_Vertex){{x,y},{255,255,255,255},{(x-frame.x)/frame.w,(y-frame.y)/frame.h}};
+    }
+    const int indices[]={0,1,2,2,1,3};
+    SDL_RenderGeometry(app.render,app.image,corners,4,indices,6);
+}
 static void phone_draw(int w,int h) {
     phone_size(w,h);
     Uint32 now=SDL_GetTicks();
@@ -356,8 +374,9 @@ static void phone_draw(int w,int h) {
     click=ph.overlay;ph.overlay=0;
     box((SDL_Rect){0,0,w,h},0x040609);
     if(app.image){
-        SDL_RenderSetClipRect(app.render,&(SDL_Rect){0,0,w,ph.bottom});
-        SDL_RenderCopy(app.render,app.image,NULL,&app.frame);
+        SDL_Rect clip={0,0,w,ph.bottom};
+        SDL_RenderSetClipRect(app.render,&clip);
+        draw_desktop(clip);
         if(ph.visible&&ph.cursor&&!ph.pending){
             float x=app.frame.x+ph.pointer_x*app.frame.w,y=app.frame.y+ph.pointer_y*app.frame.h;
             for(int i=0;i<2;i++){

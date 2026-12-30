@@ -20,6 +20,65 @@ int phone_windows_login(HWND owner,unsigned port,const char *id,const char *pass
 #endif
 
 static int tab_error(int line){fprintf(stderr,"tab failed at %d, error %lu\n",line,GetLastError());return 0;}
+static LPARAM screen_point(int x,int y){
+    POINT pt={x,y};ClientToScreen(window,&pt);
+    return MAKELPARAM(pt.x,pt.y);
+}
+static int frame_hit(int x,int y){
+    return (int)SendMessageW(window,WM_NCHITTEST,0,screen_point(x,y));
+}
+static int frame_state(int zoom,int iconic){
+    for(int i=0;i<100;i++){
+        if(!!IsZoomed(window)==zoom&&!!IsIconic(window)==iconic)return 1;
+        Sleep(25);
+    }
+    return 0;
+}
+static int caption_test(HWND page){
+    RECT r,bounds,action;
+    const int unit=rd_px(window,RD_CAPTION_WIDTH),y=rd_px(window,RD_TITLE_HEIGHT/2);
+    GetClientRect(window,&r);GetWindowRect(window,&bounds);
+    if(!IsZoomed(window)&&(r.right!=bounds.right-bounds.left||r.bottom!=bounds.bottom-bounds.top||
+       frame_hit(1,1)!=HTTOPLEFT||frame_hit(r.right-2,r.bottom-2)!=HTBOTTOMRIGHT||
+       frame_hit(1,y)!=HTLEFT||frame_hit(r.right-2,y)!=HTRIGHT))return tab_error(__LINE__);
+    if(frame_hit(rd_px(window,34),y)!=HTSYSMENU||frame_hit(rd_px(window,115),y)!=HTCAPTION||
+       frame_hit(rd_px(window,245),y)!=HTCLIENT||frame_hit(r.right/2,y*4)!=HTCLIENT)return tab_error(__LINE__);
+    int hits[]={HTMINBUTTON,HTMAXBUTTON,HTCLOSE};
+    for(int id=H_MINIMIZE;id<=H_CLOSE;id++){
+        int x=r.right-(H_CLOSE-id)*unit-unit/2;
+        HWND button=GetDlgItem(page,id);
+        if(!IsWindowVisible(button)||!GetWindowTextLengthW(button)||frame_hit(x,y)!=hits[id-H_MINIMIZE])return tab_error(__LINE__);
+        GetWindowRect(button,&action);MapWindowPoints(NULL,window,(POINT*)&action,2);
+        if(!PtInRect(&action,(POINT){x,y}))return tab_error(__LINE__);
+    }
+    int x=r.right-unit/2;
+    HWND close=GetDlgItem(page,H_CLOSE);
+    SendMessageW(window,WM_NCLBUTTONDOWN,HTCLOSE,screen_point(x,y));
+    if((INT_PTR)GetPropW(close,L"RD.CaptionState")!=2)return tab_error(__LINE__);
+    SendMessageW(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,y*4));
+    if(GetPropW(close,L"RD.CaptionState"))return tab_error(__LINE__);
+    SendMessageW(window,WM_LBUTTONUP,0,MAKELPARAM(x,y*4));
+    if(GetPropW(close,L"RD.CaptionState")||!IsWindow(page))return tab_error(__LINE__);
+    if(page!=window)return 1;
+    if(!IsZoomed(window)){
+        x-=unit;
+        SendMessageW(window,WM_NCLBUTTONDOWN,HTMAXBUTTON,screen_point(x,y));
+        SendMessageW(window,WM_LBUTTONUP,0,MAKELPARAM(x,y));
+        if(!frame_state(1,0))return tab_error(__LINE__);
+        MONITORINFO mon={.cbSize=sizeof(mon)};
+        if(!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&mon))return tab_error(__LINE__);
+        GetClientRect(window,&r);MapWindowPoints(window,NULL,(POINT*)&r,2);
+        if(!EqualRect(&r,&mon.rcWork))return tab_error(__LINE__);
+        SendMessageW(window,WM_NCLBUTTONDBLCLK,HTCAPTION,screen_point(rd_px(window,115),y));
+        if(!frame_state(0,0))return tab_error(__LINE__);
+        SendDlgItemMessageW(window,H_MINIMIZE,BM_CLICK,0,0);
+        if(!frame_state(0,1))return tab_error(__LINE__);
+        SendMessageW(window,WM_SYSCOMMAND,SC_RESTORE,0);
+        if(!frame_state(0,0))return tab_error(__LINE__);
+    }
+    puts("Integrated caption, resizing, hit regions, cancel, maximize and restore passed");
+    return 1;
+}
 static int tabs_switch(void){
     HWND tab=NULL;
     PostMessageW(window,WM_COMMAND,H_NEW,0);
@@ -29,6 +88,7 @@ static int tabs_switch(void){
         Sleep(40);
     }
     if(!tab||!IsWindowVisible(tab)||GetParent(tab)!=window||!GetDlgItem(tab,H_ADDRESS))return tab_error(__LINE__);
+    if(!caption_test(tab))return 0;
     HWND control=GetDlgItem(tab,H_ADDRESS);
     if(!SendMessageW(control,WM_SETTEXT,0,(LPARAM)L"123 456 789"))return 0;
     PostMessageW(window,RD_TAB_SWITCH,(WPARAM)window,0);
@@ -714,7 +774,7 @@ int main(int argc,char **argv) {
         CHECK(launch(&client,cmd));
         window=find_window(client.dwProcessId,L"RemoteDesktopUI");
         CHECK(window && GetDlgItem(window,3001) && !GetDlgItem(window,3002));
-        if(!run){CHECK(tabs_switch());CHECK(agent_settings());}
+        if(!run){CHECK(caption_test(window));CHECK(tabs_switch());CHECK(agent_settings());}
         wchar_t label[16];
         rd_id_label(label,id);
         if(run==2) {

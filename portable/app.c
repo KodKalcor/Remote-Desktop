@@ -193,15 +193,38 @@ static void check_password_login(void){
 #ifdef RD_PHONE
 static int vk(SDL_Keycode k);
 #include "phone.h"
-#endif
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
 #include "safe_layout.h"
+static int phone_layout(int width,int height,int viewer){
+#ifdef __ANDROID__
+    static int bars=-1;
+    if(bars!=(night||viewer)){bars=night||viewer;system_bars(bars);}
+    SDL_Rect safe=android_safe_area(width,height);
+#elif defined(__IPHONEOS__)
+    SDL_Rect safe=ios_safe_area(app.window,width,height,night||viewer);
+#else
+    SDL_Rect safe={0,0,width,height};
 #endif
+    SafeLayout next=make_safe_layout(width,height,safe,viewer);
+    SDL_GetWindowSize(app.window,&next.window_w,&next.window_h);
+    if(!SDL_RectEquals(&safe_layout.content,&next.content)||safe_layout.w!=next.w||safe_layout.h!=next.h){
+        if(viewer&&safe_layout.w)cancel_contacts();
+        ph.stack=0;click=0;
+    }
+    safe_layout=next;
+    return next.w&&next.h;
+}
+#endif
+static void end_viewport(void){
+#ifdef RD_PHONE
+    SDL_RenderSetClipRect(app.render,NULL);
+    if(safe_layout.w)SDL_RenderSetScale(app.render,1,1);
+#endif
+    SDL_RenderSetViewport(app.render,NULL);
+}
 static void screen(int w,int h) {
-    int blue=0x2566cd,navy=0x142a43,red=0xc23444;
     color(BG);SDL_RenderClear(app.render);
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
-    if(safe_layout.content.w){
+#ifdef RD_PHONE
+    if(safe_layout.w){
         if(app.state==ACTIVE&&!app.hosting){color(0x040609);SDL_RenderClear(app.render);}
         else if(app.state==OFF&&h<=834){box((SDL_Rect){0,0,safe_layout.width,safe_layout.content.y+1},PAPER);}
     }
@@ -209,14 +232,11 @@ static void screen(int w,int h) {
     if(app.state==ACTIVE && !app.hosting) {
         measure(SDL_GetTicks());
 #ifdef RD_PHONE
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
-        if(safe_layout.content.w)SDL_RenderSetViewport(app.render,&safe_layout.content);
-#endif
+        safe_viewport(app.render,&safe_layout,(SDL_Rect){0,0,w,h});
         phone_draw(w,h);
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
-        if(safe_layout.content.w)SDL_RenderSetViewport(app.render,NULL);
-#endif
+        end_viewport();
 #else
+        int blue=0x2566cd,navy=0x142a43,red=0xc23444;
         box((SDL_Rect){0,0,w,h},0x101924);
         if(app.image && app.w && app.h) {
             double scale=SDL_min((double)w/app.w,(double)(h-62)/app.h);
@@ -273,11 +293,11 @@ static void screen(int w,int h) {
         }else slide_from=0;
     }
     SDL_Rect area={x,y,width,h};
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
-    area.x+=safe_layout.content.x;
-    area.y+=safe_layout.content.y;
-#endif
+#ifdef RD_PHONE
+    safe_viewport(app.render,&safe_layout,area);
+#else
     SDL_RenderSetViewport(app.render,&area);
+#endif
     mx-=x;my-=y;
     if(app.state==OFF){
         home(h);
@@ -289,7 +309,7 @@ static void screen(int w,int h) {
             rounded((SDL_Rect){18,h-49,364,41},12,GREEN);
             label((SDL_Rect){24,h-49,352,41},notice,ACCENT_TEXT,18,0);
         }else if(pane!=1)label((SDL_Rect){14,h-43,372,31},app.status,MUTED,17,0);
-        SDL_RenderSetViewport(app.render,NULL);return;
+        end_viewport();return;
     }
     char id[16];format_id(id,app.hosting?app.id:app.target);
     const char *heading=app.hosting?(app.state==APPROVE?"Запрос на подключение":"Ваш ID"):
@@ -340,7 +360,7 @@ static void screen(int w,int h) {
         if((app.access&2)&&button(20,295,360,"Отключить управление",TINT)) {
             system_release();
 #ifdef __ANDROID__
-            stop("Управление и показ отключены");SDL_RenderSetViewport(app.render,NULL);return;
+            stop("Управление и показ отключены");end_viewport();return;
 #endif
             app.access=1;activity_note(RD_EVENT_PERMISSION);unsigned char v=1;rd_send(&app,RD_MSG_ACCESS,&v,1);
         }
@@ -357,7 +377,7 @@ static void screen(int w,int h) {
     if(app.state!=OFF&&button(20,391,360,app.state==ACTIVE?"Завершить":app.state==APPROVE?"Отклонить":"Отмена",RED))
         stop(app.state==APPROVE?"Подключение отклонено":"Сеанс завершён");
     label((SDL_Rect){12,450,376,43},app.status,MUTED,17,0);
-    SDL_RenderSetViewport(app.render,NULL);
+    end_viewport();
 }
 int rd_receive(App *a,int type,const unsigned char *p,unsigned n) {
     if(type==RD_MSG_DISCONNECT)return -1;
@@ -540,8 +560,23 @@ static int vk(SDL_Keycode k) {
     return 0;
 }
 static void events(SDL_Event e) {
-#if defined(__IPHONEOS__) || defined(RD_PHONE_TEST)
-    if(!content_event(&safe_layout,&e))return;
+#ifdef RD_PHONE
+    if(!content_event(&safe_layout,&e)){
+        /* Leaving the usable area must release held buttons without turning
+           a swipe on the home indicator into a click on the remote PC. */
+        if(app.state==ACTIVE&&!app.hosting){
+            int finger=e.type==SDL_FINGERUP||e.type==SDL_FINGERMOTION;
+            int mouse=(e.type==SDL_MOUSEBUTTONUP&&e.button.which!=SDL_TOUCH_MOUSEID)||
+                      (e.type==SDL_MOUSEMOTION&&e.motion.which!=SDL_TOUCH_MOUSEID);
+            if(finger){
+                for(int i=0;i<2;i++)if(ph.fingers[i].down&&ph.fingers[i].id==e.tfinger.fingerId){
+                    cancel_contacts();break;
+                }
+            }else if(mouse&&(ph.mouse||ph.gesture==WHEEL||ph.gesture==MOVE_WHEEL||ph.gesture==OVERLAY))
+                cancel_contacts();
+        }
+        return;
+    }
 #endif
     if(e.type==SDL_QUIT)running=0;
 #ifdef RD_PHONE
@@ -651,27 +686,21 @@ int main(int argc,char **argv) {
         SDL_GetRendererOutputSize(app.render,&w,&h);
         int drawable=w>0&&h>0;
         if(!drawable){w=400;h=565;}
-#ifdef __IPHONEOS__
+#ifdef RD_PHONE
         int viewer=app.state==ACTIVE&&!app.hosting;
-        SDL_Rect safe=ios_safe_area(app.window,w,h,night||viewer);
-        safe_layout=make_safe_layout(w,h,safe,viewer);
-        if(drawable)SDL_RenderSetLogicalSize(app.render,safe_layout.width,safe_layout.height);
-        w=safe_layout.content.w;h=safe_layout.content.h;
+        if(!phone_layout(w,h,viewer))drawable=0;
+        w=safe_layout.w;h=safe_layout.h;
 #else
         float ratio=SDL_min(w/400.f,h/565.f);
-#ifdef RD_PHONE
-        if(app.state==ACTIVE&&!app.hosting)ratio=SDL_min(w,h)/420.f;
-#endif
-#ifndef RD_PHONE
         if(app.state==OFF&&desktop_index()>=0)ratio=SDL_min(w/720.f,h/620.f);
         if(ratio>1.5f&&w>=700)ratio=1.5f;
-#endif
         w=(int)(w/ratio);h=(int)(h/ratio);
         if(drawable)SDL_RenderSetLogicalSize(app.render,w,h);
 #endif
 #ifdef RD_PHONE
-        if(app.state==ACTIVE&&!app.hosting) {
-            phone_size(w,h);media_poll();movie_tick();
+        if(viewer) {
+            if(drawable)phone_size(w,h);
+            media_poll();movie_tick();
         }
 #endif
         click=0;
@@ -700,6 +729,13 @@ int main(int argc,char **argv) {
         update_poll(idle);
         if(idle&&update_pending()&&pane==0){navigate(8);click=0;}
         if(idle&&update_restart()<0)break;
+#endif
+#ifdef RD_PHONE
+        /* A connection or rotation may have completed while pumping events.
+           Never draw even a single frame with the previous viewport. */
+        if(viewer!=(app.state==ACTIVE&&!app.hosting))drawable=0;
+        int rw,rh;
+        if(SDL_GetRendererOutputSize(app.render,&rw,&rh)<0||rw!=safe_layout.width||rh!=safe_layout.height)drawable=0;
 #endif
         if(drawable&&!(SDL_GetWindowFlags(app.window)&SDL_WINDOW_MINIMIZED)){
             screen(w,h);SDL_RenderPresent(app.render);

@@ -54,6 +54,7 @@ void system_stop(void);
 void system_init(void);
 #ifdef __ANDROID__
 void system_bars(int dark);
+SDL_Rect android_safe_area(int width,int height);
 #endif
 #if defined(__IPHONEOS__) || defined(RD_BROADCAST)
 int rd_ios_load_key(const char *id,unsigned char key[16]);
